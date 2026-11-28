@@ -812,8 +812,9 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
         initial_cpa = None
         initial_eta = None
         if not active:
+            prev_init_count = int((old or {}).get("initial_confirmation_count") or 0)
             initial_ready, initial_count, initial_cpa, initial_eta = resolve_initial_alert_confirmation(
-                int((old or {}).get("initial_confirmation_count") or 0),
+                prev_init_count,
                 (old or {}).get("initial_candidate_projected_closest_km"),
                 (old or {}).get("initial_candidate_time_to_cpa_s"),
                 qualifies=qualifies,
@@ -822,6 +823,14 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                 alert_radius_km=radius,
                 observation_gap_s=observation_gap_s,
             )
+            if (
+                initial_ready
+                and prev_init_count == 0
+                and terrain_eval is not None
+                and terrain_eval.reason_code == "TERRAIN_UNKNOWN_PROFILE_PENDING"
+            ):
+                initial_ready = False
+                initial_count = 1
 
         env = None
         cam = await _camera(uid, ac, pred, user, spot, None)

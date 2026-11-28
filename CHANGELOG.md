@@ -2,6 +2,15 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v6.0.1 — Main-Based Live Diagnostic & Verified Prediction Fixes
+
+- Pinned starting `main` (`d53535d95b910538341b724d0b1860d2eb049eef`) and verified concrete operational rollback (`1a7a88a733952cb30940503d7aa20672887b3c38`) and immutable community release rollback (`v5.5.3` / `9634344aaa81ec65fababe6c42842a55eafbed5b`).
+- Wired Phase 1 privacy-safe live runtime decision diagnostics (`app/worker/diagnostics_runtime_v6.py`), `/stats` diagnostic summary, bounded Prediction Lab spooling, and 5-way Telegram inline feedback (`saw_it`, `terrain_blocked`, `poor_visibility`, `wrong_timing_path`, `unsure`) with `unknown_coverage` handling for missing/stale ADS-B data.
+- Fixed Phase 3A airport/arrival detection (`app/intelligence/airport_repository.py`, `app/intelligence/airport_arrival_v6.py`, `app/intelligence/route_guard.py`): eliminated 0-runway heliport shadowing via spatial-cell-cached `nearby_runway_airports()` (`p95 = 2.83ms`), added unassisted short-final runway-threshold arrival suppression (`1.0°–6.2°` glidepath, `<= 1,250m` AGL) landing before the observer, and preserved genuine passes before thresholds, overflights, departures, and missed approaches.
+- Fixed Phase 3B pass-level curvature-aware terrain visibility (`app/intelligence/terrain_visibility_v6.py`, `app/worker/monitor.py`): added dedicated `terrain_dem_cache` for `90m` Copernicus DEM profiles, evaluated CPA and in-radius pass anchors so foothill-then-clear passes are never suppressed, and suppressed verified ridge-blocked passes (`SUPPRESSED_TERRAIN_LINE_OF_SIGHT_BLOCKED`) while returning `unknown` on missing/coarse/uncertain DEM and keeping clouds/haze/buildings separate.
+- Fixed Phase 3C ETA/CPA false alerts (`app/intelligence/trajectory_hotfix_v43.py`, `app/intelligence/lifecycle.py`, `app/intelligence/eta_cpa_v6.py`): prevented single-sample cold-start receding in-radius observations (`KQA100`, `RYR35VV`) from firing spurious `ETA=0s` `PHOTO NOW` alerts, wired sub-step `refine_age_aware_radius_entry_s()` interpolation, and preserved `PREDICTION_VERSION = "5.3-3d-proximity-age-aware"`.
+- Validated candidate against pinned `main` in `tests/test_phase4_release_validation.py` across all six denominator-explicit success measures (`5 -> 0` confirmed false alerts, `0 / 5` missed visible passes, `0.62s` confirmed-pass ETA MAE with `40%` uncovered cases kept explicit as `inconclusive`).
+
 ## v6.0.0 — Main-Based Diagnostic and Fix Plan Release
 
 - Executed the Main-Based Diagnostic and Fix Plan on current `main` (pinned baseline `e856aa3449d7f509af0b2f853b5c814ab28d0eb5`) with confirmed rollback targets `v5.8.8` and community stable `v5.5.3`, treating inherited Error Museum and old scheduled Prediction Lab outputs as unverified historical context.

@@ -5,10 +5,11 @@
  * `terrain_visibility_v6.py`, `eta_cpa_v6.py`) for unit testing and interactive simulation.
  */
 
-export const VERSION = "6.0.0";
+export const VERSION = "6.0.1";
 export const PREDICTION_VERSION = "5.3-3d-proximity-age-aware";
-export const DEFAULT_PINNED_MAIN_SHA = "e856aa3449d7f509af0b2f853b5c814ab28d0eb5";
-export const ROLLBACK_TARGET_RELEASE = "v5.8.8";
+export const DEFAULT_PINNED_MAIN_SHA = "d53535d95b910538341b724d0b1860d2eb049eef";
+export const ROLLBACK_TARGET_RELEASE = "v5.5.3";
+export const OPERATIONAL_ROLLBACK_SHA = "1a7a88a733952cb30940503d7aa20672887b3c38";
 export const COMMUNITY_ROLLBACK_RELEASE = "v5.5.3";
 
 export const EARTH_RADIUS_M = 6_371_008.8;

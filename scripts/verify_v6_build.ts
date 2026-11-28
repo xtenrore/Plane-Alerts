@@ -12,9 +12,9 @@ import {
   diagnoseEtaCpaV6,
 } from "../src/lib/planeAlertsV6Engine.ts";
 
-assert.equal(VERSION, "6.0.0");
+assert.equal(VERSION, "6.0.1");
 assert.equal(PREDICTION_VERSION, "5.3-3d-proximity-age-aware");
-assert.equal(ROLLBACK_TARGET_RELEASE, "v5.8.8");
+assert.equal(ROLLBACK_TARGET_RELEASE, "v5.5.3");
 assert.equal(COMMUNITY_ROLLBACK_RELEASE, "v5.5.3");
 assert.ok(DEFAULT_PINNED_MAIN_SHA.length >= 7);
 
@@ -27,7 +27,7 @@ for (const requiredFile of [
   "app/intelligence/airport_arrival_v6.py",
   "app/intelligence/terrain_visibility_v6.py",
   "app/intelligence/eta_cpa_v6.py",
-  "docs/releases/v6.0.0.md",
+  "docs/releases/v6.0.1.md",
   "requirements.lock",
 ]) {
   assert.ok(fs.existsSync(requiredFile), `Missing required file: ${requiredFile}`);
@@ -45,6 +45,7 @@ const losCheck = evaluateTerrainLineOfSightV6({
       { distanceKm: 2.0, elevationM: 90 },
       { distanceKm: 4.5, elevationM: 380 },
       { distanceKm: 7.0, elevationM: 120 },
+      { distanceKm: 9.0, elevationM: 110 },
     ],
   },
 });
@@ -100,8 +101,12 @@ const etaCheck = diagnoseEtaCpaV6({
 });
 assert.equal(etaCheck.primaryDriver, "STABLE_NOMINAL");
 
-execFileSync("python3", ["-m", "compileall", "-q", "app", "vercel_runtime", "worker.py", "tests"], {
-  stdio: "inherit",
-});
+execFileSync(
+  fs.existsSync(".venv/bin/python") ? ".venv/bin/python" : "python3",
+  ["-m", "compileall", "-q", "app", "vercel_runtime", "worker.py", "tests"],
+  {
+    stdio: "inherit",
+  },
+);
 
-console.log("Plane Alerts v6.0.0 TypeScript & Python verification passed.");
+console.log("Plane Alerts v6.0.1 TypeScript & Python verification passed.");
