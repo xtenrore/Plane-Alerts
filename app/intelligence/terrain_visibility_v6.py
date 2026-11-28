@@ -946,6 +946,36 @@ def evaluate_pass_terrain_visibility(
             )
         secondary_results.append(res)
 
+    all_results = [cpa_los, *secondary_results]
+    if (
+        any(r.status == "blocked" for r in all_results)
+        and any(r.reason_code == "TERRAIN_UNKNOWN_PROFILE_PENDING" for r in all_results)
+        and all(
+            r.status == "blocked" or r.reason_code == "TERRAIN_UNKNOWN_PROFILE_PENDING"
+            for r in all_results
+        )
+    ):
+        pending_res = next(
+            r for r in all_results if r.reason_code == "TERRAIN_UNKNOWN_PROFILE_PENDING"
+        )
+        return TerrainLineOfSightResult(
+            status="unknown",
+            reason_code="TERRAIN_UNKNOWN_CPA_PROFILE_PENDING_AFTER_BLOCKED",
+            explanation=(
+                "An observed pass anchor is terrain-blocked while a newly projected pass anchor DEM "
+                "profile refresh is pending in background; refusing to guess line of sight."
+            ),
+            terrain_data_version=pending_res.terrain_data_version,
+            terrain_quality=pending_res.terrain_quality,
+            horizontal_distance_km=pending_res.horizontal_distance_km,
+            observer_elevation_m=pending_res.observer_elevation_m,
+            aircraft_altitude_m=pending_res.aircraft_altitude_m,
+            earth_curvature_drop_at_target_m=pending_res.earth_curvature_drop_at_target_m,
+            elevation_angle_deg=pending_res.elevation_angle_deg,
+            visual_conditions_included=False,
+            scope="geometric_terrain_and_earth_curvature_only",
+        )
+
     if cpa_los.status == "unknown":
         return cpa_los
 

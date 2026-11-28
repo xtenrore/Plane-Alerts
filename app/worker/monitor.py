@@ -37,7 +37,10 @@ from app.intelligence.upper_air import get_upper_air_profile
 from app.photography.conditions import get_current_conditions
 from app.photography.solar import get_solar_context
 from app.intelligence.diagnostics_v6 import is_diagnostics_v6_enabled
-from app.intelligence.terrain_visibility_v6 import evaluate_pass_terrain_visibility
+from app.intelligence.terrain_visibility_v6 import (
+    evaluate_cached_terrain_los,
+    evaluate_pass_terrain_visibility,
+)
 from app.worker.diagnostics_runtime_v6 import (
     classify_suppression_reason_code,
     finalize_phase1_decision,
@@ -784,6 +787,7 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                             "confidence": pred.confidence,
                             "updated_at": datetime.now(timezone.utc),
                             "initial_confirmation_count": 0,
+                            "terrain_cpa_pending_held": 0,
                             **route_state,
                         }, "$unset": {
                             "initial_candidate_projected_closest_km": "",
@@ -813,6 +817,7 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
         initial_eta = None
         if not active:
             prev_init_count = int((old or {}).get("initial_confirmation_count") or 0)
+            prev_cpa_pending_held = int((old or {}).get("terrain_cpa_pending_held") or 0)
             initial_ready, initial_count, initial_cpa, initial_eta = resolve_initial_alert_confirmation(
                 prev_init_count,
                 (old or {}).get("initial_candidate_projected_closest_km"),
@@ -823,14 +828,46 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                 alert_radius_km=radius,
                 observation_gap_s=observation_gap_s,
             )
-            if (
-                initial_ready
-                and prev_init_count == 0
-                and terrain_eval is not None
-                and terrain_eval.reason_code == "TERRAIN_UNKNOWN_PROFILE_PENDING"
-            ):
-                initial_ready = False
-                initial_count = 1
+            if initial_ready and terrain_eval is not None:
+                if prev_init_count == 0 and terrain_eval.reason_code in {
+                    "TERRAIN_UNKNOWN_PROFILE_PENDING",
+                    "TERRAIN_UNKNOWN_CPA_PROFILE_PENDING_AFTER_BLOCKED",
+                }:
+                    initial_ready = False
+                    initial_count = 1
+                elif (
+                    prev_cpa_pending_held == 0
+                    and terrain_eval.reason_code
+                    in {
+                        "TERRAIN_UNKNOWN_PROFILE_PENDING",
+                        "TERRAIN_UNKNOWN_CPA_PROFILE_PENDING_AFTER_BLOCKED",
+                    }
+                ):
+                    prior_blocked = (
+                        terrain_eval.reason_code == "TERRAIN_UNKNOWN_CPA_PROFILE_PENDING_AFTER_BLOCKED"
+                    )
+                    prior_clear = False
+                    if not prior_blocked and observer_altitude_m is not None and len(hist) >= 2:
+                        for prev_sample in hist[:-1]:
+                            cached_prev = evaluate_cached_terrain_los(
+                                observer_lat=lat,
+                                observer_lon=lon,
+                                observer_elevation_m=observer_altitude_m,
+                                aircraft_lat=prev_sample.latitude,
+                                aircraft_lon=prev_sample.longitude,
+                                aircraft_altitude_m=prev_sample.altitude_m,
+                                cache=eff_terrain_cache,
+                                trigger_fetch=False,
+                            )
+                            if cached_prev.status == "clear":
+                                prior_clear = True
+                                break
+                            if cached_prev.status == "blocked":
+                                prior_blocked = True
+                    if prior_blocked and not prior_clear:
+                        initial_ready = False
+                        initial_count = max(1, initial_count)
+                        route_state["terrain_cpa_pending_held"] = 1
 
         env = None
         cam = await _camera(uid, ac, pred, user, spot, None)
