@@ -310,6 +310,147 @@ def _sustained_climb(samples: Sequence[terminal_v47.TerminalSample], latest_vr: 
     return vr_count >= 2 or alt_gain >= 75.0
 
 
+from collections import OrderedDict as _OrderedDict
+
+_CANDIDATE_CELL_CACHE_MAX = 512
+_CANDIDATE_CELL_CACHE: "_OrderedDict[tuple[float, float, int], tuple[terminal_v47.AirportGeometry, ...]]" = _OrderedDict()
+
+
+def _candidate_airports_near(
+    aircraft_lat: float,
+    aircraft_lon: float,
+    *,
+    max_distance_km: float = 65.0,
+) -> tuple[terminal_v47.AirportGeometry, ...]:
+    """Return nearby runway-equipped / commercial candidate airports with bounded cell caching."""
+    cell_key = (round(float(aircraft_lat), 2), round(float(aircraft_lon), 2), int(round(max_distance_km)))
+    cached = _CANDIDATE_CELL_CACHE.get(cell_key)
+    if cached is not None:
+        _CANDIDATE_CELL_CACHE.move_to_end(cell_key)
+        base_candidates = list(cached)
+    else:
+        base_candidates = []
+        try:
+            from app.intelligence.airport_repository import airport_repository
+            from app.intelligence.global_airports_v471 import _geometry as _ref_to_geom
+
+            for ref in airport_repository.nearby_runway_airports(
+                float(aircraft_lat),
+                float(aircraft_lon),
+                max_distance_km=max_distance_km,
+                limit=16,
+            ):
+                base_candidates.append(_ref_to_geom(ref))
+        except Exception:
+            pass
+        _CANDIDATE_CELL_CACHE[cell_key] = tuple(base_candidates)
+        while len(_CANDIDATE_CELL_CACHE) > _CANDIDATE_CELL_CACHE_MAX:
+            _CANDIDATE_CELL_CACHE.popitem(last=False)
+
+    # Always merge any in-memory registered/override airports within range
+    by_code: dict[str, terminal_v47.AirportGeometry] = {}
+    for ap in base_candidates:
+        key = (ap.icao or ap.iata or ap.name).upper().strip()
+        if key:
+            by_code[key] = ap
+    for mem_ap in tuple(getattr(terminal_v47, "_airports", {}).values()):
+        dist = traj.haversine_km(float(aircraft_lat), float(aircraft_lon), mem_ap.latitude, mem_ap.longitude)
+        if dist <= max_distance_km:
+            key = (mem_ap.icao or mem_ap.iata or mem_ap.name).upper().strip()
+            if key and (key not in by_code or len(mem_ap.runways) >= len(by_code[key].runways)):
+                by_code[key] = mem_ap
+
+    if not by_code:
+        fallback = terminal_v47.nearest_airport(float(aircraft_lat), float(aircraft_lon), max_distance_km=max_distance_km)
+        return (fallback,) if fallback is not None else ()
+    return tuple(by_code.values())
+
+
+def select_best_candidate_airport(
+    *,
+    aircraft_lat: float,
+    aircraft_lon: float,
+    aircraft_altitude_m: float | None = None,
+    aircraft_heading_deg: float | None = None,
+    samples: Sequence[terminal_v47.TerminalSample] = (),
+    observer_lat: float | None = None,
+    observer_lon: float | None = None,
+    max_distance_km: float = 65.0,
+) -> terminal_v47.AirportGeometry | None:
+    """Select the candidate airport whose boundary, runways, runway thresholds,
+    glidepath, and aircraft motion best match the live track (not merely nearest point).
+    """
+    candidates = _candidate_airports_near(
+        aircraft_lat,
+        aircraft_lon,
+        max_distance_km=max_distance_km,
+    )
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+
+    best_airport: terminal_v47.AirportGeometry | None = None
+    best_rank: tuple[int, float] = (99, math.inf)
+
+    for ap in candidates:
+        dist_km = traj.haversine_km(float(aircraft_lat), float(aircraft_lon), ap.latitude, ap.longitude)
+        agl_m = (float(aircraft_altitude_m) - float(ap.elevation_m or 0.0)) if aircraft_altitude_m is not None else None
+        rw = match_runway_threshold(
+            aircraft_lat=float(aircraft_lat),
+            aircraft_lon=float(aircraft_lon),
+            aircraft_agl_m=agl_m,
+            aircraft_heading_deg=aircraft_heading_deg,
+            airport=ap,
+            observer_lat=observer_lat,
+            observer_lon=observer_lon,
+        )
+        closing = _airport_closing_rate(samples, ap.latitude, ap.longitude) if samples else None
+        has_runways = len(ap.runways) > 0
+        realistic_gp = bool(
+            rw is not None
+            and rw.glidepath_angle_deg is not None
+            and 1.0 <= rw.glidepath_angle_deg <= 6.5
+        )
+
+        # Priority tiers:
+        # 0: Aligned final on runway threshold with realistic glidepath
+        # 1: Aligned final on runway threshold
+        # 2: Inside airport boundary (<= 6.5 km) of a runway-equipped airport
+        # 3: Extended centerline intercept closing on runway-equipped airport
+        # 4: Departing outbound along runway vector within 28 km
+        # 5: Nearest runway-equipped commercial airport (weighted by runway count)
+        # 6: 0-runway fallback
+        if rw is not None and rw.aligned_final and realistic_gp:
+            tier = 0
+            score = rw.cross_track_km + 0.03 * rw.heading_delta_deg + 0.02 * rw.distance_to_threshold_km
+        elif rw is not None and rw.aligned_final:
+            tier = 1
+            score = rw.cross_track_km + 0.04 * rw.heading_delta_deg + 0.03 * rw.distance_to_threshold_km
+        elif has_runways and dist_km <= AIRPORT_BOUNDARY_RADIUS_KM:
+            tier = 2
+            score = dist_km
+        elif rw is not None and rw.aligned_intercept and (closing is None or closing <= 0.01):
+            tier = 3
+            score = rw.cross_track_km + 0.04 * rw.heading_delta_deg + 0.03 * rw.distance_to_threshold_km
+        elif rw is not None and rw.departing_from_runway:
+            tier = 4
+            score = dist_km + 0.05 * rw.heading_delta_deg
+        elif has_runways:
+            tier = 5
+            major_bonus = 2.5 if len(ap.runways) >= 2 else (1.0 if ap.iata else 0.0)
+            score = max(0.0, dist_km - major_bonus)
+        else:
+            tier = 6
+            score = dist_km + 25.0
+
+        if (tier, score) < best_rank:
+            best_rank = (tier, score)
+            best_airport = ap
+
+    return best_airport
+
+
 def evaluate_airport_arrival_v6(
     *,
     aircraft: Any,
@@ -374,7 +515,16 @@ def evaluate_airport_arrival_v6(
     if airport is None and destination_airport is not None:
         airport = terminal_v47.airport_for_info(destination_airport)
     if airport is None:
-        airport = terminal_v47.nearest_airport(float(lat), float(lon), max_distance_km=65.0)
+        airport = select_best_candidate_airport(
+            aircraft_lat=float(lat),
+            aircraft_lon=float(lon),
+            aircraft_altitude_m=alt,
+            aircraft_heading_deg=hdg,
+            samples=t_samples,
+            observer_lat=float(user_lat),
+            observer_lon=float(user_lon),
+            max_distance_km=65.0,
+        )
 
     if airport is None:
         return AirportArrivalExplanation(
@@ -558,7 +708,7 @@ def evaluate_airport_arrival_v6(
             agl_m=round(agl_m, 1) if agl_m is not None else None,
             vertical_rate_mps=vr,
             airport_closing_rate_km_s=round(closing_rate, 4) if closing_rate is not None else None,
-            destination_code=dest_code or airport.code,
+            destination_code=dest_code or airport.icao or airport.iata,
             destination_matches_airport=dest_matches,
             observer_before_airport=observer_before_airport,
             landing_path_enters_observer_radius=landing_path_enters_observer,
@@ -590,7 +740,7 @@ def evaluate_airport_arrival_v6(
             agl_m=round(agl_m, 1) if agl_m is not None else None,
             vertical_rate_mps=vr,
             airport_closing_rate_km_s=round(closing_rate, 4) if closing_rate is not None else None,
-            destination_code=dest_code or airport.code,
+            destination_code=dest_code or airport.icao or airport.iata,
             destination_matches_airport=dest_matches,
             observer_before_airport=observer_before_airport,
             landing_path_enters_observer_radius=landing_path_enters_observer,
@@ -683,11 +833,28 @@ def evaluate_airport_arrival_v6(
         )
 
     # 5. Check strong runway-threshold or destination-backed ARRIVAL
+    realistic_glidepath = bool(
+        rw_match is not None
+        and (
+            rw_match.glidepath_angle_deg is None
+            or 1.0 <= rw_match.glidepath_angle_deg <= 6.2
+        )
+    )
     has_runway_final = bool(
         rw_match
-        and (rw_match.aligned_final or rw_match.aligned_intercept)
+        and (
+            (dest_matches and (rw_match.aligned_final or rw_match.aligned_intercept) and (agl_m is None or agl_m <= 4200.0))
+            or (
+                not dest_matches
+                and rw_match.aligned_final
+                and realistic_glidepath
+                and agl_m is not None
+                and 0.0 <= agl_m <= 1250.0
+                and rw_match.along_track_before_threshold_km <= 18.0
+            )
+        )
         and descending
-        and (agl_m is None or agl_m <= 4200.0)
+        and not climbing
         and (closing_rate is None or closing_rate <= -0.005)
     )
     has_terminal_arrival = bool(
@@ -714,7 +881,7 @@ def evaluate_airport_arrival_v6(
                 agl_m=round(agl_m, 1) if agl_m is not None else None,
                 vertical_rate_mps=vr,
                 airport_closing_rate_km_s=round(closing_rate, 4) if closing_rate is not None else None,
-                destination_code=dest_code or airport.code,
+                destination_code=dest_code or airport.icao or airport.iata,
                 destination_matches_airport=dest_matches,
                 observer_before_airport=True,
                 landing_path_enters_observer_radius=True,
@@ -744,7 +911,7 @@ def evaluate_airport_arrival_v6(
                 agl_m=round(agl_m, 1) if agl_m is not None else None,
                 vertical_rate_mps=vr,
                 airport_closing_rate_km_s=round(closing_rate, 4) if closing_rate is not None else None,
-                destination_code=dest_code or airport.code,
+                destination_code=dest_code or airport.icao or airport.iata,
                 destination_matches_airport=dest_matches,
                 observer_before_airport=True,
                 landing_path_enters_observer_radius=True,
@@ -798,7 +965,7 @@ def evaluate_airport_arrival_v6(
                 agl_m=round(agl_m, 1) if agl_m is not None else None,
                 vertical_rate_mps=vr,
                 airport_closing_rate_km_s=round(closing_rate, 4) if closing_rate is not None else None,
-                destination_code=dest_code or airport.code,
+                destination_code=dest_code or airport.icao or airport.iata,
                 destination_matches_airport=dest_matches,
                 observer_before_airport=False,
                 landing_path_enters_observer_radius=False,
@@ -824,7 +991,7 @@ def evaluate_airport_arrival_v6(
             agl_m=round(agl_m, 1) if agl_m is not None else None,
             vertical_rate_mps=vr,
             airport_closing_rate_km_s=round(closing_rate, 4) if closing_rate is not None else None,
-            destination_code=dest_code or airport.code,
+            destination_code=dest_code or airport.icao or airport.iata,
             destination_matches_airport=dest_matches,
             observer_before_airport=True,
             landing_path_enters_observer_radius=True,

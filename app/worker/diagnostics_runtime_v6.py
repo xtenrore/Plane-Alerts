@@ -36,9 +36,6 @@ from app.version import PREDICTION_VERSION, VERSION
 
 logger = logging.getLogger(__name__)
 
-_AIRPORT_CELL_CACHE_MAX = 512
-_AIRPORT_CELL_CACHE: "OrderedDict[tuple[float, float], Any]" = OrderedDict()
-
 _SPOOL_THROTTLE_S = 45.0
 _SPOOL_THROTTLE_MAX = 4096
 _last_spool_diag: "OrderedDict[tuple[int, str, str, str], float]" = OrderedDict()
@@ -95,18 +92,6 @@ def _finite(value: Any) -> float | None:
         return num if math.isfinite(num) else None
     except (TypeError, ValueError):
         return None
-
-
-def _cached_nearest_airport(lat: float, lon: float) -> Any | None:
-    key = (round(float(lat), 2), round(float(lon), 2))
-    if key in _AIRPORT_CELL_CACHE:
-        _AIRPORT_CELL_CACHE.move_to_end(key)
-        return _AIRPORT_CELL_CACHE[key]
-    airport = terminal_v47.nearest_airport(float(lat), float(lon), max_distance_km=65.0)
-    _AIRPORT_CELL_CACHE[key] = airport
-    while len(_AIRPORT_CELL_CACHE) > _AIRPORT_CELL_CACHE_MAX:
-        _AIRPORT_CELL_CACHE.popitem(last=False)
-    return airport
 
 
 def _resolve_observation_source(aircraft: Any, results_by_provider: Mapping[str, Sequence[Any]] | None) -> str:
@@ -238,8 +223,6 @@ def prepare_phase1_evaluation_context(
         candidate_airport = None
         if dest_airport is not None:
             candidate_airport = terminal_v47.airport_for_info(dest_airport)
-        if candidate_airport is None and ac_lat is not None and ac_lon is not None:
-            candidate_airport = _cached_nearest_airport(ac_lat, ac_lon)
 
         airport_eval = evaluate_airport_arrival_v6(
             aircraft=aircraft,

@@ -135,7 +135,7 @@ class AirportRepository:
                 self._conn = None
         self._airport_by_code_cached.cache_clear()
         self._runways_cached.cache_clear()
-        self._cell_candidates_cached.cache_clear()
+        self._cell_airports_cached.cache_clear()
 
     def metadata(self, key: str) -> str:
         conn = self._conn or self._connection()
@@ -214,6 +214,26 @@ class AirportRepository:
             runways=self._runways_cached(ident) if with_runways else (),
         )
 
+    def _with_runways(self, ref: AirportReference) -> AirportReference:
+        if ref.runways:
+            return ref
+        runways = self._runways_cached(ref.ident)
+        if not runways:
+            return ref
+        return AirportReference(
+            ident=ref.ident,
+            gps_code=ref.gps_code,
+            iata_code=ref.iata_code,
+            local_code=ref.local_code,
+            name=ref.name,
+            airport_type=ref.airport_type,
+            latitude_deg=ref.latitude_deg,
+            longitude_deg=ref.longitude_deg,
+            elevation_m=ref.elevation_m,
+            closed=ref.closed,
+            runways=runways,
+        )
+
     @lru_cache(maxsize=8192)
     def _airport_by_code_cached(self, code: str, include_closed: bool) -> AirportReference | None:
         conn = self._connection()
@@ -237,16 +257,25 @@ class AirportRepository:
         return self._airport_by_code_cached(_normalise_code(code), include_closed)
 
     @lru_cache(maxsize=4096)
-    def _cell_candidates_cached(self, lat_cell: int, lon_cell: int) -> tuple[str, ...]:
+    def _cell_airports_cached(
+        self, lat_cell: int, lon_cell: int, include_closed: bool
+    ) -> tuple[AirportReference, ...]:
         conn = self._connection()
         if conn is None:
             return ()
+        closed_clause = "" if include_closed else " AND a.closed = 0"
         try:
             rows = conn.execute(
-                "SELECT airport_ident FROM airport_cells WHERE cell_lat = ? AND cell_lon = ?",
+                "SELECT a.* FROM airport_cells c "
+                "JOIN airports a ON a.ident = c.airport_ident "
+                f"WHERE c.cell_lat = ? AND c.cell_lon = ?{closed_clause}",
                 (lat_cell, lon_cell),
             ).fetchall()
-            return tuple(str(row[0]) for row in rows)
+            return tuple(
+                ref
+                for row in rows
+                if (ref := self._to_reference(row, with_runways=False)) is not None
+            )
         except sqlite3.Error:
             logger.exception("global_airport_cell_lookup_failed cell=%s,%s", lat_cell, lon_cell)
             return ()
@@ -273,34 +302,24 @@ class AirportRepository:
             return ()
 
         lat_cells, lon_ranges = _cell_ranges(latitude, longitude, radius)
-        candidate_ids: set[str] = set()
+        seen_idents: set[str] = set()
+        ranked: list[tuple[float, AirportReference]] = []
         for lat_cell in lat_cells:
             for lon_range in lon_ranges:
                 for lon_cell in lon_range:
-                    candidate_ids.update(self._cell_candidates_cached(lat_cell, lon_cell))
-        if not candidate_ids:
+                    for ref in self._cell_airports_cached(lat_cell, lon_cell, include_closed):
+                        if ref.ident in seen_idents:
+                            continue
+                        seen_idents.add(ref.ident)
+                        distance = _haversine_km(latitude, longitude, ref.latitude_deg, ref.longitude_deg)
+                        if distance <= radius:
+                            ranked.append((distance, ref))
+        if not ranked:
             return ()
-
-        placeholders = ",".join("?" for _ in candidate_ids)
-        query = f"SELECT * FROM airports WHERE ident IN ({placeholders})"
-        if not include_closed:
-            query += " AND closed = 0"
-        try:
-            rows = conn.execute(query, tuple(candidate_ids)).fetchall()
-        except sqlite3.Error:
-            logger.exception("global_airport_nearby_lookup_failed")
-            return ()
-
-        ranked: list[tuple[float, sqlite3.Row]] = []
-        for row in rows:
-            distance = _haversine_km(latitude, longitude, float(row["latitude_deg"]), float(row["longitude_deg"]))
-            if distance <= radius:
-                ranked.append((distance, row))
-        ranked.sort(key=lambda item: (item[0], str(item[1]["ident"])))
+        ranked.sort(key=lambda item: (item[0], item[1].ident))
         return tuple(
-            ref
-            for _, row in ranked[: max(1, min(64, int(limit)))]
-            if (ref := self._to_reference(row)) is not None
+            self._with_runways(ref)
+            for _, ref in ranked[: max(1, min(64, int(limit)))]
         )
 
     def nearest(
@@ -319,6 +338,58 @@ class AirportRepository:
             include_closed=include_closed,
         )
         return rows[0] if rows else None
+
+    def nearby_runway_airports(
+        self,
+        latitude: float,
+        longitude: float,
+        *,
+        max_distance_km: float = 65.0,
+        limit: int = 16,
+    ) -> tuple[AirportReference, ...]:
+        """Return nearby open airports that have open runway geometry (or commercial airport type),
+        preventing 0-runway heliports/micro-strips from crowding out terminal airports.
+        """
+        conn = self._connection()
+        if conn is None:
+            return ()
+        try:
+            lat = float(latitude)
+            lon = float(longitude)
+            radius = max(0.1, min(250.0, float(max_distance_km)))
+        except (TypeError, ValueError):
+            return ()
+        if not math.isfinite(lat) or not math.isfinite(lon) or not (-90 <= lat <= 90):
+            return ()
+
+        lat_cells, lon_ranges = _cell_ranges(lat, lon, radius)
+        type_rank = {"large_airport": 0, "medium_airport": 1, "small_airport": 2}
+        seen_idents: set[str] = set()
+        candidates: list[tuple[int, float, AirportReference]] = []
+        for lat_cell in lat_cells:
+            for lon_range in lon_ranges:
+                for lon_cell in lon_range:
+                    for ref in self._cell_airports_cached(lat_cell, lon_cell, False):
+                        if ref.ident in seen_idents:
+                            continue
+                        seen_idents.add(ref.ident)
+                        if ref.airport_type not in type_rank:
+                            continue
+                        distance = _haversine_km(lat, lon, ref.latitude_deg, ref.longitude_deg)
+                        if distance <= radius:
+                            t_rank = type_rank[ref.airport_type]
+                            candidates.append((0 if t_rank <= 1 else 1, distance, ref))
+        candidates.sort(key=lambda item: (item[0], item[1], item[2].ident))
+
+        out: list[AirportReference] = []
+        cap = max(1, min(48, int(limit)))
+        for _, _, ref in candidates:
+            hydrated = self._with_runways(ref)
+            if hydrated.runways or hydrated.airport_type in {"large_airport", "medium_airport"}:
+                out.append(hydrated)
+                if len(out) >= cap:
+                    break
+        return tuple(out)
 
     def counts(self) -> tuple[int, int]:
         conn = self._connection()
