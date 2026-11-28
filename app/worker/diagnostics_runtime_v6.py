@@ -307,6 +307,7 @@ def _should_spool_record(final_decision: str, stable_reason_code: str, live_rout
         "SUPPRESSED_ROUTE_DESTINATION_GATE",
         "SUPPRESSED_ROUTE_LOOKUP_PENDING_HOLD",
         "SUPPRESSED_TERRAIN_LINE_OF_SIGHT_BLOCKED",
+        "SUPPRESSED_SINGLE_SAMPLE_RECEDING_IN_RADIUS",
         "SUPPRESSED_CANCELLED_LATCH",
         "SUPPRESSED_ALTITUDE_3D_RELEVANCE",
         "SUPPRESSED_LOW_CONFIDENCE",
@@ -507,6 +508,8 @@ def classify_suppression_reason_code(
         return ("suppress", "SUPPRESSED_TERRAIN_LINE_OF_SIGHT_BLOCKED")
     if live_qualifies and not reactivation_allowed:
         return ("suppress", "SUPPRESSED_CANCELLED_LATCH")
+    if "single cold-start observation" in str(getattr(prediction, "reason", "") or ""):
+        return ("suppress", "SUPPRESSED_SINGLE_SAMPLE_RECEDING_IN_RADIUS")
     enters = bool(getattr(prediction, "enters_alert_radius", False))
     score = _finite(getattr(prediction, "confidence_score", None)) or 0.0
     if enters and score < float(min_confidence_threshold):
