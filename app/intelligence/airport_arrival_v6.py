@@ -754,8 +754,19 @@ def evaluate_airport_arrival_v6(
             ),
         )
 
-    # 3. DEPARTURE (climbing away from airport boundary / runway)
-    if (
+    # 3. DEPARTURE (climbing away from airport boundary / runway, or runway takeoff roll / rotation)
+    runway_takeoff_roll = bool(
+        not dest_matches
+        and not descending
+        and airport_dist_km <= AIRPORT_BOUNDARY_RADIUS_KM
+        and agl_m is not None
+        and agl_m <= 120.0
+        and rw_match is not None
+        and rw_match.departing_from_runway
+        and speed_kts is not None
+        and speed_kts >= 80.0
+    )
+    if runway_takeoff_roll or (
         climbing
         and airport_dist_km <= 45.0
         and not dest_matches
@@ -765,7 +776,7 @@ def evaluate_airport_arrival_v6(
             or airport_dist_km <= 18.0
         )
     ):
-        evidence.append("climbing_departure_away_from_airport")
+        evidence.append("runway_takeoff_roll_departure" if runway_takeoff_roll else "climbing_departure_away_from_airport")
         return AirportArrivalExplanation(
             classification="DEPARTURE",
             matched_airport_icao=airport.icao,
@@ -789,7 +800,7 @@ def evaluate_airport_arrival_v6(
             alert_changed=False,
             reason_code="AIRPORT_ALLOW_DEPARTURE",
             explanation=(
-                f"Aircraft is departing and climbing away from {airport.icao or airport.iata} "
+                f"Aircraft is departing from {airport.icao or airport.iata} "
                 f"(runway {matched_rw_id or 'terminal'}); not an arrival—live observer trajectory remains authoritative."
             ),
         )
