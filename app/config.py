@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -77,6 +77,22 @@ class Settings(BaseSettings):
     host: str = "0.0.0.0"
     port: int = 8000
     log_level: str = "INFO"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ignore_blank_non_empty_defaults(cls, data):
+        if not isinstance(data, dict):
+            return data
+        cleaned = dict(data)
+        for key, raw in list(cleaned.items()):
+            if not isinstance(raw, str) or raw.strip() != "":
+                continue
+            field = cls.model_fields.get(key) or cls.model_fields.get(str(key).lower())
+            if field is None:
+                continue
+            if field.default != "":
+                cleaned.pop(key, None)
+        return cleaned
 
     @field_validator("admin_telegram_id", mode="before")
     @classmethod
