@@ -36,6 +36,8 @@ from app.intelligence.trajectory import HistorySample, TrajectoryHistoryStore, p
 from app.intelligence.upper_air import get_upper_air_profile
 from app.photography.conditions import get_current_conditions
 from app.photography.solar import get_solar_context
+from app.intelligence.diagnostics_v6 import is_diagnostics_v6_enabled
+from app.intelligence.terrain_visibility_v6 import evaluate_pass_terrain_visibility
 from app.worker.diagnostics_runtime_v6 import (
     classify_suppression_reason_code,
     finalize_phase1_decision,
@@ -44,7 +46,7 @@ from app.worker.diagnostics_runtime_v6 import (
 )
 from app.worker.geo import bounding_box, haversine, km_to_nautical_miles, merge_bounding_boxes
 from app.worker.notifications import send_or_update_approach
-from app.worker.optional_work import enrichment
+from app.worker.optional_work import enrichment, terrain_dem_cache
 from app.worker.timing import phase
 from app.photography.models import WeatherContext
 from app.version import PREDICTION_VERSION
@@ -53,9 +55,17 @@ from app.prediction_lab_audit import enqueue_snapshot, enqueue_outcome
 logger = logging.getLogger(__name__)
 _provider_manager = ProviderManager()
 _history = TrajectoryHistoryStore(max_age_s=120, max_samples=64)
+_DEFAULT_ENRICHMENT = enrichment
+terrain_enrichment = terrain_dem_cache
 _last_cycle_time = 0.0
 _last_cycle_duration = 0.0
 _total_cycles = 0
+
+
+def _resolve_terrain_cache():
+    if enrichment is not _DEFAULT_ENRICHMENT and terrain_enrichment is terrain_dem_cache:
+        return enrichment
+    return terrain_enrichment
 
 
 def get_provider_manager() -> ProviderManager:
@@ -458,7 +468,7 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                         active=False,
                         live_route_suppressed=False,
                         live_route_reason="",
-                        terrain_cache=enrichment,
+                        terrain_cache=_resolve_terrain_cache(),
                     )
                     finalize_phase1_decision(
                         cooldown_ctx,
@@ -499,7 +509,34 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
             fresh_observation,
             radius,
         )
-        qualifies = live_qualifies and not route_suppressed and reactivation_allowed
+        eff_terrain_cache = _resolve_terrain_cache()
+        terrain_eval = None
+        if live_qualifies or active or is_diagnostics_v6_enabled():
+            should_fetch_terrain = bool(
+                live_qualifies
+                or active
+                or (pred.current_distance_km <= radius)
+            )
+            terrain_eval = evaluate_pass_terrain_visibility(
+                observer_lat=lat,
+                observer_lon=lon,
+                observer_elevation_m=observer_altitude_m,
+                aircraft_lat=getattr(ac, "latitude", None),
+                aircraft_lon=getattr(ac, "longitude", None),
+                aircraft_altitude_m=getattr(ac, "altitude", None),
+                prediction=pred,
+                alert_radius_km=radius,
+                cache=eff_terrain_cache,
+                trigger_fetch=should_fetch_terrain,
+            )
+        terrain_suppressed = bool(
+            live_qualifies
+            and not active
+            and not route_suppressed
+            and terrain_eval is not None
+            and terrain_eval.status == "blocked"
+        )
+        qualifies = live_qualifies and not route_suppressed and not terrain_suppressed and reactivation_allowed
         route_state = {
             "config_key": config_key,
             "last_observation_at": observed_at,
@@ -513,6 +550,9 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
             "altitude_relevance_applied": altitude_relevance_applied,
             "observer_altitude_known": observer_altitude_known,
         }
+        if terrain_eval is not None:
+            route_state["terrain_los_status"] = terrain_eval.status
+            route_state["terrain_reason_code"] = terrain_eval.reason_code
         if route_gate is not None:
             route_state.update({
                 "route_callsign": route_gate.callsign,
@@ -544,7 +584,8 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                 if qualifies and not active
                 else 0
             ),
-            terrain_cache=enrichment,
+            terrain_cache=eff_terrain_cache,
+            precomputed_terrain_eval=terrain_eval,
         )
 
         enqueue_snapshot(user_id=uid, aircraft=ac, prediction=pred, alert_radius_km=radius,
@@ -564,6 +605,14 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                 route_gate.destination_code if route_gate else "",
                 route_gate.history_days if route_gate else 0,
                 route_gate.reason if route_gate else "route gate",
+            )
+        if terrain_suppressed and terrain_eval is not None:
+            logger.info(
+                "approach_terrain_veto user=%s icao=%s status=%s reason=%s",
+                uid,
+                ac.icao24,
+                terrain_eval.status,
+                terrain_eval.reason_code,
             )
         if live_qualifies and not reactivation_allowed:
             logger.info(
@@ -748,6 +797,7 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                     route_reason=route_gate.reason if route_gate else "",
                     reactivation_allowed=reactivation_allowed,
                     min_confidence_threshold=_threshold(spot["min_confidence"]),
+                    terrain_suppressed=terrain_suppressed,
                 )
                 finalize_phase1_decision(
                     diag_ctx,

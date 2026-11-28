@@ -222,8 +222,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 logger.exception("Background task failed during shutdown")
 
     from app.prediction_lab_audit import audit_work
+    from app.worker.optional_work import terrain_dem_cache
     await audit_work.close()
     await close_notification_telemetry()
+    await terrain_dem_cache.close()
     await enrichment.close()
     await storage_runtime.close()
     await close_http_client()

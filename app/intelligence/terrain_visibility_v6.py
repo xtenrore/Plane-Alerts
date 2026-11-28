@@ -669,6 +669,12 @@ def _terrain_cache_key(
     )
 
 
+def _default_terrain_cache() -> Any:
+    from app.worker.optional_work import terrain_dem_cache
+
+    return terrain_dem_cache
+
+
 def evaluate_cached_terrain_los(
     *,
     observer_lat: float | None,
@@ -681,7 +687,7 @@ def evaluate_cached_terrain_los(
     trigger_fetch: bool = True,
     altitude_uncertainty_m: float = 75.0,
 ) -> TerrainLineOfSightResult:
-    """Non-blocking terrain LOS lookup backed by `optional_work.enrichment`.
+    """Non-blocking terrain LOS lookup backed by bounded `terrain_dem_cache`.
 
     Never awaits network I/O. Returns `unknown` until a verified DEM profile is
     present in cache (or immediately evaluates local overhead vicinity <= 0.35 km).
@@ -744,13 +750,12 @@ def evaluate_cached_terrain_los(
             elevation_angle_deg=round(angle_deg, 3),
         )
 
-    if cache is None:
-        from app.worker.optional_work import enrichment as cache
+    eff_cache = _default_terrain_cache() if cache is None else cache
 
     key = _terrain_cache_key(float(obs_lat), float(obs_lon), float(ac_lat), float(ac_lon))
     profile: TerrainProfileData | None = None
     if trigger_fetch:
-        profile = cache.get(
+        profile = eff_cache.get(
             key,
             lambda olat=float(obs_lat), olon=float(obs_lon), tlat=float(ac_lat), tlon=float(ac_lon): fetch_open_meteo_terrain_profile(
                 olat, olon, tlat, tlon
@@ -759,7 +764,7 @@ def evaluate_cached_terrain_los(
             ttl=TERRAIN_CACHE_TTL_S,
         )
     else:
-        entry = getattr(cache, "entries", {}).get(key)
+        entry = getattr(eff_cache, "entries", {}).get(key)
         if entry and entry[0] > 0:
             profile = entry[1]
 
@@ -790,4 +795,164 @@ def evaluate_cached_terrain_los(
         profile=profile,
         altitude_uncertainty_m=altitude_uncertainty_m,
     )
+
+
+def evaluate_pass_terrain_visibility(
+    *,
+    observer_lat: float | None,
+    observer_lon: float | None,
+    observer_elevation_m: float | None,
+    aircraft_lat: float | None,
+    aircraft_lon: float | None,
+    aircraft_altitude_m: float | None,
+    prediction: Any | None = None,
+    alert_radius_km: float | None = None,
+    cache: Any | None = None,
+    trigger_fetch: bool = True,
+    altitude_uncertainty_m: float | None = None,
+) -> TerrainLineOfSightResult:
+    """Evaluate geometric terrain visibility for a predicted observer pass.
+
+    Protects genuine passes by evaluating the predicted CPA point (plus current
+    and radius-entry points inside `alert_radius_km` when distinct):
+    - If ANY in-radius anchor is geometrically `clear`, returns `clear` so an
+      aircraft currently behind a distant foothill that emerges into view at CPA
+      (or enters the alert radius in clear view) is NEVER falsely suppressed.
+    - Returns `blocked` ONLY when ALL evaluated in-radius pass anchors are proven
+      `blocked` by verified DEM (`<= 180m`, `<= 2.5km` spacing) beyond the
+      vertical uncertainty margin.
+    - Returns `unknown` whenever any required DEM profile or altitude is missing,
+      pending, coarse, sparse, or within uncertainty.
+    """
+    alt_unc = (
+        _finite(altitude_uncertainty_m)
+        if altitude_uncertainty_m is not None
+        else (_finite(getattr(prediction, "altitude_uncertainty_m", None)) or 75.0)
+    )
+    eff_cache = _default_terrain_cache() if cache is None else cache
+    ac_lat = _finite(aircraft_lat)
+    ac_lon = _finite(aircraft_lon)
+    ac_alt = _finite(aircraft_altitude_m)
+    obs_lat = _finite(observer_lat)
+    obs_lon = _finite(observer_lon)
+    radius_km = _finite(alert_radius_km)
+
+    enters_radius = bool(prediction is not None and getattr(prediction, "enters_alert_radius", False))
+    if not enters_radius or None in (obs_lat, obs_lon):
+        return evaluate_cached_terrain_los(
+            observer_lat=obs_lat,
+            observer_lon=obs_lon,
+            observer_elevation_m=observer_elevation_m,
+            aircraft_lat=ac_lat,
+            aircraft_lon=ac_lon,
+            aircraft_altitude_m=ac_alt,
+            cache=eff_cache,
+            trigger_fetch=trigger_fetch,
+            altitude_uncertainty_m=alt_unc,
+        )
+
+    path = list(getattr(prediction, "path", None) or ())
+    cpa_t = _finite(getattr(prediction, "time_to_cpa_s", None))
+
+    cpa_lat, cpa_lon, cpa_alt = ac_lat, ac_lon, ac_alt
+    if path and cpa_t is not None and cpa_t > 0.0:
+        best_pt = min(path, key=lambda pt: abs((_finite(getattr(pt, "seconds", None)) or 0.0) - cpa_t))
+        pt_lat = _finite(getattr(best_pt, "latitude", None))
+        pt_lon = _finite(getattr(best_pt, "longitude", None))
+        pt_alt = _finite(getattr(best_pt, "altitude_m", None))
+        if pt_lat is not None and pt_lon is not None:
+            cpa_lat, cpa_lon = pt_lat, pt_lon
+            if pt_alt is not None:
+                cpa_alt = pt_alt
+
+    cpa_los = evaluate_cached_terrain_los(
+        observer_lat=obs_lat,
+        observer_lon=obs_lon,
+        observer_elevation_m=observer_elevation_m,
+        aircraft_lat=cpa_lat,
+        aircraft_lon=cpa_lon,
+        aircraft_altitude_m=cpa_alt,
+        cache=eff_cache,
+        trigger_fetch=trigger_fetch,
+        altitude_uncertainty_m=alt_unc,
+    )
+    if cpa_los.status == "clear":
+        return cpa_los
+
+    secondary_anchors: list[tuple[float, float, float | None]] = []
+    if radius_km is not None and radius_km > 0.0:
+        if None not in (ac_lat, ac_lon):
+            cur_dist = _finite(getattr(prediction, "current_distance_km", None))
+            if cur_dist is None:
+                cur_dist = haversine_km(float(obs_lat), float(obs_lon), float(ac_lat), float(ac_lon))
+            if cur_dist <= radius_km and None not in (cpa_lat, cpa_lon):
+                if haversine_km(float(ac_lat), float(ac_lon), float(cpa_lat), float(cpa_lon)) > 0.5:
+                    secondary_anchors.append((float(ac_lat), float(ac_lon), ac_alt))
+
+        if path and None not in (cpa_lat, cpa_lon):
+            in_radius_pts = [
+                pt
+                for pt in path
+                if (_finite(getattr(pt, "horizontal_km", None)) or math.inf) <= radius_km
+                and _finite(getattr(pt, "latitude", None)) is not None
+                and _finite(getattr(pt, "longitude", None)) is not None
+            ]
+            if in_radius_pts:
+                entry_pt = in_radius_pts[0]
+                elat = float(entry_pt.latitude)
+                elon = float(entry_pt.longitude)
+                ealt = _finite(getattr(entry_pt, "altitude_m", None))
+                if ealt is None:
+                    ealt = ac_alt
+                if haversine_km(elat, elon, float(cpa_lat), float(cpa_lon)) > 1.5:
+                    if not any(haversine_km(elat, elon, slat, slon) <= 0.75 for slat, slon, _ in secondary_anchors):
+                        secondary_anchors.append((elat, elon, ealt))
+
+    secondary_results: list[TerrainLineOfSightResult] = []
+    for slat, slon, salt in secondary_anchors:
+        res = evaluate_cached_terrain_los(
+            observer_lat=obs_lat,
+            observer_lon=obs_lon,
+            observer_elevation_m=observer_elevation_m,
+            aircraft_lat=slat,
+            aircraft_lon=slon,
+            aircraft_altitude_m=salt,
+            cache=eff_cache,
+            trigger_fetch=trigger_fetch,
+            altitude_uncertainty_m=alt_unc,
+        )
+        if res.status == "clear":
+            return TerrainLineOfSightResult(
+                status="clear",
+                reason_code="TERRAIN_CLEAR_PARTIAL_IN_RADIUS_PASS",
+                explanation=(
+                    "Predicted pass has a geometrically clear in-radius sightline segment "
+                    f"(clearance {res.min_clearance_m or 0.0:.1f}m at {res.horizontal_distance_km or 0.0:.2f} km; "
+                    "clouds, haze, buildings and visual conditions are evaluated separately)."
+                ),
+                terrain_data_version=res.terrain_data_version,
+                terrain_quality=res.terrain_quality,
+                horizontal_distance_km=res.horizontal_distance_km,
+                observer_elevation_m=res.observer_elevation_m,
+                aircraft_altitude_m=res.aircraft_altitude_m,
+                min_clearance_m=res.min_clearance_m,
+                max_obstruction_m=0.0,
+                earth_curvature_drop_at_target_m=res.earth_curvature_drop_at_target_m,
+                elevation_angle_deg=res.elevation_angle_deg,
+                sample_count=res.sample_count,
+                max_gap_km=res.max_gap_km,
+                visual_conditions_included=False,
+                scope="geometric_terrain_and_earth_curvature_only",
+            )
+        secondary_results.append(res)
+
+    if cpa_los.status == "unknown":
+        return cpa_los
+
+    for res in secondary_results:
+        if res.status == "unknown":
+            return res
+
+    return cpa_los
+
 

@@ -29,7 +29,10 @@ from app.intelligence.diagnostics_v6 import (
     normalize_v6_feedback_reason,
 )
 from app.intelligence.eta_cpa_v6 import EtaCpaDiagnosis, diagnose_eta_cpa
-from app.intelligence.terrain_visibility_v6 import TerrainLineOfSightResult, evaluate_cached_terrain_los
+from app.intelligence.terrain_visibility_v6 import (
+    TerrainLineOfSightResult,
+    evaluate_pass_terrain_visibility,
+)
 from app.intelligence.trajectory import HistorySample, bearing_deg, haversine_km
 from app.prediction_lab_files_v55 import append_evidence, observer_ref as spool_observer_ref
 from app.version import PREDICTION_VERSION, VERSION
@@ -192,6 +195,7 @@ def prepare_phase1_evaluation_context(
     initial_confirmations_pending: int = 0,
     now_epoch_s: float | None = None,
     terrain_cache: Any | None = None,
+    precomputed_terrain_eval: TerrainLineOfSightResult | None = None,
 ) -> Phase1EvaluationContext | None:
     """Compute read-only Phase 1 sub-evaluations without mutating live alert decisions."""
     if not is_diagnostics_v6_enabled():
@@ -237,23 +241,28 @@ def prepare_phase1_evaluation_context(
             now=now_s,
         )
 
-        should_fetch_terrain = bool(
-            live_qualifies
-            or active
-            or (cur_dist is not None and cur_dist <= float(alert_radius_km))
-        )
-        alt_unc_m = _finite(getattr(prediction, "altitude_uncertainty_m", None)) or 75.0
-        terrain_eval = evaluate_cached_terrain_los(
-            observer_lat=float(user_lat),
-            observer_lon=float(user_lon),
-            observer_elevation_m=observer_elevation_m,
-            aircraft_lat=ac_lat,
-            aircraft_lon=ac_lon,
-            aircraft_altitude_m=ac_alt,
-            cache=terrain_cache,
-            trigger_fetch=should_fetch_terrain,
-            altitude_uncertainty_m=alt_unc_m,
-        )
+        if precomputed_terrain_eval is not None:
+            terrain_eval = precomputed_terrain_eval
+        else:
+            should_fetch_terrain = bool(
+                live_qualifies
+                or active
+                or (cur_dist is not None and cur_dist <= float(alert_radius_km))
+            )
+            alt_unc_m = _finite(getattr(prediction, "altitude_uncertainty_m", None)) or 75.0
+            terrain_eval = evaluate_pass_terrain_visibility(
+                observer_lat=float(user_lat),
+                observer_lon=float(user_lon),
+                observer_elevation_m=observer_elevation_m,
+                aircraft_lat=ac_lat,
+                aircraft_lon=ac_lon,
+                aircraft_altitude_m=ac_alt,
+                prediction=prediction,
+                alert_radius_km=float(alert_radius_km),
+                cache=terrain_cache,
+                trigger_fetch=should_fetch_terrain,
+                altitude_uncertainty_m=alt_unc_m,
+            )
 
         eta_cpa_eval = diagnose_eta_cpa(
             prediction=prediction,
@@ -297,6 +306,7 @@ def _should_spool_record(final_decision: str, stable_reason_code: str, live_rout
     if stable_reason_code in {
         "SUPPRESSED_ROUTE_DESTINATION_GATE",
         "SUPPRESSED_ROUTE_LOOKUP_PENDING_HOLD",
+        "SUPPRESSED_TERRAIN_LINE_OF_SIGHT_BLOCKED",
         "SUPPRESSED_CANCELLED_LATCH",
         "SUPPRESSED_ALTITUDE_3D_RELEVANCE",
         "SUPPRESSED_LOW_CONFIDENCE",
@@ -484,6 +494,7 @@ def classify_suppression_reason_code(
     route_reason: str,
     reactivation_allowed: bool,
     min_confidence_threshold: float,
+    terrain_suppressed: bool = False,
 ) -> tuple[str, str]:
     """Map a non-qualifying evaluation to a deterministic `(final_decision, stable_reason_code)`."""
     if bool(getattr(prediction, "stale", False)):
@@ -492,6 +503,8 @@ def classify_suppression_reason_code(
         if "lookup pending" in str(route_reason or "").lower():
             return ("hold", "SUPPRESSED_ROUTE_LOOKUP_PENDING_HOLD")
         return ("suppress", "SUPPRESSED_ROUTE_DESTINATION_GATE")
+    if live_qualifies and terrain_suppressed:
+        return ("suppress", "SUPPRESSED_TERRAIN_LINE_OF_SIGHT_BLOCKED")
     if live_qualifies and not reactivation_allowed:
         return ("suppress", "SUPPRESSED_CANCELLED_LATCH")
     enters = bool(getattr(prediction, "enters_alert_radius", False))
