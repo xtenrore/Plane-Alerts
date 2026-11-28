@@ -154,16 +154,21 @@ def _snapshot_diagnostics(aircraft: Any, prediction: Any, diagnostics: dict | No
         from app.intelligence.diagnostics_v6 import classify_observation_freshness
         pos_age = _safe_float(getattr(aircraft, "position_age_s", None))
         has_pos = getattr(aircraft, "latitude", None) is not None and getattr(aircraft, "longitude", None) is not None
+        pred_stale = bool(getattr(prediction, "stale", False))
         freshness_status, coverage_status = classify_observation_freshness(
             observation_age_s=pos_age,
             has_position=has_pos,
+            prediction_stale=pred_stale,
         )
         merged["v6_diagnostics"] = {
             "freshness_status": freshness_status,
             "coverage_status": coverage_status,
             "terrain_los_status": str(merged.get("v6_terrain_los_status", "unknown")),
             "terrain_data_version": str(merged.get("v6_terrain_data_version", "UNAVAILABLE")),
+            "terrain_data_quality": str(merged.get("v6_terrain_data_quality", "missing")),
+            "terrain_reason_code": str(merged.get("v6_terrain_reason_code", "TERRAIN_NOT_EVALUATED")),
             "airport_classification": str(merged.get("v6_airport_classification", "OVERFLIGHT")),
+            "airport_reason_code": str(merged.get("v6_airport_reason_code", "NO_AIRPORT_EVAL")),
             "eta_cpa_root_cause": str(merged.get("v6_eta_cpa_root_cause", "NOMINAL")),
         }
     except Exception:

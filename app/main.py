@@ -365,6 +365,8 @@ async def health_check() -> dict[str, Any]:
     application_ready = bool(storage_runtime.monitoring_safe and live_worker and bot_status != "stopped")
     application_status = "healthy" if application_ready else "degraded"
 
+    from app.intelligence.diagnostics_v6 import DEFAULT_DIAGNOSTIC_COLLECTOR_V6
+
     return {
         "status": application_status,
         "application_ready": application_ready,
@@ -374,6 +376,7 @@ async def health_check() -> dict[str, Any]:
         "timing": timing.snapshot(),
         "optional_work": {"pending": len(enrichment.pending), "dropped": enrichment.dropped, "failures": enrichment.failures},
         "notification_telemetry": notification_telemetry_snapshot(),
+        "diagnostics_v6": DEFAULT_DIAGNOSTIC_COLLECTOR_V6.summary_snapshot(),
         "database_connected": db_ok,
         "database_degraded": not db_ok,
         "storage_runtime": runtime_storage,

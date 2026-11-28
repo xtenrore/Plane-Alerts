@@ -36,6 +36,12 @@ from app.intelligence.trajectory import HistorySample, TrajectoryHistoryStore, p
 from app.intelligence.upper_air import get_upper_air_profile
 from app.photography.conditions import get_current_conditions
 from app.photography.solar import get_solar_context
+from app.worker.diagnostics_runtime_v6 import (
+    classify_suppression_reason_code,
+    finalize_phase1_decision,
+    prepare_phase1_evaluation_context,
+    record_missing_coverage_diagnostic,
+)
 from app.worker.geo import bounding_box, haversine, km_to_nautical_miles, merge_bounding_boxes
 from app.worker.notifications import send_or_update_approach
 from app.worker.optional_work import enrichment
@@ -368,9 +374,17 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
         "profile": prefs.get("active_profile_id"), "filter": {k: v for k, v in prefs.items() if k not in {"_id", "updated_at", "created_at"}}}, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
     for ac in aircraft_list:
-        if not ac.has_position:
-            continue
         typ = (ac.aircraft_type or "").upper().strip()
+        if not ac.has_position:
+            if typ and any(typ.startswith(p) for p in prefixes):
+                record_missing_coverage_diagnostic(
+                    user_id=uid,
+                    user_lat=lat,
+                    user_lon=lon,
+                    aircraft=ac,
+                    results_by_provider=results_by_provider,
+                )
+            continue
         if not typ or not any(typ.startswith(p) for p in prefixes):
             continue
         current = haversine(lat, lon, ac.latitude, ac.longitude)
@@ -430,6 +444,28 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                 if passed_at.tzinfo is None:
                     passed_at = passed_at.replace(tzinfo=timezone.utc)
                 if datetime.now(timezone.utc) - passed_at < timedelta(minutes=3):
+                    cooldown_ctx = prepare_phase1_evaluation_context(
+                        user_id=uid,
+                        user_lat=lat,
+                        user_lon=lon,
+                        observer_elevation_m=observer_altitude_m,
+                        alert_radius_km=radius,
+                        aircraft=ac,
+                        prediction=pred,
+                        samples=hist,
+                        results_by_provider=results_by_provider,
+                        live_qualifies=False,
+                        active=False,
+                        live_route_suppressed=False,
+                        live_route_reason="",
+                        terrain_cache=enrichment,
+                    )
+                    finalize_phase1_decision(
+                        cooldown_ctx,
+                        final_decision="suppress",
+                        stable_reason_code="POST_PASS_COOLDOWN_ACTIVE",
+                        notification_id=old.get("notification_id"),
+                    )
                     continue
 
         stable_previous_cpa = (old or {}).get("projected_closest_km")
@@ -489,12 +525,35 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                 **{key: getattr(route_gate, key, None) for key in ("qualification_state", "terminal_arrival_state", "ensemble_pass_score", "live_pass_score", "expected_turn_state", "airport_path_cpa_km")},
             })
 
+        diag_ctx = prepare_phase1_evaluation_context(
+            user_id=uid,
+            user_lat=lat,
+            user_lon=lon,
+            observer_elevation_m=observer_altitude_m,
+            alert_radius_km=radius,
+            aircraft=ac,
+            prediction=pred,
+            samples=hist,
+            results_by_provider=results_by_provider,
+            live_qualifies=live_qualifies,
+            active=active,
+            live_route_suppressed=route_suppressed,
+            live_route_reason=route_gate.reason if route_gate else "",
+            initial_confirmations_pending=(
+                max(0, INITIAL_ALERT_CONFIRMATIONS_REQUIRED - int((old or {}).get("initial_confirmation_count") or 0))
+                if qualifies and not active
+                else 0
+            ),
+            terrain_cache=enrichment,
+        )
+
         enqueue_snapshot(user_id=uid, aircraft=ac, prediction=pred, alert_radius_km=radius,
             qualifies=qualifies, route_suppressed=route_suppressed,
             route_reason=route_gate.reason if route_gate else "",
             diagnostics={**route_state, "heading": ac.heading, "speed_mps": ac.velocity,
                 "turn_rate_deg_s": pred.turn_rate_deg_s, "sample_count": len(hist),
-                "sample_age_s": max(0.0, time.time() - observed_at), "fresh_observation": fresh_observation})
+                "sample_age_s": max(0.0, time.time() - observed_at), "fresh_observation": fresh_observation,
+                **(diag_ctx.snapshot_fields() if diag_ctx is not None else {})})
 
         if route_suppressed:
             logger.info(
@@ -531,6 +590,12 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                 prediction_changed=changed,
             )
             if not delivered:
+                finalize_phase1_decision(
+                    diag_ctx,
+                    final_decision="delivery_failure",
+                    stable_reason_code="PASS_FINALIZATION_DELIVERY_FAILED",
+                    notification_id=old.get("notification_id"),
+                )
                 continue
             await states.update_one(
                 {"_id": old["_id"]},
@@ -553,6 +618,12 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
             )
             enqueue_outcome(user_id=uid, aircraft=ac, outcome="passed", observed_closest_km=observed_closest, final_prediction=pred)
             logger.info("approach_passed user=%s icao=%s observed_distance=%.2f", uid, ac.icao24, observed_closest)
+            finalize_phase1_decision(
+                diag_ctx,
+                final_decision="alert",
+                stable_reason_code="OBSERVED_IN_RADIUS_PASS_FINALIZED",
+                notification_id=old.get("notification_id"),
+            )
             continue
 
         if not qualifies:
@@ -572,6 +643,12 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                     prediction_changed=True,
                 )
                 if not delivered:
+                    finalize_phase1_decision(
+                        diag_ctx,
+                        final_decision="delivery_failure",
+                        stable_reason_code="CANCELLATION_DELIVERY_FAILED",
+                        notification_id=old.get("notification_id"),
+                    )
                     continue
                 await states.update_one(
                     {"_id": old["_id"]},
@@ -604,6 +681,14 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                     confirmation_count,
                     route_suppressed,
                 )
+                finalize_phase1_decision(
+                    diag_ctx,
+                    final_decision="cancel",
+                    stable_reason_code=(
+                        "CANCELLED_ROUTE_SUPPRESSED" if route_suppressed else "CANCELLED_TRAJECTORY_LEFT_RADIUS"
+                    ),
+                    notification_id=old.get("notification_id"),
+                )
             elif active:
                 await states.update_one(
                     {"_id": old["_id"]},
@@ -628,24 +713,47 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                     confirmation_count,
                     route_suppressed,
                 )
-            elif old and not old.get("message_id"):
-                await states.update_one(
-                    {"_id": old["_id"]},
-                    {"$set": {
-                        "active": False,
-                        "stage": "candidate",
-                        "aircraft_type": typ,
-                        "projected_closest_km": pred.projected_closest_km,
-                        "time_to_cpa_s": pred.time_to_cpa_s,
-                        "prediction_at": datetime.now(timezone.utc),
-                        "confidence": pred.confidence,
-                        "updated_at": datetime.now(timezone.utc),
-                        "initial_confirmation_count": 0,
-                        **route_state,
-                    }, "$unset": {
-                        "initial_candidate_projected_closest_km": "",
-                        "initial_candidate_time_to_cpa_s": "",
-                    }},
+                finalize_phase1_decision(
+                    diag_ctx,
+                    final_decision="hold",
+                    stable_reason_code=(
+                        "ACTIVE_ALERT_HELD_STALE_OBSERVATION" if pred.stale else "ACTIVE_ALERT_CANCELLATION_PENDING"
+                    ),
+                    notification_id=old.get("notification_id"),
+                )
+            else:
+                if old and not old.get("message_id"):
+                    await states.update_one(
+                        {"_id": old["_id"]},
+                        {"$set": {
+                            "active": False,
+                            "stage": "candidate",
+                            "aircraft_type": typ,
+                            "projected_closest_km": pred.projected_closest_km,
+                            "time_to_cpa_s": pred.time_to_cpa_s,
+                            "prediction_at": datetime.now(timezone.utc),
+                            "confidence": pred.confidence,
+                            "updated_at": datetime.now(timezone.utc),
+                            "initial_confirmation_count": 0,
+                            **route_state,
+                        }, "$unset": {
+                            "initial_candidate_projected_closest_km": "",
+                            "initial_candidate_time_to_cpa_s": "",
+                        }},
+                    )
+                supp_decision, supp_reason = classify_suppression_reason_code(
+                    prediction=pred,
+                    live_qualifies=live_qualifies,
+                    route_suppressed=route_suppressed,
+                    route_reason=route_gate.reason if route_gate else "",
+                    reactivation_allowed=reactivation_allowed,
+                    min_confidence_threshold=_threshold(spot["min_confidence"]),
+                )
+                finalize_phase1_decision(
+                    diag_ctx,
+                    final_decision=supp_decision,
+                    stable_reason_code=supp_reason,
+                    notification_id=(old or {}).get("notification_id"),
                 )
             continue
 
@@ -679,6 +787,8 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
 
         nid = (old or {}).get("notification_id") or str(uuid.uuid4())[:12]
         msgid = (old or {}).get("message_id")
+        prior_msgid = msgid
+        new_msgid = None
         initial_allowed = (
             stage == "prepare"
             or (stage == "camera_ready" and spot["camera_ready_alerts"])
@@ -738,4 +848,33 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
             }},
             upsert=True,
         )
+        if should_send:
+            if new_msgid:
+                finalize_phase1_decision(
+                    diag_ctx,
+                    final_decision="alert",
+                    stable_reason_code="ALERT_SENT_INITIAL" if not prior_msgid else "ALERT_UPDATED_ACTIVE_STAGE",
+                    notification_id=nid,
+                )
+            else:
+                finalize_phase1_decision(
+                    diag_ctx,
+                    final_decision="delivery_failure",
+                    stable_reason_code="ALERT_TELEGRAM_DELIVERY_FAILED",
+                    notification_id=nid,
+                )
+        elif not prior_msgid and initial_allowed and not initial_ready:
+            finalize_phase1_decision(
+                diag_ctx,
+                final_decision="hold",
+                stable_reason_code="INITIAL_CONFIRMATION_PENDING",
+                notification_id=nid,
+            )
+        else:
+            finalize_phase1_decision(
+                diag_ctx,
+                final_decision="suppress",
+                stable_reason_code="SUPPRESSED_USER_STAGE_PREFERENCE",
+                notification_id=nid,
+            )
     return count

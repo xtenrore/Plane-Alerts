@@ -498,3 +498,296 @@ def evaluate_terrain_line_of_sight(
         sample_count=len(parsed_points),
         max_gap_km=round(max_gap_km, 3),
     )
+
+
+OPEN_METEO_DEM_VERSION = "open-meteo-copernicus-dem-glo90-90m"
+OPEN_METEO_DEM_RESOLUTION_M = 90.0
+MAX_OPEN_METEO_PROFILE_DISTANCE_KM = 60.0
+TERRAIN_CACHE_TTL_S = 600.0
+
+
+def great_circle_sample_points(
+    lat1: float,
+    lon1: float,
+    lat2: float,
+    lon2: float,
+    *,
+    step_km: float = 1.2,
+    min_points: int = 5,
+    max_points: int = 49,
+) -> list[tuple[float, float, float]]:
+    """Return spherical great-circle `(distance_km, lat_deg, lon_deg)` samples."""
+    total_km = haversine_km(float(lat1), float(lon1), float(lat2), float(lon2))
+    if total_km <= 1e-6:
+        return [(0.0, float(lat1), float(lon1))]
+
+    segments = max(max(1, int(min_points) - 1), min(int(max_points) - 1, math.ceil(total_km / max(0.25, float(step_km)))))
+    phi1 = math.radians(float(lat1))
+    lam1 = math.radians(float(lon1))
+    phi2 = math.radians(float(lat2))
+    lam2 = math.radians(float(lon2))
+
+    x1 = math.cos(phi1) * math.cos(lam1)
+    y1 = math.cos(phi1) * math.sin(lam1)
+    z1 = math.sin(phi1)
+    x2 = math.cos(phi2) * math.cos(lam2)
+    y2 = math.cos(phi2) * math.sin(lam2)
+    z2 = math.sin(phi2)
+
+    dot = max(-1.0, min(1.0, x1 * x2 + y1 * y2 + z1 * z2))
+    omega = math.acos(dot)
+    sin_omega = math.sin(omega)
+
+    samples: list[tuple[float, float, float]] = []
+    for i in range(segments + 1):
+        frac = i / segments
+        if sin_omega < 1e-9:
+            lat_i = float(lat1) + frac * (float(lat2) - float(lat1))
+            lon_i = float(lon1) + frac * (float(lon2) - float(lon1))
+        else:
+            a = math.sin((1.0 - frac) * omega) / sin_omega
+            b = math.sin(frac * omega) / sin_omega
+            x = a * x1 + b * x2
+            y = a * y1 + b * y2
+            z = a * z1 + b * z2
+            lat_i = math.degrees(math.atan2(z, math.hypot(x, y)))
+            lon_i = math.degrees(math.atan2(y, x))
+        samples.append((round(total_km * frac, 4), lat_i, lon_i))
+    return samples
+
+
+async def fetch_open_meteo_terrain_profile(
+    observer_lat: float,
+    observer_lon: float,
+    target_lat: float,
+    target_lon: float,
+    *,
+    elevation_url: str | None = None,
+    timeout_s: float | None = None,
+    client: Any | None = None,
+) -> TerrainProfileData:
+    """Fetch a distance-only elevation profile from Open-Meteo (Copernicus DEM GLO-90).
+
+    Intended strictly for bounded optional background enrichment; never awaited on
+    the five-second alert-critical path. Raw observer/target coordinates are NOT
+    stored in the returned TerrainProfilePoint objects.
+    """
+    import httpx
+    from app.config import settings
+
+    total_km = haversine_km(float(observer_lat), float(observer_lon), float(target_lat), float(target_lon))
+    if total_km > MAX_OPEN_METEO_PROFILE_DISTANCE_KM:
+        return TerrainProfileData(
+            points=(),
+            data_version=OPEN_METEO_DEM_VERSION,
+            quality="missing",
+            resolution_m=OPEN_METEO_DEM_RESOLUTION_M,
+            source="open-meteo-elevation",
+        )
+
+    samples = great_circle_sample_points(observer_lat, observer_lon, target_lat, target_lon)
+    url = (elevation_url or settings.open_meteo_elevation_url).strip()
+    eff_timeout = max(0.5, min(3.5, float(timeout_s if timeout_s is not None else settings.photography_http_timeout_seconds)))
+    params = {
+        "latitude": ",".join(f"{lat:.5f}" for _, lat, _ in samples),
+        "longitude": ",".join(f"{lon:.5f}" for _, _, lon in samples),
+    }
+
+    try:
+        if client is not None:
+            response = await client.get(url, params=params)
+        else:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(eff_timeout)) as owned_client:
+                response = await owned_client.get(url, params=params)
+        if response.status_code != 200:
+            return TerrainProfileData(
+                points=(),
+                data_version=OPEN_METEO_DEM_VERSION,
+                quality="unreliable",
+                resolution_m=OPEN_METEO_DEM_RESOLUTION_M,
+                source="open-meteo-elevation",
+            )
+        payload = response.json() or {}
+        elevations = payload.get("elevation")
+        if not isinstance(elevations, list) or len(elevations) != len(samples):
+            return TerrainProfileData(
+                points=(),
+                data_version=OPEN_METEO_DEM_VERSION,
+                quality="unreliable",
+                resolution_m=OPEN_METEO_DEM_RESOLUTION_M,
+                source="open-meteo-elevation",
+            )
+        points: list[TerrainProfilePoint] = []
+        for (dist_km, _, _), raw_elev in zip(samples, elevations):
+            elev_m = _finite(raw_elev)
+            if elev_m is None or not (OBSERVER_ELEVATION_MIN_M <= elev_m <= OBSERVER_ELEVATION_MAX_M):
+                return TerrainProfileData(
+                    points=(),
+                    data_version=OPEN_METEO_DEM_VERSION,
+                    quality="unreliable",
+                    resolution_m=OPEN_METEO_DEM_RESOLUTION_M,
+                    source="open-meteo-elevation",
+                )
+            points.append(
+                TerrainProfilePoint(
+                    distance_km=dist_km,
+                    elevation_m=round(elev_m, 2),
+                    latitude=None,
+                    longitude=None,
+                    resolution_m=OPEN_METEO_DEM_RESOLUTION_M,
+                )
+            )
+        return TerrainProfileData(
+            points=tuple(points),
+            data_version=OPEN_METEO_DEM_VERSION,
+            quality="verified",
+            resolution_m=OPEN_METEO_DEM_RESOLUTION_M,
+            source="open-meteo-elevation",
+        )
+    except Exception:
+        return TerrainProfileData(
+            points=(),
+            data_version=OPEN_METEO_DEM_VERSION,
+            quality="unreliable",
+            resolution_m=OPEN_METEO_DEM_RESOLUTION_M,
+            source="open-meteo-elevation",
+        )
+
+
+def _terrain_cache_key(
+    observer_lat: float,
+    observer_lon: float,
+    target_lat: float,
+    target_lon: float,
+) -> tuple[str, float, float, float, float]:
+    return (
+        "terrain_los_v6",
+        round(float(observer_lat), 3),
+        round(float(observer_lon), 3),
+        round(float(target_lat), 2),
+        round(float(target_lon), 2),
+    )
+
+
+def evaluate_cached_terrain_los(
+    *,
+    observer_lat: float | None,
+    observer_lon: float | None,
+    observer_elevation_m: float | None,
+    aircraft_lat: float | None,
+    aircraft_lon: float | None,
+    aircraft_altitude_m: float | None,
+    cache: Any | None = None,
+    trigger_fetch: bool = True,
+    altitude_uncertainty_m: float = 75.0,
+) -> TerrainLineOfSightResult:
+    """Non-blocking terrain LOS lookup backed by `optional_work.enrichment`.
+
+    Never awaits network I/O. Returns `unknown` until a verified DEM profile is
+    present in cache (or immediately evaluates local overhead vicinity <= 0.35 km).
+    """
+    obs_lat = _finite(observer_lat)
+    obs_lon = _finite(observer_lon)
+    ac_lat = _finite(aircraft_lat)
+    ac_lon = _finite(aircraft_lon)
+    obs_elev = _finite(observer_elevation_m)
+    ac_alt = _finite(aircraft_altitude_m)
+
+    if None in (obs_lat, obs_lon, ac_lat, ac_lon) or obs_elev is None or ac_alt is None:
+        return evaluate_terrain_line_of_sight(
+            observer_elevation_m=obs_elev,
+            aircraft_altitude_m=ac_alt,
+            observer_lat=obs_lat,
+            observer_lon=obs_lon,
+            aircraft_lat=ac_lat,
+            aircraft_lon=ac_lon,
+            profile=None,
+            altitude_uncertainty_m=altitude_uncertainty_m,
+        )
+
+    dist_km = haversine_km(float(obs_lat), float(obs_lon), float(ac_lat), float(ac_lon))
+    if dist_km <= 0.35:
+        local_profile = TerrainProfileData(
+            points=(
+                TerrainProfilePoint(distance_km=0.0, elevation_m=obs_elev, resolution_m=OPEN_METEO_DEM_RESOLUTION_M),
+                TerrainProfilePoint(distance_km=round(dist_km, 3), elevation_m=obs_elev, resolution_m=OPEN_METEO_DEM_RESOLUTION_M),
+            ),
+            data_version=OPEN_METEO_DEM_VERSION,
+            quality="verified",
+            resolution_m=OPEN_METEO_DEM_RESOLUTION_M,
+            source="observer-immediate-vicinity",
+        )
+        return evaluate_terrain_line_of_sight(
+            observer_elevation_m=obs_elev,
+            aircraft_altitude_m=ac_alt,
+            horizontal_distance_km=dist_km,
+            profile=local_profile,
+            altitude_uncertainty_m=altitude_uncertainty_m,
+        )
+
+    if dist_km > MAX_OPEN_METEO_PROFILE_DISTANCE_KM:
+        drop_m = earth_curvature_drop_m(dist_km)
+        angle_deg = geometric_elevation_angle_deg(obs_elev, ac_alt, dist_km)
+        return TerrainLineOfSightResult(
+            status="unknown",
+            reason_code="TERRAIN_UNKNOWN_OUTSIDE_DEM_RANGE",
+            explanation=(
+                f"Aircraft distance {dist_km:.1f} km exceeds {MAX_OPEN_METEO_PROFILE_DISTANCE_KM:.0f} km "
+                "high-density DEM profile range; line of sight is recorded as unknown."
+            ),
+            terrain_data_version=OPEN_METEO_DEM_VERSION,
+            terrain_quality="missing",
+            horizontal_distance_km=round(dist_km, 3),
+            observer_elevation_m=round(obs_elev, 2),
+            aircraft_altitude_m=round(ac_alt, 2),
+            earth_curvature_drop_at_target_m=round(drop_m, 2),
+            elevation_angle_deg=round(angle_deg, 3),
+        )
+
+    if cache is None:
+        from app.worker.optional_work import enrichment as cache
+
+    key = _terrain_cache_key(float(obs_lat), float(obs_lon), float(ac_lat), float(ac_lon))
+    profile: TerrainProfileData | None = None
+    if trigger_fetch:
+        profile = cache.get(
+            key,
+            lambda olat=float(obs_lat), olon=float(obs_lon), tlat=float(ac_lat), tlon=float(ac_lon): fetch_open_meteo_terrain_profile(
+                olat, olon, tlat, tlon
+            ),
+            default=None,
+            ttl=TERRAIN_CACHE_TTL_S,
+        )
+    else:
+        entry = getattr(cache, "entries", {}).get(key)
+        if entry and entry[0] > 0:
+            profile = entry[1]
+
+    if profile is None:
+        drop_m = earth_curvature_drop_m(dist_km)
+        angle_deg = geometric_elevation_angle_deg(obs_elev, ac_alt, dist_km)
+        return TerrainLineOfSightResult(
+            status="unknown",
+            reason_code="TERRAIN_UNKNOWN_PROFILE_PENDING" if trigger_fetch else "TERRAIN_UNKNOWN_NOT_REQUESTED",
+            explanation=(
+                "Cached DEM elevation profile refresh is pending in background; refusing to guess line of sight."
+                if trigger_fetch
+                else "Terrain DEM profile not fetched for non-qualifying distant traffic; recorded as unknown."
+            ),
+            terrain_data_version=f"{OPEN_METEO_DEM_VERSION}:pending" if trigger_fetch else "UNAVAILABLE",
+            terrain_quality="missing",
+            horizontal_distance_km=round(dist_km, 3),
+            observer_elevation_m=round(obs_elev, 2),
+            aircraft_altitude_m=round(ac_alt, 2),
+            earth_curvature_drop_at_target_m=round(drop_m, 2),
+            elevation_angle_deg=round(angle_deg, 3),
+        )
+
+    return evaluate_terrain_line_of_sight(
+        observer_elevation_m=obs_elev,
+        aircraft_altitude_m=ac_alt,
+        horizontal_distance_km=dist_km,
+        profile=profile,
+        altitude_uncertainty_m=altitude_uncertainty_m,
+    )
+

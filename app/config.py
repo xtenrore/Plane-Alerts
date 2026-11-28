@@ -59,8 +59,11 @@ class Settings(BaseSettings):
     gemini_photo_timeout_seconds: float = 30.0
     open_meteo_forecast_url: str = "https://api.open-meteo.com/v1/forecast"
     open_meteo_air_quality_url: str = "https://air-quality-api.open-meteo.com/v1/air-quality"
+    open_meteo_elevation_url: str = "https://api.open-meteo.com/v1/elevation"
     photography_http_timeout_seconds: float = 12.0
     photography_conditions_cache_seconds: int = 120
+    plane_diagnostics_v6_enabled: bool = True
+    plane_diagnostics_v6_max_records: int = 2048
 
     predictor_service_url: str = ""
     early_warning_buffer_km: float = 15.0
@@ -83,6 +86,28 @@ class Settings(BaseSettings):
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+    @field_validator("plane_diagnostics_v6_enabled", mode="before")
+    @classmethod
+    def _validate_diagnostics_v6_enabled(cls, value):
+        if value is None:
+            return True
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return True
+            if stripped.lower() in {"0", "false", "no", "off"}:
+                return False
+            if stripped.lower() in {"1", "true", "yes", "on"}:
+                return True
+        return bool(value)
+
+    @field_validator("plane_diagnostics_v6_max_records", mode="before")
+    @classmethod
+    def _validate_diagnostics_v6_max_records(cls, value):
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 2048
+        return max(16, min(16384, int(value)))
 
     @field_validator("local_adsb_receiver_type")
     @classmethod
