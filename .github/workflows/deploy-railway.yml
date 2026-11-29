@@ -206,9 +206,9 @@ jobs:
     env:
       RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
       RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
-      PROJECT_ID: ${{ needs.gate.outputs.project_id || '167a00b7-c56c-4cbb-9f24-3daded12443c' }}
-      ENVIRONMENT_ID: ${{ needs.gate.outputs.environment_id || '092b0d8c-cfd9-44d4-9f25-64795ea634d6' }}
-      MAIN_SERVICE_ID: ${{ needs.gate.outputs.service_id || 'af7f738d-0a49-4b86-a96a-86cf22f1b4db' }}
+      PROJECT_ID: ${{ needs.gate.outputs.project_id || '9ac53449-aaa8-4076-b836-6458aceff169' }}
+      ENVIRONMENT_ID: ${{ needs.gate.outputs.environment_id || '04f8c510-2ac1-4691-8d5e-594597e1bc74' }}
+      MAIN_SERVICE_ID: ${{ needs.gate.outputs.service_id || 'e3f7819f-ad54-4c1a-b298-7a2663f22276' }}
       AUTH_MODE: ${{ needs.gate.outputs.auth_mode || '' }}
       WORKSPACE_ID: 3fcd544c-7798-4d82-b331-8ea8294ad9e5
       DEPLOY_SHA: ${{ needs.gate.outputs.tested_sha }}

@@ -18,9 +18,9 @@ import urllib.error
 import urllib.request
 
 GRAPHQL_URL = "https://backboard.railway.com/graphql/v2"
-PREFERRED_PROJECT_ID = "167a00b7-c56c-4cbb-9f24-3daded12443c"
-PREFERRED_ENVIRONMENT_ID = "092b0d8c-cfd9-44d4-9f25-64795ea634d6"
-PREFERRED_SERVICE_ID = "af7f738d-0a49-4b86-a96a-86cf22f1b4db"
+PREFERRED_PROJECT_ID = "9ac53449-aaa8-4076-b836-6458aceff169"
+PREFERRED_ENVIRONMENT_ID = "04f8c510-2ac1-4691-8d5e-594597e1bc74"
+PREFERRED_SERVICE_ID = "e3f7819f-ad54-4c1a-b298-7a2663f22276"
 EXCLUDED_SERVICE_KEYWORDS = ("ai-ops", "ai_ops", "aiops", "postgres", "mongo", "redis", "mysql")
 
 
