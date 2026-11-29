@@ -19,6 +19,7 @@ from app.database import connect_db, get_db, system_status_col
 from app.intelligence.route_history import normalize_flight_key
 from app.next60_outcomes_v55 import resolve_next60_outcomes
 from app.prediction_lab_files_v55 import append_evidence, migrate_prediction_lab_mongo, migration_verified, observer_ref, spool_snapshot
+from app.storage_protocol_v61 import enforce_storage_protocol
 from app.volume_headroom_v565 import prune_acknowledged_evidence, recover_critical_headroom
 from app.worker import monitor
 from app.worker.geo import haversine
@@ -196,12 +197,15 @@ async def _ensure_migration() -> bool:
 async def _recover_volume_startup() -> None:
     try:
         result = await asyncio.to_thread(recover_critical_headroom)
+        protocol = await asyncio.to_thread(enforce_storage_protocol)
         logger.warning(
-            "prediction_lab_startup_volume_recovery archive_cleanup=%s synced_cleanup=%s free_before=%s free_after=%s",
+            "prediction_lab_startup_volume_recovery archive_cleanup=%s synced_cleanup=%s protocol_tier=%s evicted_planes=%s free_before=%s free_after=%s",
             result.get("archive_cleanup"),
             result.get("synced_cleanup"),
+            protocol.get("tier"),
+            protocol.get("evicted_plane_rows"),
             result.get("before", {}).get("disk", {}).get("free"),
-            result.get("after", {}).get("disk", {}).get("free"),
+            protocol.get("free_after_bytes"),
         )
     except asyncio.CancelledError:
         raise
@@ -212,12 +216,16 @@ async def _recover_volume_startup() -> None:
 async def _maintain_volume_headroom() -> None:
     try:
         result = await asyncio.to_thread(prune_acknowledged_evidence)
-        if result.get("removed_files"):
+        protocol = await asyncio.to_thread(enforce_storage_protocol)
+        if result.get("removed_files") or protocol.get("evicted_plane_rows") or protocol.get("reclaimed_sqlite_bytes"):
             logger.warning(
-                "prediction_lab_spool_cleanup removed_files=%s removed_bytes=%s free_after=%s unsynced_untouched=true",
+                "prediction_lab_spool_cleanup removed_files=%s removed_bytes=%s tier=%s evicted_planes=%s reclaimed_bytes=%s free_after=%s unsynced_untouched=true",
                 result.get("removed_files"),
                 result.get("removed_bytes"),
-                result.get("free_after"),
+                protocol.get("tier"),
+                protocol.get("evicted_plane_rows"),
+                protocol.get("reclaimed_sqlite_bytes"),
+                protocol.get("free_after_bytes"),
             )
     except asyncio.CancelledError:
         raise

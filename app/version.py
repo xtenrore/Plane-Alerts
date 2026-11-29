@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-VERSION = "6.0.1"
+VERSION = "6.1.0"
 OPERATIONAL_ROLLBACK_SHA = "1a7a88a733952cb30940503d7aa20672887b3c38"
 ROLLBACK_TARGET_RELEASE = "v5.5.3"
 COMMUNITY_ROLLBACK_RELEASE = "v5.5.3"
@@ -95,6 +95,14 @@ PINNED_MAIN_SHA = "d53535d95b910538341b724d0b1860d2eb049eef"
 # (3A), wires dedicated-cache curvature-aware pass terrain LOS suppression (3B), and
 # prevents single-sample cold-start receding in-radius false alerts while refining
 # sub-step radius_entry_s (3C).
+# v6.1.0 recalibrates the deterministic manual camera solver (no Auto ISO; 1/2000s
+# baseline), switches links to unfiltered adsb.fi, adds 360° AWS Terrarium horizon
+# masks + 2km mobility advisory, live METAR/multi-layer directional cloud visibility %
+# + inline low-light notes, Google Contrails API + local SAC/ISSR fallback, Advanced
+# Settings Your Advanced Settings tab + explicit Save, Unsure free-text feedback with
+# alert snapshots, standalone /next60 departure/arrival/seasonal route learning,
+# deterministic Prediction Lab bug triage, and Railway Storage Optimization +
+# Tiered Low-Storage Plane-Data Eviction Protocol.
 PREDICTION_VERSION = "5.3-3d-proximity-age-aware"
 
 

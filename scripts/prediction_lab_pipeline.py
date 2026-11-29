@@ -219,6 +219,22 @@ def mark_solved(
     return target
 
 
+def triage() -> Path:
+    import sys as _sys
+
+    repo_root = Path(__file__).resolve().parents[1]
+    if str(repo_root) not in _sys.path:
+        _sys.path.insert(0, str(repo_root))
+    from app.prediction_lab_triage_v61 import build_triage_queue, render_triage_markdown
+
+    queue = build_triage_queue(root=ROOT)
+    _write(ROOT / "state" / "triage_queue.json", queue)
+    md_path = ROOT / "QUEUE.md"
+    md_path.parent.mkdir(parents=True, exist_ok=True)
+    md_path.write_text(render_triage_markdown(queue), encoding="utf-8")
+    return md_path
+
+
 def main() -> int:
     global ROOT
     parser = argparse.ArgumentParser()
@@ -226,6 +242,7 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     collect_p = sub.add_parser("collect")
     collect_p.add_argument("--limit", type=int, default=100)
+    sub.add_parser("triage")
     review_p = sub.add_parser("review")
     review_p.add_argument("case_path")
     review_p.add_argument("--disposition", required=True)
@@ -239,7 +256,16 @@ def main() -> int:
     args = parser.parse_args()
     ROOT = Path(args.root)
     if args.command == "collect":
-        print(collect(max(1, min(args.limit, 1000))))
+        count = collect(max(1, min(args.limit, 1000)))
+        if count:
+            try:
+                triage()
+            except Exception:
+                pass
+        print(count)
+        return 0
+    if args.command == "triage":
+        print(triage())
         return 0
     if args.command == "review":
         print(mark_reviewed(args.case_path, args.disposition, args.evidence))

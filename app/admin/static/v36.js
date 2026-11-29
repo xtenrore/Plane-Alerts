@@ -92,7 +92,7 @@ async function fetchAll() {
 }
 
 async function fetchOperational() {
-    await Promise.allSettled([fetchOverview(), fetchSystem(), fetchProviders(), fetchNotifications(), fetchAudit()]);
+    await Promise.allSettled([fetchOverview(), fetchSystem(), fetchProviders(), fetchNotifications(), fetchAudit(), fetchTriageQueue()]);
 }
 
 async function fetchStats() {
@@ -286,10 +286,73 @@ function setDetailRows(id, values) { const el = document.getElementById(id); if 
 let toastTimer = null;
 function showToast(message, error = false) { const el = document.getElementById('toast'); el.textContent = message; el.className = `toast show${error ? ' error' : ''}`; clearTimeout(toastTimer); toastTimer = setTimeout(() => { el.className = 'toast'; }, 3200); }
 
+async function fetchTriageQueue() {
+    const body = document.getElementById('triageBody');
+    if (!body) return;
+    try {
+        const band = document.getElementById('triageFilter')?.value || '';
+        const closed = document.getElementById('triageIncludeClosed')?.checked ? 'true' : 'false';
+        const qs = `/v36/prediction-lab/queue?include_closed=${closed}${band ? `&priority_band=${encodeURIComponent(band)}` : ''}`;
+        const data = await apiFetch(qs);
+        const sp = data.storage_protocol || {};
+        const freeMb = sp.free_after_bytes != null ? `${Math.round(sp.free_after_bytes / 1048576)} MB free` : 'vol ok';
+        setText('storageProtocolBadge', `Storage: ${sp.tier || 'healthy'} (${freeMb}) · High Priority bugs: ${data.high_priority_count || 0}`);
+        const issues = data.issues || [];
+        if (!issues.length) {
+            body.innerHTML = '<tr><td colspan="7" class="loading">No active issues in queue — all clear.</td></tr>';
+            return;
+        }
+        body.innerHTML = issues.map(it => {
+            const pType = it.priority_band === 'P0_CRITICAL' ? 'error' : it.priority_band === 'P1_HIGH' ? 'warning' : 'online';
+            const snap = it.latest_snapshot || {};
+            const notesHtml = (it.user_notes || []).map(n => `<div><em>“${esc(n)}”</em></div>`).join('');
+            const trackerLink = snap.adsb_fi_url ? `<a href="${esc(snap.adsb_fi_url)}" target="_blank" rel="noopener">adsb.fi</a>` : '';
+            const snapMeta = [snap.callsign, snap.aircraft_type, snap.altitude_ft != null ? `${snap.altitude_ft} ft` : '', snap.cpa_km != null ? `CPA ${Number(snap.cpa_km).toFixed(1)} km` : ''].filter(Boolean).join(' · ');
+            const reasons = (it.priority_reasons || []).join('; ');
+            return `<tr>
+                <td>${badge(it.priority_label, pType)}</td>
+                <td><strong>${it.priority_score}</strong></td>
+                <td><div><strong>${esc(it.title)}</strong></div><small>${esc(reasons || it.issue_id)}</small></td>
+                <td>${it.recent_7d_count} / ${it.occurrence_count}</td>
+                <td>${notesHtml}<div><small>${esc(snapMeta)} ${trackerLink}</small></div></td>
+                <td><code>${esc(it.status)}</code></td>
+                <td><div class="action-stack">
+                    <button class="btn" onclick="setTriageStatus('${esc(it.issue_id)}','reviewed','${esc(it.last_seen_at)}')">Reviewed</button>
+                    <button class="btn btn-primary" onclick="setTriageStatus('${esc(it.issue_id)}','solved','${esc(it.last_seen_at)}')">Solved</button>
+                </div></td>
+            </tr>`;
+        }).join('');
+    } catch (error) {
+        body.innerHTML = `<tr><td colspan="7" class="loading">Queue unavailable: ${esc(error.message)}</td></tr>`;
+    }
+}
+
+async function setTriageStatus(issueId, status, lastSeenAt) {
+    try {
+        await apiFetch(`/v36/prediction-lab/issues/${encodeURIComponent(issueId)}/status`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status, last_seen_at: lastSeenAt || '' }),
+        });
+        showToast(`Marked ${issueId} as ${status}`);
+        await fetchTriageQueue();
+    } catch (error) { showToast(error.message, true); }
+}
+
+async function triggerStorageProtocol() {
+    try {
+        const res = await apiFetch('/v36/storage-protocol/run', { method: 'POST' });
+        const sp = res.storage_protocol || {};
+        showToast(`Storage optimized (tier=${sp.tier}, evicted=${sp.evicted_plane_rows || 0} plane rows)`);
+        await fetchTriageQueue();
+    } catch (error) { showToast(error.message, true); }
+}
+
 window.saveUser = saveUser;
 window.resetUser = resetUser;
 window.setAdmin = setAdmin;
 window.copyAdminLink = copyAdminLink;
+window.setTriageStatus = setTriageStatus;
 
 document.addEventListener('DOMContentLoaded', () => {
     readInviteToken();
@@ -303,6 +366,10 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('adminPassword').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('loginButton').click(); });
     document.getElementById('logoutButton').addEventListener('click', () => lockDashboard('Session locked.'));
     document.getElementById('refreshUsers').addEventListener('click', () => fetchUsers());
+    document.getElementById('refreshTriage')?.addEventListener('click', () => fetchTriageQueue());
+    document.getElementById('triageFilter')?.addEventListener('change', () => fetchTriageQueue());
+    document.getElementById('triageIncludeClosed')?.addEventListener('change', () => fetchTriageQueue());
+    document.getElementById('runStorageProtocol')?.addEventListener('click', () => triggerStorageProtocol());
     document.getElementById('pageSize').addEventListener('change', () => { userOffset = 0; fetchUsers(); });
     document.getElementById('userSearch').addEventListener('input', () => {
         clearTimeout(searchHandle); userOffset = 0; searchHandle = setTimeout(fetchUsers, 250);

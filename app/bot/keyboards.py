@@ -24,6 +24,7 @@ CB_SKIP_LOCATION = "loc:skip"
 CB_FB_LIKE_PREFIX = "fb:like:"      # followed by notification_id
 CB_FB_DISLIKE_PREFIX = "fb:dis:"    # followed by notification_id
 CB_FB_V6_PREFIX = "fb:v6:"          # followed by <reason>:<notification_id>
+CB_FB_SKIP_NOTE_PREFIX = "fb:skip:" # followed by notification_id
 
 
 # ── Keyboards ────────────────────────────────────────────────────────────────
@@ -197,5 +198,13 @@ def diagnostic_feedback_keyboard(notification_id: str) -> InlineKeyboardMarkup:
                 ),
             ],
         ]
+    )
+
+
+def skip_feedback_note_keyboard(notification_id: str) -> InlineKeyboardMarkup:
+    """Inline Skip button for optional free-text explanation on Unsure reports."""
+    nid = str(notification_id or "")[:24]
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("⏭️ Skip explanation", callback_data=f"{CB_FB_SKIP_NOTE_PREFIX}{nid}")]]
     )
 

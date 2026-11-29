@@ -18,7 +18,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.ext import Application, ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, ContextTypes
 
-from app.bot.flight_links import flightradar24_url
+from app.bot.flight_links import adsb_fi_url
 from app.database import get_db, users_col
 from app.prediction_lab_files_v55 import append_evidence
 from app.worker.optional_work import OptionalCache
@@ -61,7 +61,7 @@ def _icao24(doc: dict[str, Any]) -> str:
 
 
 def _tracker_url(doc: dict[str, Any]) -> str | None:
-    return flightradar24_url(callsign=str(doc.get("callsign") or ""), icao24=_icao24(doc))
+    return adsb_fi_url(callsign=str(doc.get("callsign") or ""), icao24=_icao24(doc))
 
 
 def _aircraft_label(doc: dict[str, Any]) -> str:
@@ -93,6 +93,12 @@ def _detail_text(now: datetime, doc: dict[str, Any]) -> str:
     source = str(doc.get("source") or "history")
     if source == "live":
         source_text = "Live deterministic trajectory"; stage_text = html.escape(str(doc.get("stage") or "live").replace("_", " "))
+    elif source == "departure":
+        source_text = html.escape(str(doc.get("source_detail") or "Nearby airport departure + route corridor")); stage_text = "departing / climbing"
+    elif source == "arrival":
+        source_text = html.escape(str(doc.get("source_detail") or "Inbound regional arrival corridor")); stage_text = "inbound arrival"
+    elif source == "seasonal_pattern":
+        source_text = html.escape(str(doc.get("source_detail") or "Learned seasonal & runway corridor pattern")); stage_text = "learned schedule forecast"
     else:
         history_days = int(doc.get("historical_days") or 0); source_text = f"Prediction Lab history shadow · {history_days} day{'s' if history_days != 1 else ''}"; stage_text = "forecast only"
     return (f"✈️ <b>{callsign}</b>\nAircraft: <b>{aircraft_type}</b>\nETA to closest approach: <b>{_eta_text(now, doc)}</b>\nProjected closest: <b>{_distance_text(doc)}</b>\nConfidence: <b>{confidence}</b>\nState: {stage_text}\nSource: {source_text}\nICAO24: <code>{icao}</code>")
@@ -119,7 +125,7 @@ def render_next60_native(now: datetime, docs: list[dict[str, Any]]) -> tuple[str
         token = _callback_token(doc)
         if not token: continue
         callsign = (_identity(doc) or "Plane")[:12]; row: list[InlineKeyboardButton] = []; tracker_url = _tracker_url(doc)
-        if tracker_url: row.append(InlineKeyboardButton(f"FR24 · {callsign}", url=tracker_url))
+        if tracker_url: row.append(InlineKeyboardButton(f"adsb.fi · {callsign}", url=tracker_url))
         row.append(InlineKeyboardButton(f"More Info · {callsign}", callback_data=f"{MORE_PREFIX}{token}")); keyboard_rows.append(row)
     lines.append("\n<i>Live CPA is authoritative. 30–60 min history entries remain shadow forecasts.</i>")
     return "\n".join(lines), InlineKeyboardMarkup(keyboard_rows) if keyboard_rows else None
@@ -305,17 +311,44 @@ async def _live_docs(user_id: int, now: datetime) -> list[dict[str, Any]]:
     return docs
 
 
+async def _engine_v61_docs(user_id: int, now: datetime) -> list[dict[str, Any]]:
+    try:
+        from app.intelligence.next60_engine_v61 import build_next60_engine_docs
+
+        return await build_next60_engine_docs(user_id, now)
+    except Exception:
+        return []
+
+
 async def build_next60_docs(user_id: int, now: datetime) -> list[dict[str, Any]]:
-    history = await _history_docs(user_id, now); live = await _live_docs(user_id, now); merged: dict[str, dict[str, Any]] = {}; anonymous = 0
+    history, engine_v61, live = await asyncio.gather(
+        _history_docs(user_id, now),
+        _engine_v61_docs(user_id, now),
+        _live_docs(user_id, now),
+    )
+    merged: dict[str, dict[str, Any]] = {}
+    anonymous = 0
     for doc in history:
         key = _identity(doc)
-        if not key: anonymous += 1; key = f"history-{anonymous}"
+        if not key:
+            anonymous += 1
+            key = f"history-{anonymous}"
         merged[key] = doc
+    for doc in engine_v61:
+        key = _identity(doc)
+        if not key:
+            anonymous += 1
+            key = f"eng-{anonymous}"
+        merged[key] = doc
+        _record_next60_evidence(user_id, doc, now)
     for doc in live:
         key = _identity(doc)
-        if not key: anonymous += 1; key = f"live-{anonymous}"
+        if not key:
+            anonymous += 1
+            key = f"live-{anonymous}"
         merged[key] = doc
-    docs = list(merged.values()); docs.sort(key=lambda d: _aware(d.get("predicted_cpa_at")) or now)
+    docs = list(merged.values())
+    docs.sort(key=lambda d: _aware(d.get("predicted_cpa_at")) or now)
     return docs[:MAX_ROWS]
 
 
@@ -337,7 +370,7 @@ async def cb_next60_more(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await query.answer("Forecast changed. Run /next60 again.", show_alert=True); raise ApplicationHandlerStop
     await query.answer()
     if query.message is not None:
-        tracker_url = _tracker_url(selected); detail_keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("Open in Flightradar24", url=tracker_url)]]) if tracker_url else None
+        tracker_url = _tracker_url(selected); detail_keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("Open in adsb.fi", url=tracker_url)]]) if tracker_url else None
         await query.message.reply_text(_detail_text(now, selected), parse_mode=ParseMode.HTML, reply_markup=detail_keyboard, disable_web_page_preview=True)
     raise ApplicationHandlerStop
 

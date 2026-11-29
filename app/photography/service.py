@@ -102,7 +102,14 @@ def _trajectory_samples(context:PhotographyContext)->list[HistorySample]:
     now=time.time(); return [HistorySample(now-float(ac.position_age_s or 0.0),ac.latitude,ac.longitude,ac.altitude_m,(ac.speed_ms*1.9438444924406) if ac.speed_ms is not None else None,ac.heading_deg,ac.vertical_rate_mps,float(ac.position_age_s or 0.0))]
 
 def _spot(prefs:dict[str,Any]|None)->dict[str,Any]:
-    raw=(prefs or {}).get("spotting") or {}; return {"mode":str(raw.get("mode") or "Standard aviation"),"max_auto_iso":int(raw.get("max_auto_iso") or 1600)}
+    raw=(prefs or {}).get("spotting") or {}
+    return {
+        "mode":str(raw.get("mode") or "Standard aviation"),
+        "max_auto_iso":int(raw.get("clean_iso_ceiling") or raw.get("max_auto_iso") or 3200),
+        "clean_iso_ceiling":int(raw["clean_iso_ceiling"]) if raw.get("clean_iso_ceiling") is not None else None,
+        "shutter_floor":int(raw.get("shutter_floor") or 2000),
+        "ev_bias":float(raw.get("ev_bias") or 0.0),
+    }
 
 async def recommend_for_user(user_id:int,*,notification_id:str="")->tuple[PhotoRecommendation,PhotographyContext]:
     context=await build_photography_context(user_id,notification_id=notification_id); prefs=await preferences_col().find_one({"user_id":user_id}); location=await locations_col().find_one({"user_id":user_id}); spot=_spot(prefs); radius=float((location or {}).get("radius_km",settings.default_radius_km)); ac=context.aircraft; samples=_trajectory_samples(context)
@@ -114,7 +121,7 @@ async def recommend_for_user(user_id:int,*,notification_id:str="")->tuple[PhotoR
     contrail=None
     if ac and ac.altitude_m is not None and ac.latitude is not None and ac.longitude is not None:
         layers,_=await get_upper_air_profile(ac.latitude,ac.longitude,ac.altitude_m); contrail=estimate_contrail(interpolate_flight_level(layers,ac.altitude_m),ac.aircraft_type)
-    camera=recommend_camera(camera=context.camera,lens=context.lens,aircraft_type=ac.aircraft_type if ac else "",prediction=pred,observer_lat=context.latitude,observer_lon=context.longitude,mode=spot["mode"],max_auto_iso=spot["max_auto_iso"],light_relationship=context.solar.lighting_relationship,sun_elevation_deg=context.solar.elevation_deg,heat_haze_level=atmosphere.heat_haze)
+    camera=recommend_camera(camera=context.camera,lens=context.lens,aircraft_type=ac.aircraft_type if ac else "",prediction=pred,observer_lat=context.latitude,observer_lon=context.longitude,mode=spot["mode"],max_auto_iso=spot["max_auto_iso"],clean_iso_ceiling=spot["clean_iso_ceiling"],shutter_floor=spot["shutter_floor"],ev_bias=spot["ev_bias"],cloud_cover_pct=w.cloud_cover_pct,precipitation_mm=w.precipitation_mm,visibility_m=w.visibility_m,light_relationship=context.solar.lighting_relationship,sun_elevation_deg=context.solar.elevation_deg,heat_haze_level=atmosphere.heat_haze)
     score=float(getattr(pred,"confidence_score",.35)); confidence="high" if score>=.78 else "medium" if score>=.50 else "low"; light=context.solar.lighting_relationship; quality=int(max(10,min(98,atmosphere.clarity_score-atmosphere.heat_haze_score*.25+(8 if "side" in light.lower() else -8 if "back" in light.lower() else 0))))
     timing="Use this as a baseline until a matching aircraft is tracked."
     if camera.best_window_start_s is not None and camera.best_window_end_s is not None:timing=f"Best predicted shooting window starts in ~{max(0,int(camera.best_window_start_s))}s and lasts to ~{max(0,int(camera.best_window_end_s))}s."
@@ -126,8 +133,8 @@ async def recommend_for_user(user_id:int,*,notification_id:str="")->tuple[PhotoR
     payload={"camera":f"{context.camera.brand} {context.camera.model}".strip(),"lens":context.lens.model if context.lens else "unknown","aircraft_category":ac.aircraft_type if ac else "unknown","distance_band":round(getattr(pred,"projected_closest_km",radius)/2)*2,"lighting":light,"heat_haze":atmosphere.heat_haze,"clarity_band":atmosphere.clarity_label,"contrail":contrail.formation if contrail else "unknown","framing_band":round(camera.frame_fill_pct/10)*10 if camera.frame_fill_pct is not None else None,"mode":spot["mode"],"settings":{"shutter":camera.shutter_speed,"aperture":camera.aperture,"iso":camera.iso,"focal":camera.focal_length}}
     try:ai_text=await asyncio.wait_for(explain_with_gemini(payload,timeout_s=1.5),timeout=1.8)
     except Exception:ai_text=None
-    summary=f"Use {camera.shutter_speed}, {camera.aperture}, {camera.iso}; start around {camera.focal_length}."+(" "+ai_text if ai_text else "")
-    rec=PhotoRecommendation(title="Plane? Spotting Intelligence",quality_score=quality,confidence=confidence,summary=summary,light_assessment=light,atmosphere_assessment=f"Estimated clarity {atmosphere.clarity_score}/100 ({atmosphere.clarity_label})",heat_haze_assessment=f"Estimated {atmosphere.heat_haze}",settings=CameraSettings(exposure_mode="M + Auto ISO",shutter_speed=camera.shutter_speed,aperture=camera.aperture,iso=camera.iso,exposure_compensation=camera.exposure_compensation,autofocus_mode="Continuous/Servo AF",autofocus_area="Subject/aircraft tracking",drive_mode=camera.burst,stabilization=camera.stabilization,focal_length=camera.focal_length,metering="Evaluative/matrix",white_balance="Auto WB",file_format="RAW"),technique=[camera.autofocus,camera.burst,f"Dynamic focal guidance: {camera.dynamic_focal[:4]}" if camera.dynamic_focal else "Track smoothly and leave framing margin."],warnings=warnings,best_timing=timing,reasoning=reasons,model_used="deterministic-v3.4 + Gemini advisor" if ai_text else "deterministic-v3.4")
+    summary=f"Manual M: {camera.shutter_speed}, {camera.aperture}, {camera.iso}; start around {camera.focal_length}."+(" "+ai_text if ai_text else "")
+    rec=PhotoRecommendation(title="Plane? Spotting Intelligence",quality_score=quality,confidence=confidence,summary=summary,light_assessment=light,atmosphere_assessment=f"Estimated clarity {atmosphere.clarity_score}/100 ({atmosphere.clarity_label})",heat_haze_assessment=f"Estimated {atmosphere.heat_haze}",settings=CameraSettings(exposure_mode="M (Manual — Fixed ISO)",shutter_speed=camera.shutter_speed,aperture=camera.aperture,iso=camera.iso,exposure_compensation=camera.exposure_compensation,autofocus_mode="Continuous/Servo AF",autofocus_area="Subject/aircraft tracking",drive_mode=camera.burst,stabilization=camera.stabilization,focal_length=camera.focal_length,metering="Manual fixed exposure",white_balance="Daylight / Auto WB",file_format="RAW"),technique=[camera.autofocus,camera.burst,f"Dynamic focal guidance: {camera.dynamic_focal[:4]}" if camera.dynamic_focal else "Track smoothly and leave framing margin."],warnings=warnings,best_timing=timing,reasoning=reasons,model_used="deterministic-v6.1 + Gemini advisor" if ai_text else "deterministic-v6.1")
     return rec,context
 
 async def get_conditions_for_user(user_id:int)->tuple[WeatherContext,Any]:

@@ -52,9 +52,9 @@ def make_update(doc, query_id="detail-query"):
 @pytest.mark.parametrize(
     "identity, expected_url",
     [
-        ({"callsign": "THY123", "aircraft_icao24": "4bb0e6"}, "https://www.flightradar24.com/THY123"),
-        ({"callsign": "THY123", "source": "history"}, "https://www.flightradar24.com/THY123"),
-        ({"callsign": "4BB0E6", "aircraft_icao24": "4bb0e6"}, FLIGHTRADAR24_DATA_URL),
+        ({"callsign": "THY123", "aircraft_icao24": "4bb0e6"}, "https://globe.adsb.fi/?icao=4bb0e6"),
+        ({"callsign": "THY123", "source": "history"}, "https://globe.adsb.fi/?find_callsign=THY123"),
+        ({"callsign": "4BB0E6", "aircraft_icao24": "4bb0e6"}, "https://globe.adsb.fi/?icao=4bb0e6"),
         ({"aircraft_icao24": "invalid"}, None),
     ],
 )
@@ -84,7 +84,7 @@ async def test_registered_more_info_sends_detail_and_correct_tracker(monkeypatch
         assert keyboard is None
     else:
         button = keyboard.inline_keyboard[0][0]
-        assert button.text == "Open in Flightradar24"
+        assert button.text == "Open in adsb.fi"
         assert button.url == expected_url
 
 

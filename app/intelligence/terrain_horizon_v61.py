@@ -1,0 +1,364 @@
+"""Plane Alerts v6.1 360° Terrain Horizon Mask & 2 km Urban Mobility Advisory.
+
+Computes and caches a persistent 360° (1° azimuth step) terrain horizon profile
+once per saved observer location using keyless AWS Terrain Tiles (Terrarium PNGs,
+decoded via Pillow), eliminating recurring per-aircraft elevation API calls.
+
+Implements the user's 2 km Local Mobility Rule:
+- Within 2.0 km of the user's pin, urban buildings are NOT treated as hard alert
+  blockers (spotters can step outside a building or gated community).
+- Instead, when an aircraft's maximum pass elevation angle stays below 4.0°,
+  emits an inline non-blocking advisory warning that nearby buildings/trees may
+  obstruct the view unless the user steps to an open sightline.
+"""
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import logging
+import math
+import os
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+from PIL import Image
+
+from .terrain_visibility_v6 import (
+    EFFECTIVE_EARTH_RADIUS_M,
+    geometric_elevation_angle_deg,
+)
+from .trajectory import TrajectoryPrediction, bearing_deg
+
+logger = logging.getLogger(__name__)
+
+AWS_TERRARIUM_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
+TERRARIUM_ZOOM = 11  # ~76m/px at mid-latitudes; ~3-4 tiles cover a 45 km observer ring
+MOBILITY_BUFFER_KM = 2.0
+MAX_HORIZON_SCAN_KM = 45.0
+LOW_HORIZON_BUILDING_DEG = 4.0
+HORIZON_SCHEMA_VERSION = "v6.1-terrarium-z11-1deg"
+
+_db_lock = threading.Lock()
+_inflight_lock = threading.Lock()
+_inflight_keys: set[tuple[float, float]] = set()
+_mem_cache: dict[tuple[float, float], "HorizonMask"] = {}
+
+
+@dataclass(frozen=True, slots=True)
+class HorizonMask:
+    observer_lat: float
+    observer_lon: float
+    observer_elevation_m: float
+    # 360 tuples of (max_horizon_angle_deg, obstacle_distance_km) indexed by int(azimuth) % 360
+    sectors: tuple[tuple[float, float], ...]
+    source: str = HORIZON_SCHEMA_VERSION
+
+    def horizon_at(self, azimuth_deg: float) -> tuple[float, float]:
+        idx = int(round(float(azimuth_deg))) % 360
+        return self.sectors[idx]
+
+
+def _root_path() -> Path:
+    raw = os.getenv("PREDICTION_LAB_ROOT", "/data/prediction_lab").strip() or "/data/prediction_lab"
+    return Path(raw)
+
+
+def horizon_db_path() -> Path:
+    return _root_path() / "runtime" / "horizon_masks.sqlite3"
+
+
+def _loc_key(lat: float, lon: float) -> tuple[float, float]:
+    return (round(float(lat), 3), round(float(lon), 3))
+
+
+def _connect() -> sqlite3.Connection:
+    path = horizon_db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=5.0)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS horizon_masks (
+            lat_key REAL NOT NULL,
+            lon_key REAL NOT NULL,
+            observer_elevation_m REAL NOT NULL,
+            sectors_json TEXT NOT NULL,
+            source TEXT NOT NULL,
+            updated_at REAL NOT NULL,
+            PRIMARY KEY (lat_key, lon_key)
+        )
+        """
+    )
+    return conn
+
+
+def load_horizon_mask_sync(lat: float, lon: float) -> HorizonMask | None:
+    key = _loc_key(lat, lon)
+    cached = _mem_cache.get(key)
+    if cached is not None:
+        return cached
+    try:
+        with _db_lock:
+            conn = _connect()
+            try:
+                row = conn.execute(
+                    "SELECT observer_elevation_m, sectors_json, source FROM horizon_masks WHERE lat_key=? AND lon_key=?",
+                    key,
+                ).fetchone()
+            finally:
+                conn.close()
+        if not row:
+            return None
+        raw_sectors = json.loads(str(row[1]))
+        if not isinstance(raw_sectors, list) or len(raw_sectors) != 360:
+            return None
+        sectors = tuple((float(pair[0]), float(pair[1])) for pair in raw_sectors)
+        mask = HorizonMask(
+            observer_lat=key[0],
+            observer_lon=key[1],
+            observer_elevation_m=float(row[0]),
+            sectors=sectors,
+            source=str(row[2] or HORIZON_SCHEMA_VERSION),
+        )
+        _mem_cache[key] = mask
+        if len(_mem_cache) > 256:
+            _mem_cache.pop(next(iter(_mem_cache)))
+        return mask
+    except Exception:
+        return None
+
+
+def _save_horizon_mask_sync(mask: HorizonMask) -> None:
+    key = _loc_key(mask.observer_lat, mask.observer_lon)
+    payload = json.dumps([[round(a, 3), round(d, 2)] for a, d in mask.sectors], separators=(",", ":"))
+    try:
+        with _db_lock:
+            conn = _connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO horizon_masks(lat_key, lon_key, observer_elevation_m, sectors_json, source, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(lat_key, lon_key) DO UPDATE SET
+                        observer_elevation_m=excluded.observer_elevation_m,
+                        sectors_json=excluded.sectors_json,
+                        source=excluded.source,
+                        updated_at=excluded.updated_at
+                    """,
+                    (key[0], key[1], float(mask.observer_elevation_m), payload, mask.source, time.time()),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        _mem_cache[key] = mask
+    except Exception as exc:
+        logger.debug("horizon_mask_save_failed error=%s", type(exc).__name__)
+
+
+def _latlon_to_tile_px(lat: float, lon: float, z: int) -> tuple[int, int, int, int]:
+    n = 2 ** z
+    x_float = (lon + 180.0) / 360.0 * n
+    lat_rad = math.radians(max(-85.05, min(85.05, lat)))
+    y_float = (1.0 - math.log(math.tan(lat_rad) + 1.0 / math.cos(lat_rad)) / math.pi) / 2.0 * n
+    tx = max(0, min(n - 1, int(x_float)))
+    ty = max(0, min(n - 1, int(y_float)))
+    px = max(0, min(255, int((x_float - tx) * 256.0)))
+    py = max(0, min(255, int((y_float - ty) * 256.0)))
+    return tx, ty, px, py
+
+
+def _decode_terrarium_rgb(r: int, g: int, b: int) -> float:
+    return (float(r) * 256.0 + float(g) + float(b) / 256.0) - 32768.0
+
+
+def _destination_latlon(lat: float, lon: float, azimuth_deg: float, dist_km: float) -> tuple[float, float]:
+    ang = dist_km / 6371.0
+    brng = math.radians(azimuth_deg)
+    lat1 = math.radians(lat)
+    lon1 = math.radians(lon)
+    lat2 = math.asin(math.sin(lat1) * math.cos(ang) + math.cos(lat1) * math.sin(ang) * math.cos(brng))
+    lon2 = lon1 + math.atan2(
+        math.sin(brng) * math.sin(ang) * math.cos(lat1),
+        math.cos(ang) - math.sin(lat1) * math.sin(lat2),
+    )
+    return math.degrees(lat2), ((math.degrees(lon2) + 180.0) % 360.0) - 180.0
+
+
+async def compute_and_store_horizon_mask(lat: float, lon: float) -> HorizonMask | None:
+    """Fetch surrounding AWS Terrarium DEM tiles and compute a 360° horizon profile."""
+    key = _loc_key(lat, lon)
+    center_tx, center_ty, _, _ = _latlon_to_tile_px(key[0], key[1], TERRARIUM_ZOOM)
+    needed_tiles = {
+        (center_tx + dx, center_ty + dy)
+        for dx in (-1, 0, 1)
+        for dy in (-1, 0, 1)
+        if 0 <= center_tx + dx < (2 ** TERRARIUM_ZOOM) and 0 <= center_ty + dy < (2 ** TERRARIUM_ZOOM)
+    }
+
+    tiles: dict[tuple[int, int], Image.Image] = {}
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(6.0)) as client:
+            responses = await asyncio.gather(
+                *(
+                    client.get(AWS_TERRARIUM_URL.format(z=TERRARIUM_ZOOM, x=tx, y=ty))
+                    for tx, ty in needed_tiles
+                ),
+                return_exceptions=True,
+            )
+        for (tx, ty), resp in zip(needed_tiles, responses):
+            if isinstance(resp, Exception) or resp.status_code != 200:
+                continue
+            img = Image.open(io.BytesIO(resp.content)).convert("RGB")
+            tiles[(tx, ty)] = img
+    except Exception as exc:
+        logger.debug("terrarium_tile_fetch_failed error=%s", type(exc).__name__)
+        return None
+
+    if (center_tx, center_ty) not in tiles:
+        return None
+
+    def _sample_elev(slat: float, slon: float) -> float | None:
+        tx, ty, px, py = _latlon_to_tile_px(slat, slon, TERRARIUM_ZOOM)
+        tile = tiles.get((tx, ty))
+        if tile is None:
+            return None
+        r, g, b = tile.getpixel((px, py))
+        return max(-450.0, _decode_terrarium_rgb(r, g, b))
+
+    obs_elev = _sample_elev(key[0], key[1])
+    if obs_elev is None:
+        return None
+    eye_elev = obs_elev + 2.0  # 2 m standing eye height
+
+    # Sample distances from 0.6 km out to 45 km (bare terrain only inside 2 km mobility buffer)
+    ring_distances = [
+        0.6, 1.0, 1.5, 2.0, 2.8, 3.8, 5.0, 6.5, 8.5, 11.0,
+        14.0, 18.0, 23.0, 29.0, 36.0, 45.0,
+    ]
+    sectors: list[tuple[float, float]] = []
+    for az in range(360):
+        max_angle = -5.0
+        best_dist = 0.0
+        for d_km in ring_distances:
+            slat, slon = _destination_latlon(key[0], key[1], float(az), d_km)
+            elev = _sample_elev(slat, slon)
+            if elev is None:
+                continue
+            d_m = d_km * 1000.0
+            drop = (d_m * d_m) / (2.0 * EFFECTIVE_EARTH_RADIUS_M)
+            eff_height = (elev - drop) - eye_elev
+            angle = math.degrees(math.atan2(eff_height, d_m))
+            if angle > max_angle:
+                max_angle = angle
+                best_dist = d_km
+        sectors.append((round(max_angle, 3), round(best_dist, 2)))
+
+    mask = HorizonMask(
+        observer_lat=key[0],
+        observer_lon=key[1],
+        observer_elevation_m=round(eye_elev, 2),
+        sectors=tuple(sectors),
+    )
+    await asyncio.to_thread(_save_horizon_mask_sync, mask)
+    return mask
+
+
+def schedule_horizon_mask_warmup(lat: float, lon: float) -> None:
+    """Fire-and-forget background warmup for a location's 360° horizon mask."""
+    key = _loc_key(lat, lon)
+    if key in _mem_cache:
+        return
+    with _inflight_lock:
+        if key in _inflight_keys:
+            return
+        _inflight_keys.add(key)
+
+    async def _runner() -> None:
+        try:
+            existing = await asyncio.to_thread(load_horizon_mask_sync, key[0], key[1])
+            if existing is None:
+                await compute_and_store_horizon_mask(key[0], key[1])
+        finally:
+            with _inflight_lock:
+                _inflight_keys.discard(key)
+
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(_runner(), name=f"horizon-mask-{key[0]}:{key[1]}")
+    except RuntimeError:
+        with _inflight_lock:
+            _inflight_keys.discard(key)
+
+
+def evaluate_low_horizon_building_advisory(
+    *,
+    observer_lat: float,
+    observer_lon: float,
+    observer_elevation_m: float | None,
+    prediction: TrajectoryPrediction,
+    aircraft_altitude_m: float | None = None,
+) -> tuple[float | None, str]:
+    """Return `(max_pass_elevation_deg, inline_advisory)`.
+
+    Implements the 2 km Local Mobility Rule: never blocks an alert for nearby
+    buildings, and warns inline when peak pass elevation is below 4.0°.
+    """
+    obs_elev = float(observer_elevation_m or 0.0)
+    angles: list[float] = []
+    for pt in prediction.path or []:
+        alt = pt.altitude_m if pt.altitude_m is not None else aircraft_altitude_m
+        if alt is None or pt.horizontal_km <= 0.05:
+            continue
+        angles.append(geometric_elevation_angle_deg(obs_elev, float(alt), float(pt.horizontal_km)))
+
+    if not angles and aircraft_altitude_m is not None and prediction.current_distance_km > 0.05:
+        angles.append(
+            geometric_elevation_angle_deg(obs_elev, float(aircraft_altitude_m), float(prediction.current_distance_km))
+        )
+
+    if not angles:
+        return None, ""
+    peak_deg = round(max(angles), 1)
+    if peak_deg < LOW_HORIZON_BUILDING_DEG:
+        return (
+            peak_deg,
+            f"🏙 Low on horizon (peak {peak_deg:.1f}°) — nearby buildings/trees may block; step to an open view",
+        )
+    return peak_deg, ""
+
+
+def check_horizon_mask_los(
+    mask: HorizonMask,
+    *,
+    observer_lat: float,
+    observer_lon: float,
+    aircraft_lat: float,
+    aircraft_lon: float,
+    aircraft_altitude_m: float,
+    horizontal_distance_km: float,
+) -> tuple[bool, float, float]:
+    """O(1) horizon check against precomputed 360° mask.
+
+    Returns `(is_blocked, clearance_deg, obstacle_distance_km)`.
+    Enforces the 2 km local mobility buffer so sub-2 km urban clutter never suppresses.
+    """
+    az = bearing_deg(observer_lat, observer_lon, aircraft_lat, aircraft_lon)
+    horizon_deg, obs_dist_km = mask.horizon_at(az)
+    ac_angle = geometric_elevation_angle_deg(
+        mask.observer_elevation_m,
+        aircraft_altitude_m,
+        max(0.05, horizontal_distance_km),
+    )
+    if horizontal_distance_km <= obs_dist_km or obs_dist_km < MOBILITY_BUFFER_KM:
+        return False, round(ac_angle - horizon_deg, 2), obs_dist_km
+    # Require conservative 0.4° margin below ridge to suppress
+    blocked = (ac_angle + 0.4) < horizon_deg
+    return blocked, round(ac_angle - horizon_deg, 2), obs_dist_km

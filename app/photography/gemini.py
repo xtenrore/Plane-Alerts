@@ -258,7 +258,7 @@ Decision principles:
 - Use sun elevation, azimuth, subject bearing and lighting relationship; consider backlight, low sun, cloud diffusion and dynamic range.
 - Consider visibility, aerosol optical depth, dust, PM, humidity, precipitation, wind/gusts, ground-air temperature difference and solar radiation.
 - For live aircraft consider distance, speed, heading, ETA and angular motion. Without live aircraft, state advice is a baseline for the next aircraft.
-- Give ONE primary setup. Auto ISO with a sensible ceiling is allowed. Values must be realistic for the identified gear.
+- Give ONE primary setup in full Manual (M) mode with a fixed, explicit ISO value (never recommend Auto ISO, which blows out bright skies or underexposes aircraft bellies; baseline ~1/2000s for passing aircraft). Values must be realistic for the identified gear.
 - In poor light prefer a usable image over unrealistically low ISO. Only recommend panning when intentional; otherwise freeze motion.
 - Stabilization does not freeze subject motion. Keep technique/warnings concise enough for Telegram.
 - quality_score is the shooting opportunity right now, not camera quality. confidence is confidence in the recommendation.'''

@@ -73,8 +73,8 @@ def _heat_haze_signal(values: dict[str, float | None]) -> tuple[int, list[str]]:
 
 
 async def get_current_conditions(latitude: float, longitude: float) -> WeatherContext:
-    """Fetch current weather + atmospheric clarity, with a short per-location cache."""
-    key = (round(latitude, 3), round(longitude, 3))
+    """Fetch current weather + atmospheric clarity, shared across a 0.1° (~11 km) cell."""
+    key = (round(latitude, 1), round(longitude, 1))
     now_mono = time.monotonic()
     async with _CACHE_LOCK:
         cached = _CACHE.get(key)
@@ -175,7 +175,7 @@ async def get_current_conditions(latitude: float, longitude: float) -> WeatherCo
         source_errors=errors,
         **mapped,
     )
-    ttl = settings.photography_conditions_cache_seconds if sources_ok else 15
+    ttl = max(600, int(settings.photography_conditions_cache_seconds)) if sources_ok else 30
     async with _CACHE_LOCK:
         _CACHE[key] = _CacheEntry(expires_at=time.monotonic() + ttl, value=result)
         while len(_CACHE) > 256:

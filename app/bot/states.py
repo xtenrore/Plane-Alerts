@@ -19,6 +19,7 @@ class UserState(str, enum.Enum):
     ADDING_CUSTOM_AIRCRAFT = "adding_custom"
     WAITING_CAMERA = "waiting_camera"
     WAITING_LENS = "waiting_lens"
+    WAITING_FEEDBACK_NOTE = "waiting_feedback_note"
 
 
 async def get_user_state(user_id: int) -> UserState:

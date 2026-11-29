@@ -29,7 +29,7 @@ from app.aircraft.categories import (
     validate_icao_code,
 )
 from app.aircraft.learner import provider_learner
-from app.bot.feedback import handle_feedback_callback
+from app.bot.feedback import handle_feedback_callback, handle_feedback_note_text
 from app.bot.keyboards import (
     CB_ACCEPT_TERMS,
     CB_ADD_CUSTOM,
@@ -41,6 +41,7 @@ from app.bot.keyboards import (
     CB_DONE,
     CB_FB_DISLIKE_PREFIX,
     CB_FB_LIKE_PREFIX,
+    CB_FB_SKIP_NOTE_PREFIX,
     CB_FB_V6_PREFIX,
     CB_REMOVE_CUSTOM_PREFIX,
     CB_SKIP_LOCATION,
@@ -298,6 +299,7 @@ async def cb_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         data.startswith(CB_FB_LIKE_PREFIX)
         or data.startswith(CB_FB_DISLIKE_PREFIX)
         or data.startswith(CB_FB_V6_PREFIX)
+        or data.startswith(CB_FB_SKIP_NOTE_PREFIX)
     ):
         await handle_feedback_callback(update)
 
@@ -640,6 +642,12 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     state = await get_user_state(user.id)
+
+    if state == UserState.WAITING_FEEDBACK_NOTE:
+        handled = await handle_feedback_note_text(update, user.id, msg.text.strip())
+        if handled:
+            return
+        state = UserState.IDLE
 
     if state == UserState.WAITING_RADIUS:
         await _handle_radius_input(update, user.id, msg.text.strip())

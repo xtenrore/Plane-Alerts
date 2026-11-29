@@ -397,17 +397,154 @@ async def _render_search_results(update: Update, user_id: int, query_text: str) 
     await _show(update, text, InlineKeyboardMarkup(rows))
 
 
-async def _render_advanced(update: Update, user_id: int) -> None:
+def _advanced_back_target(temp: dict[str, Any]) -> str:
+    if temp.get("v54_preset_flow"):
+        return "ux54:review"
+    if temp.get("profile_return") == "edit":
+        return "pf:eback"
+    return "pf:ab"
+
+
+def _format_rule_summary_short(rule: dict[str, Any]) -> str:
+    parts: list[str] = []
+    if rule.get("enabled") is False:
+        parts.append("Disabled")
+    lo = rule.get("min_altitude_ft")
+    hi = rule.get("max_altitude_ft")
+    if lo is not None or hi is not None:
+        parts.append(f"{_fmt_alt(lo, True)}–{_fmt_alt(hi, False)}")
+    mode = rule.get("airline_mode")
+    if mode and mode != "all":
+        airlines = rule.get("airlines") or []
+        parts.append(f"{str(mode).title()} ({len(airlines)})")
+    if rule.get("radius_km") is not None:
+        parts.append(f"{float(rule['radius_km']):g} km")
+    return " · ".join(parts) if parts else "Default rules"
+
+
+async def _render_advanced(update: Update, user_id: int, notice: str = "") -> None:
+    _, temp = await _raw_state(user_id)
+    rules = _rules(temp)
+    dirty = bool(temp.get("advanced_dirty"))
+    cat_count = sum(1 for v in (rules.get("categories") or {}).values() if v)
+    ac_count = sum(1 for v in (rules.get("aircraft") or {}).values() if v)
+    prof_summary = _format_rule_summary_short(rules.get("profile") or {})
+    status_line = (
+        f"✅ <b>{_esc(notice)}</b>\n\n" if notice else (
+            "● <i>Unsaved changes — tap Save Advanced Settings below to persist.</i>\n\n" if dirty else ""
+        )
+    )
+    text = (
+        "<b>Advanced Settings</b>\n\n"
+        f"{status_line}"
+        f"• <b>All Aircraft:</b> {_esc(prof_summary)}\n"
+        f"• <b>Category Overrides:</b> {cat_count} active\n"
+        f"• <b>Aircraft Overrides:</b> {ac_count} active\n\n"
+        "Open <b>Your Advanced Settings</b> to inspect &amp; tweak all active rules in one place, "
+        "or press <b>Save Advanced Settings</b> to persist immediately."
+    )
+    back_cb = _advanced_back_target(temp)
+    save_label = "💾 Save Advanced Settings ●" if dirty else "💾 Save Advanced Settings"
     await _show(
         update,
-        "<b>Advanced Settings</b>\n\nMore specific settings override their parent.",
+        text,
         InlineKeyboardMarkup([
+            [_button("📋 Your Advanced Settings", "pf:myadv")],
             [_button("All Aircraft", "pf:rl:p")],
-            [_button("Per Category", "pf:rl:c")],
-            [_button("Per Aircraft", "pf:rl:a")],
-            [_button("Back", "pf:ab")],
+            [_button("Per Category", "pf:rl:c"), _button("Per Aircraft", "pf:rl:a")],
+            [_button(save_label, "pf:advsave")],
+            [_button("Back", back_cb)],
         ]),
     )
+
+
+async def _render_your_advanced_settings(update: Update, user_id: int) -> None:
+    """First-class overview tab displaying all configured advanced overrides with 1-tap edit & Save."""
+    _, temp = await _raw_state(user_id)
+    rules = _rules(temp)
+    dirty = bool(temp.get("advanced_dirty"))
+    prof_rule = rules.get("profile") or {}
+    cat_rules = {k: v for k, v in (rules.get("categories") or {}).items() if v}
+    ac_rules = {k: v for k, v in (rules.get("aircraft") or {}).items() if v}
+
+    lines = ["<b>📋 Your Advanced Settings</b>"]
+    if dirty:
+        lines.append("● <i>Unsaved changes pending — tap Save below</i>")
+    lines.append("")
+    lines.append(f"<b>All Aircraft:</b> {_esc(_format_rule_summary_short(prof_rule))}")
+
+    rows: list[list[InlineKeyboardButton]] = [
+        [_button("✏️ Edit All Aircraft Rule", "pf:rl:p")],
+    ]
+
+    if cat_rules:
+        lines.append("\n<b>Category Overrides:</b>")
+        for cat, r in sorted(cat_rules.items()):
+            label = CATEGORY_LABELS.get(cat, cat)
+            lines.append(f"• {_esc(label)}: {_esc(_format_rule_summary_short(r))}")
+            rows.append([_button(f"✏️ {label}", f"pf:rc:{cat}")])
+    else:
+        lines.append("\n<b>Category Overrides:</b> None")
+
+    if ac_rules:
+        lines.append("\n<b>Aircraft Overrides:</b>")
+        for code, r in sorted(ac_rules.items())[:12]:
+            lines.append(f"• <code>{_esc(code)}</code>: {_esc(_format_rule_summary_short(r))}")
+            rows.append([_button(f"✏️ {code}", f"pf:ra:{code}")])
+    else:
+        lines.append("\n<b>Aircraft Overrides:</b> None")
+
+    rows.append([_button("+ Add Category Override", "pf:rl:c"), _button("+ Add Aircraft Override", "pf:rl:a")])
+    rows.append([_button("💾 Save Advanced Settings ●" if dirty else "💾 Save Advanced Settings", "pf:advsave")])
+    rows.append([_button("Back to Advanced Settings", "pf:adv")])
+    await _show(update, "\n".join(lines), InlineKeyboardMarkup(rows))
+
+
+async def _save_advanced_settings(update: Update, user_id: int) -> None:
+    """Persist Advanced Settings immediately to durable storage without exiting the user's workflow."""
+    _, temp = await _raw_state(user_id)
+    config = temp.setdefault("profile_draft", {})
+    profile_id = str(temp.get("editing_profile_id") or "")
+
+    # If entered during create/preset flow before location was set, hydrate from active profile if needed
+    if not profile_id:
+        active = await ensure_default_profile(user_id)
+        active_cfg = deepcopy(active.get("config") or {})
+        if (config.get("location") or {}).get("latitude") is None and (active_cfg.get("location") or {}).get("latitude") is not None:
+            config["location"] = active_cfg["location"]
+        error = _validate_draft(config)
+        if error:
+            # Save filter_rules directly onto active profile so user tweaks are still persisted
+            active_prefs = active_cfg.setdefault("preferences", {})
+            active_prefs["filter_rules"] = deepcopy(_rules(temp))
+            await save_profile(user_id, str(active["profile_id"]), config=active_cfg)
+            temp["advanced_dirty"] = False
+            await _set_state(user_id, "profile:aircraft", temp)
+            await _render_advanced(update, user_id, notice="Advanced rules saved to your active profile")
+            return
+        created = await create_profile(user_id, temp.get("draft_name") or "Profile", config, activate=True)
+        await users_col().update_one({"user_id": int(user_id)}, {"$set": {"setup_complete": True}})
+        temp["editing_profile_id"] = created["profile_id"]
+        temp["profile_flow"] = "edit"
+        temp["profile_return"] = "edit"
+        temp["advanced_dirty"] = False
+        await _set_state(user_id, "profile:edit_menu", temp)
+        await _render_advanced(update, user_id, notice=f"Saved & activated {created.get('name')}")
+        return
+
+    error = _validate_draft(config)
+    if error:
+        query = update.callback_query
+        if query:
+            await query.answer(error, show_alert=True)
+        else:
+            await _show(update, _esc(error), InlineKeyboardMarkup([[_button("Back", "pf:adv")]]))
+        return
+
+    await save_profile(user_id, profile_id, config=config)
+    temp["advanced_dirty"] = False
+    await _set_state(user_id, "profile:edit_menu", temp)
+    await _render_advanced(update, user_id, notice="Advanced Settings saved")
 
 
 async def _render_rule_categories(update: Update) -> None:
@@ -495,7 +632,7 @@ async def _render_rule(update: Update, user_id: int, scope: str, target: str = "
     temp["rule_scope"] = scope
     temp["rule_target"] = target.upper() if scope == "aircraft" else target
     await _set_state(user_id, "profile:rule", temp)
-    own = _rule_object(temp, scope, temp["rule_target"], create=False)
+    dirty = bool(temp.get("advanced_dirty"))
     effective = _effective_rule_for_ui(temp, scope, temp["rule_target"])
     title = "All Aircraft Settings" if scope == "profile" else (
         f"{CATEGORY_LABELS[target]} Settings" if scope == "category" else f"{target.upper()} Settings"
@@ -504,6 +641,7 @@ async def _render_rule(update: Update, user_id: int, scope: str, target: str = "
     airline_values = effective.get("airlines") or []
     airline_text = ", ".join(operator_display(v) for v in airline_values) if airline_values else "None"
     inherit_note = "\nUse Parent Setting is available for every override." if scope != "profile" else ""
+    dirty_note = "\n● <i>Unsaved changes — tap 💾 Save below to persist.</i>" if dirty else ""
     text = (
         f"<b>{_esc(title)}</b>\n\n"
         f"Altitude: {_fmt_alt(effective.get('min_altitude_ft'), True)} – {_fmt_alt(effective.get('max_altitude_ft'), False)}\n"
@@ -512,7 +650,7 @@ async def _render_rule(update: Update, user_id: int, scope: str, target: str = "
         f"Radius: {float(effective['radius_km']):g} km" if effective.get("radius_km") is not None else
         f"<b>{_esc(title)}</b>\n\nAltitude: {_fmt_alt(effective.get('min_altitude_ft'), True)} – {_fmt_alt(effective.get('max_altitude_ft'), False)}\nAirlines: {airline_mode} ({_esc(airline_text)})\nEnabled: {'Yes' if effective.get('enabled', True) else 'No'}\nRadius: Profile radius"
     )
-    text += inherit_note
+    text += inherit_note + dirty_note
     rows = [
         [_button("Minimum Altitude", "pf:rf:min"), _button("Maximum Altitude", "pf:rf:max")],
         [_button("Airline Mode", "pf:rf:mode"), _button("Airlines", "pf:rf:air")],
@@ -520,7 +658,7 @@ async def _render_rule(update: Update, user_id: int, scope: str, target: str = "
     ]
     if scope != "profile":
         rows.append([_button("Use Parent Settings", "pf:rf:reset")])
-    rows.append([_button("Back", "pf:adv")])
+    rows.append([_button("💾 Save" + (" ●" if dirty else ""), "pf:advsave"), _button("Back", "pf:adv")])
     await _show(update, text, InlineKeyboardMarkup(rows))
 
 
@@ -552,6 +690,7 @@ async def _cycle_rule_field(user_id: int, field: str) -> None:
             own.pop(field, None)
         else:
             own[field] = next_value
+    temp["advanced_dirty"] = True
     await _set_state(user_id, "profile:rule", temp)
 
 
@@ -743,6 +882,10 @@ async def profile_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await _render_search_results(update, uid, str(temp.get("profile_search_query") or parts[2]))
         elif data == "pf:adv":
             await _render_advanced(update, uid)
+        elif data == "pf:myadv":
+            await _render_your_advanced_settings(update, uid)
+        elif data == "pf:advsave":
+            await _save_advanced_settings(update, uid)
         elif data == "pf:rl:p":
             await _render_rule(update, uid, "profile")
         elif data == "pf:rl:c":
@@ -783,6 +926,7 @@ async def profile_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                     rules["categories"].pop(target, None)
                 elif scope == "aircraft":
                     rules["aircraft"].pop(target, None)
+                temp["advanced_dirty"] = True
                 await _set_state(uid, "profile:rule", temp)
                 await _render_rule(update, uid, scope, target)
         elif data == "pf:ruleback":
@@ -924,6 +1068,7 @@ async def profile_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                 own["airlines"] = codes
                 if own.get("airline_mode") in {None, "all"}:
                     own["airline_mode"] = "whitelist"
+            temp["advanced_dirty"] = True
             await _set_state(user.id, "profile:rule", temp)
             await _render_rule(update, user.id, scope, target)
         else:

@@ -525,9 +525,11 @@ def enqueue_feedback_diagnostic_v6(
     notification_id: str,
     feedback_reason: str,
     icao24: str = "",
+    user_note: str = "",
+    alert_snapshot: dict | None = None,
     collector: DiagnosticCollectorV6 | None = None,
 ) -> DecisionDiagnosticRecord | None:
-    """Attach 5-way user feedback to the buffered diagnostic record and spool sanitized evidence."""
+    """Attach 5-way user feedback (+ optional free-text note & alert snapshot) to Prediction Lab."""
     normalized = normalize_v6_feedback_reason(feedback_reason)
     target_collector = collector or DEFAULT_DIAGNOSTIC_COLLECTOR_V6
     updated = target_collector.record_feedback_by_notification(
@@ -554,11 +556,14 @@ def enqueue_feedback_diagnostic_v6(
                 "aircraft_icao24": icao_clean,
                 "notification_id": str(notification_id),
                 "feedback_v6": normalized,
+                "user_note": str(user_note or "").strip()[:500] or None,
+                "alert_snapshot": dict(alert_snapshot) if isinstance(alert_snapshot, dict) else None,
+                "priority_hint": "high" if normalized == "unsure" else "normal",
                 "linked_record_id": updated.record_id if updated is not None else None,
                 "coverage_missing": (updated.coverage_status == "unknown") if updated is not None else False,
                 "shadow_only": False,
             }
-            key = ("diag_v6_fb", str(notification_id), normalized, int(now_dt.timestamp()))
+            key = ("diag_v6_fb", str(notification_id), normalized, bool(user_note), int(now_dt.timestamp()))
             audit_work.get(key, lambda doc=payload: append_evidence(doc), ttl=2.0)
         except Exception:
             logger.debug("phase1_feedback_spool_failed", exc_info=True)
