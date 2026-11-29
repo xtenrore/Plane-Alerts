@@ -383,3 +383,28 @@ def run_full_replay_verification(
         r.get("passed") for r in report.randomized_trials
     )
     return report
+
+
+def replicate_same_conditions_clue(candidate: dict[str, Any]) -> dict[str, Any]:
+    """Replicate the exact recorded conditions to check if it still fires a false alert.
+
+    Explicitly marked `advisory_only=True`: this is a *side clue* only, because
+    live ADS-B timing, weather, or transient feed state at the original incident
+    time may differ from a static replay. Never used alone to dismiss a legit issue.
+    """
+    sc = scenario_from_candidate(candidate)
+    res = _evaluate_single_scenario(sc)
+    reproduced_false_alert = bool(res.get("actual_notify")) and (not sc.expected_notify)
+    return {
+        "advisory_only": True,
+        "scenario_kind": sc.scenario_kind,
+        "reproduced_alert": bool(res.get("actual_notify")),
+        "expected_notify": sc.expected_notify,
+        "reproduced_false_alert": reproduced_false_alert,
+        "detail": str(res.get("detail") or ""),
+        "note": (
+            "Side clue only: same-condition replay "
+            + ("reproduced a false alert under current logic" if reproduced_false_alert else "did not trigger a false alert in static replay")
+            + " — treat as supporting evidence only because live conditions may have differed at incident time."
+        ),
+    }

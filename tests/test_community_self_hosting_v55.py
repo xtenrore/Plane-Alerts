@@ -30,7 +30,7 @@ def _config(**overrides: object) -> Settings:
 
 
 def test_runtime_uses_current_minor_release_version() -> None:
-    assert VERSION == "6.3.0"
+    assert VERSION == "6.4.0"
 
 
 def test_community_runtime_installs_receiver_guard_before_loading_main() -> None:
