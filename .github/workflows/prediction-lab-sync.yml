@@ -159,6 +159,13 @@ jobs:
           data=json.load(open('/tmp/prediction-lab-sync-status.json'))
           print(f"sync_bridge_ready version={data.get('bridge_version')} used_bytes={data.get('used_bytes')} free_bytes={data.get('free_bytes')}")
           PY
+                if curl --fail --silent --connect-timeout 5 --max-time 10 "$SERVICE_URL/health" --output /tmp/plane-alerts-health.json; then
+                  python - <<'PY'
+          import json
+          h=json.load(open('/tmp/plane-alerts-health.json'))
+          print(f"runtime_health status={h.get('status')} application_ready={h.get('application_ready')} database_connected={h.get('database_connected')} bot_mode={h.get('bot_mode')} commit={h.get('commit')}")
+          PY
+                fi
                 break
               fi
             fi

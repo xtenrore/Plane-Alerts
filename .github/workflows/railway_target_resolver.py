@@ -365,6 +365,8 @@ def upsert_variables(
         raise SystemExit("error: refusing partial sync; missing allowlisted secret(s): " + " ".join(missing))
 
     variables = {name: os.environ[name] for name in var_names}
+    variables["DATABASE_BACKEND"] = "sqlite"
+    variables["SQLITE_PATH"] = "/data/prediction_lab/runtime/planealerts.db"
     variables["PREDICTION_LAB_ROOT"] = "/data/prediction_lab"
     variables["PLANE_DIAGNOSTICS_V6_ENABLED"] = "true"
 

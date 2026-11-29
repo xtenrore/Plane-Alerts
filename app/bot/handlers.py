@@ -93,6 +93,7 @@ def register_handlers(app: Application) -> None:
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("location", cmd_location))
     app.add_handler(CommandHandler("preferences", cmd_preferences))
+    app.add_handler(CommandHandler("settings", cmd_preferences))
     app.add_handler(CommandHandler("cancel", cmd_cancel))
 
     # Callback queries (inline keyboard buttons)

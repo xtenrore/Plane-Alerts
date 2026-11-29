@@ -418,6 +418,7 @@ def register_v54_handlers(app: Application) -> None:
     app.add_handler(CommandHandler("profiles", cmd_profiles_v54), group=group)
     app.add_handler(CommandHandler("setup", cmd_setup_v54), group=group)
     app.add_handler(CommandHandler("preferences", cmd_preferences_v54), group=group)
+    app.add_handler(CommandHandler("settings", cmd_preferences_v54), group=group)
     app.add_handler(
         CallbackQueryHandler(callback_v54, pattern=r"^(?:ux54:|pf:home$|pf:close$|pf:o:|pf:adone$)"),
         group=group,
