@@ -4,8 +4,8 @@ on:
   schedule:
     # Auto-resume any paused rate-limited tasks every 30 minutes
     - cron: "*/30 * * * *"
-    # Scheduled triage + folder optimization every 6 hours
-    - cron: "15 */6 * * *"
+    # Daily auto-triage at 00:00 GMT+3 (21:00 UTC) using provider/model configured in /ai-ops
+    - cron: "0 21 * * *"
     # Daily portable GitHub backup at 03:00 UTC
     - cron: "0 3 * * *"
   workflow_dispatch:
@@ -92,18 +92,36 @@ jobs:
           LAB_ROOT="$(cd ../lab-branch/prediction_lab && pwd)"
           PROVIDER="${INPUT_PROVIDER:-openrouter}"
           MODEL="${INPUT_MODEL:-}"
+          AUTO_ENABLED="true"
+
+          if [[ -f "$LAB_ROOT/ai_ops/schedule.json" && "$EVENT_NAME" != "workflow_dispatch" ]]; then
+            eval "$(python - <<PY
+import json, shlex
+d = json.load(open("$LAB_ROOT/ai_ops/schedule.json"))
+print("AUTO_ENABLED=" + shlex.quote("true" if d.get("auto_triage_enabled", True) else "false"))
+if d.get("auto_triage_provider"):
+    print("PROVIDER=" + shlex.quote(str(d["auto_triage_provider"])))
+if d.get("auto_triage_model"):
+    print("MODEL=" + shlex.quote(str(d["auto_triage_model"])))
+PY
+)"
+          fi
 
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             MODE="${INPUT_MODE:-triage}"
           elif [[ "$SCHEDULE_CRON" == "0 3 * * *" ]]; then
             MODE="backup"
-          elif [[ "$SCHEDULE_CRON" == "15 */6 * * *" ]]; then
+          elif [[ "$SCHEDULE_CRON" == "0 21 * * *" ]]; then
+            if [[ "$AUTO_ENABLED" != "true" ]]; then
+              echo "Daily auto-triage is disabled in /ai-ops settings; skipping."
+              exit 0
+            fi
             MODE="triage"
           else
             MODE="resume"
           fi
 
-          echo "Running Private AI Ops v2 mode=${MODE} provider=${PROVIDER}"
+          echo "Running Private AI Ops v2 mode=${MODE} provider=${PROVIDER} model=${MODEL:-default}"
           if [[ "$MODE" == "triage" ]]; then
             python scripts/private_ai_ops_v2.py triage --lab-root "$LAB_ROOT" --provider "$PROVIDER" --model "$MODEL"
           elif [[ "$MODE" == "run-task" ]]; then

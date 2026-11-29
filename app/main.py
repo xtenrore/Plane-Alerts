@@ -22,7 +22,7 @@ from telegram.ext import Application
 from app.admin.auth import DelegatedAdminMiddleware
 from app.admin.routes import router as admin_router
 from app.admin.v36_routes import router as admin_v36_router
-from app.admin.ai_ops_routes_v63 import router as ai_ops_router
+from app.admin.ai_ops_routes_v63 import ai_ops_scheduler_loop, router as ai_ops_router
 from app.aircraft.api_keys import opensky_key_manager
 from app.aircraft.providers import close_http_client
 from app.bot.handlers import register_handlers
@@ -199,6 +199,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     else:
         logger.warning("TELEGRAM_BOT_TOKEN is not configured; Telegram runtime disabled.")
 
+    ai_ops_scheduler_task = asyncio.create_task(ai_ops_scheduler_loop())
+
     yield
 
     logger.info("Shutting down Plane Alerts v%s...", VERSION)
@@ -211,10 +213,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as exc:
             logger.warning("Error stopping Telegram app: %s", exc)
 
-    for task in (monitor_task, sentinel_task, db_reconnect_task):
+    for task in (monitor_task, sentinel_task, db_reconnect_task, ai_ops_scheduler_task):
         if task and not task.done():
             task.cancel()
-    for task in (monitor_task, sentinel_task, db_reconnect_task):
+    for task in (monitor_task, sentinel_task, db_reconnect_task, ai_ops_scheduler_task):
         if task:
             try:
                 await task
