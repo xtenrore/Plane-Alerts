@@ -1,0 +1,552 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Plane Alerts v6.3 — Private AI Ops v2</title>
+  <!-- Human-made open-source enterprise UI: Tabler Core + Tabler Icons -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/core@1.0.0-beta20/dist/css/tabler.min.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@latest/dist/tabler-icons.min.css" />
+  <style>
+    .model-chip { cursor: pointer; transition: border-color .15s ease, background-color .15s ease; }
+    .model-chip.active { border-color: #206bc4 !important; background-color: rgba(32, 107, 196, 0.08); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.85em; }
+  </style>
+</head>
+<body class="layout-fluid">
+  <!-- Login Screen (Admin Password verified strictly on backend -> HttpOnly cookie; never stored in frontend) -->
+  <div id="loginView" class="page page-center" style="min-height:100vh; display:none;">
+    <div class="container container-tight py-4">
+      <div class="text-center mb-4">
+        <span class="badge bg-blue-lt mb-2">Plane Alerts v6.3</span>
+        <h1 class="h2 mb-1">Private AI Ops v2</h1>
+        <p class="text-secondary">GitHub-backed Prediction Lab Triage, Multi-Key Routing &amp; Replay Verification</p>
+      </div>
+      <div class="card card-md">
+        <div class="card-body">
+          <h2 class="h3 text-center mb-3">Administrator Sign In</h2>
+          <form id="loginForm" autocomplete="off">
+            <div class="mb-3">
+              <label class="form-label" for="adminPasswordInput">Admin Password</label>
+              <input id="adminPasswordInput" type="password" class="form-control" placeholder="Configured via GitHub Secrets (ADMIN_PASSWORD)" required autocomplete="current-password" />
+              <small class="form-hint">Verified server-side only. Stored in an HttpOnly session cookie — never readable in browser storage or DevTools.</small>
+            </div>
+            <div id="loginError" class="alert alert-danger py-2" style="display:none;"></div>
+            <div class="form-footer">
+              <button type="submit" class="btn btn-primary w-100">
+                <i class="ti ti-lock-open me-1"></i> Sign In
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Dashboard -->
+  <div id="appView" class="page" style="display:none;">
+    <header class="navbar navbar-expand-md d-print-none">
+      <div class="container-xl">
+        <h1 class="navbar-brand navbar-brand-autodark d-none-navbar-horizontal pe-0 pe-md-3">
+          <i class="ti ti-radar-2 me-2 text-primary"></i>
+          Plane Alerts <span class="badge bg-blue-lt ms-2">Private AI Ops v2</span>
+        </h1>
+        <div class="navbar-nav flex-row order-md-last gap-2">
+          <a href="/admin" class="btn btn-outline-secondary btn-sm">
+            <i class="ti ti-dashboard me-1"></i> Main Admin
+          </a>
+          <button id="refreshBtn" class="btn btn-outline-primary btn-sm">
+            <i class="ti ti-refresh me-1"></i> Refresh
+          </button>
+          <button id="logoutBtn" class="btn btn-ghost-danger btn-sm">
+            <i class="ti ti-logout me-1"></i> Sign Out
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="page-wrapper">
+      <div class="page-header d-print-none">
+        <div class="container-xl">
+          <div class="row g-2 align-items-center">
+            <div class="col">
+              <div class="page-pretitle">GitHub Branch: <span id="branchLabel" class="mono">prediction-lab-data</span></div>
+              <h2 class="page-title">Prediction Lab Operations Console</h2>
+            </div>
+            <div class="col-auto ms-auto d-print-none">
+              <div class="btn-list">
+                <button class="btn btn-outline-primary" onclick="triggerOps('triage')">
+                  <i class="ti ti-sparkles me-1"></i> Run Triage &amp; Optimize
+                </button>
+                <button class="btn btn-outline-warning" onclick="triggerOps('resume')">
+                  <i class="ti ti-player-play me-1"></i> Auto-Resume Paused
+                </button>
+                <button class="btn btn-outline-success" onclick="triggerOps('backup')">
+                  <i class="ti ti-cloud-upload me-1"></i> Daily GitHub Backup
+                </button>
+                <button class="btn btn-outline-secondary" onclick="downloadTransferManifest()">
+                  <i class="ti ti-arrows-transfer-up me-1"></i> Account Transfer Manifest
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="page-body">
+        <div class="container-xl">
+          <div id="statusBanner" class="alert alert-info" style="display:none;"></div>
+
+          <!-- KPI Summary Cards -->
+          <div class="row row-deck row-cards mb-3">
+            <div class="col-sm-6 col-lg-2">
+              <div class="card"><div class="card-body">
+                <div class="subheader">Total Candidates</div>
+                <div class="h1 mb-0" id="kpiTotal">0</div>
+              </div></div>
+            </div>
+            <div class="col-sm-6 col-lg-2">
+              <div class="card"><div class="card-body">
+                <div class="subheader text-warning">Waiting to Fix</div>
+                <div class="h1 mb-0 text-warning" id="kpiWaiting">0</div>
+              </div></div>
+            </div>
+            <div class="col-sm-6 col-lg-2">
+              <div class="card"><div class="card-body">
+                <div class="subheader text-azure">Running / Paused</div>
+                <div class="h1 mb-0 text-azure" id="kpiActive">0</div>
+              </div></div>
+            </div>
+            <div class="col-sm-6 col-lg-2">
+              <div class="card"><div class="card-body">
+                <div class="subheader text-success">Fixed &amp; Verified</div>
+                <div class="h1 mb-0 text-success" id="kpiFixed">0</div>
+              </div></div>
+            </div>
+            <div class="col-sm-6 col-lg-2">
+              <div class="card"><div class="card-body">
+                <div class="subheader text-secondary">False Unhelpful</div>
+                <div class="h1 mb-0 text-secondary" id="kpiFalse">0</div>
+              </div></div>
+            </div>
+            <div class="col-sm-6 col-lg-2">
+              <div class="card"><div class="card-body">
+                <div class="subheader text-primary">API Keys Loaded</div>
+                <div class="h1 mb-0 text-primary" id="kpiKeys">0</div>
+              </div></div>
+            </div>
+          </div>
+
+          <!-- Provider Key Pool Bar -->
+          <div class="card mb-3">
+            <div class="card-header">
+              <h3 class="card-title"><i class="ti ti-key me-2"></i>Non-Context-Lost Multi-Key Provider Pool (ALL_KEYS)</h3>
+              <div class="card-actions">
+                <span class="text-secondary small" id="queueSourceMeta">Source: GitHub</span>
+              </div>
+            </div>
+            <div class="card-body">
+              <div id="providerPoolGrid" class="row row-cards"></div>
+            </div>
+          </div>
+
+          <!-- Queue Filters & Table -->
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title"><i class="ti ti-list-check me-2"></i>Prediction Lab Queue (`to_be_reviewed` &amp; `fixed`)</h3>
+              <div class="card-actions d-flex gap-2">
+                <select id="filterPriority" class="form-select form-select-sm" style="width:auto;">
+                  <option value="all">All Priorities</option>
+                  <option value="high">High Priority</option>
+                  <option value="medium">Medium Priority</option>
+                  <option value="low">Low Priority</option>
+                </select>
+                <select id="filterStatus" class="form-select form-select-sm" style="width:auto;">
+                  <option value="all">All Statuses</option>
+                  <option value="waiting">Waiting</option>
+                  <option value="running">Running</option>
+                  <option value="paused_rate_limit">Paused (Rate Limit)</option>
+                  <option value="fixed">Fixed</option>
+                  <option value="false_unhelpful">False Unhelpful</option>
+                  <option value="manual">Manual</option>
+                </select>
+              </div>
+            </div>
+            <div class="table-responsive">
+              <table class="table table-vcenter card-table">
+                <thead>
+                  <tr>
+                    <th>ID / Priority</th>
+                    <th>Candidate &amp; Root-Cause Hypothesis</th>
+                    <th>Kind / False-Mark Check</th>
+                    <th>Status</th>
+                    <th>Repo File</th>
+                    <th class="text-end">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="queueTableBody">
+                  <tr><td colspan="6" class="text-center text-secondary py-4">Loading queue from GitHub…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Assign to AI Modal -->
+  <div class="modal modal-blur fade" id="assignModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title"><i class="ti ti-robot me-2"></i>Assign Task to Autonomous AI Ops</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body">
+          <div class="mb-3">
+            <div class="text-secondary small">Task</div>
+            <div class="fw-bold" id="assignTaskTitle"></div>
+            <div class="mono text-secondary" id="assignTaskId"></div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="assignProviderSelect">Provider (Non-Context-Lost Multi-Key Routing)</label>
+            <select id="assignProviderSelect" class="form-select"></select>
+          </div>
+          <div class="mb-3">
+            <label class="form-label">Recommended Smartest Models (Click to Select)</label>
+            <div id="recommendedModelsGrid" class="row g-2"></div>
+          </div>
+          <div class="mb-2">
+            <label class="form-label" for="customModelInput">Model ID (or Custom Write-In)</label>
+            <input id="customModelInput" type="text" class="form-control mono" placeholder="e.g. anthropic/claude-fable-5.2 or google/gemini-4-neon" />
+            <small class="form-hint">Runs asynchronously in GitHub Actions (fix + double-check + exact replay + 5x randomized multi-location parallel replay + CI). You can close your phone immediately.</small>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-link link-secondary" data-bs-dismiss="modal">Cancel</button>
+          <button type="button" class="btn btn-primary" id="confirmAssignBtn">
+            <i class="ti ti-send me-1"></i> Assign &amp; Start Autonomous Fix
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Replay & Verification Inspector Modal -->
+  <div class="modal modal-blur fade" id="inspectModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-lg modal-dialog-centered">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title"><i class="ti ti-shield-check me-2"></i>Verification &amp; Randomized Replay Proof</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body" id="inspectBody"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@tabler/core@1.0.0-beta20/dist/js/tabler.min.js"></script>
+  <script>
+    let STATE = null;
+    let ACTIVE_TASK_ID = null;
+
+    function esc(s) {
+      return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function showBanner(msg, type = "info") {
+      const el = document.getElementById("statusBanner");
+      el.className = `alert alert-${type}`;
+      el.textContent = msg;
+      el.style.display = "block";
+    }
+
+    async function checkSession() {
+      const res = await fetch("/ai-ops/api/session", { credentials: "same-origin" });
+      const data = await res.json();
+      if (data.authenticated) {
+        document.getElementById("loginView").style.display = "none";
+        document.getElementById("appView").style.display = "flex";
+        await loadOverview();
+      } else {
+        document.getElementById("appView").style.display = "none";
+        document.getElementById("loginView").style.display = "flex";
+      }
+    }
+
+    document.getElementById("loginForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = document.getElementById("adminPasswordInput");
+      const errEl = document.getElementById("loginError");
+      errEl.style.display = "none";
+      const res = await fetch("/ai-ops/api/login", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: input.value }),
+      });
+      input.value = ""; // Never retain password in DOM or JS memory
+      if (res.ok) {
+        await checkSession();
+      } else {
+        const body = await res.json().catch(() => ({}));
+        errEl.textContent = body.detail || "Invalid password";
+        errEl.style.display = "block";
+      }
+    });
+
+    document.getElementById("logoutBtn").addEventListener("click", async () => {
+      await fetch("/ai-ops/api/logout", { method: "POST", credentials: "same-origin" });
+      await checkSession();
+    });
+
+    document.getElementById("refreshBtn").addEventListener("click", loadOverview);
+    document.getElementById("filterPriority").addEventListener("change", renderQueue);
+    document.getElementById("filterStatus").addEventListener("change", renderQueue);
+
+    async function loadOverview() {
+      const res = await fetch("/ai-ops/api/overview", { credentials: "same-origin" });
+      if (res.status === 401) {
+        await checkSession();
+        return;
+      }
+      STATE = await res.json();
+      const c = (STATE.queue && STATE.queue.counts) || {};
+      document.getElementById("branchLabel").textContent = `${STATE.repository} @ ${STATE.data_branch}`;
+      document.getElementById("queueSourceMeta").textContent = `Source: ${STATE.queue_source} · Dispatch: ${STATE.github_dispatch_ready ? "Ready" : "Manual/Token Needed"}`;
+      document.getElementById("kpiTotal").textContent = c.total_candidates || 0;
+      document.getElementById("kpiWaiting").textContent = c.waiting_to_be_fixed || 0;
+      document.getElementById("kpiActive").textContent = (c.in_progress || 0) + (c.paused_rate_limit || 0);
+      document.getElementById("kpiFixed").textContent = c.fixed || 0;
+      document.getElementById("kpiFalse").textContent = c.false_unhelpful || 0;
+      document.getElementById("kpiKeys").textContent = (STATE.provider_pool && STATE.provider_pool.total_keys) || 0;
+      renderProviderPool();
+      renderQueue();
+    }
+
+    function renderProviderPool() {
+      const grid = document.getElementById("providerPoolGrid");
+      const providers = (STATE.provider_pool && STATE.provider_pool.providers) || {};
+      grid.innerHTML = STATE.provider_order.map(p => {
+        const info = providers[p] || { total_keys: 0, active_keys: 0, cooling_down: 0, default_model: "" };
+        const badge = info.total_keys > 0 ? "bg-green-lt" : "bg-secondary-lt";
+        return `
+          <div class="col-sm-6 col-md-4 col-lg-3">
+            <div class="card card-sm">
+              <div class="card-body">
+                <div class="d-flex justify-content-between align-items-center mb-1">
+                  <span class="fw-bold text-uppercase">${esc(p)}</span>
+                  <span class="badge ${badge}">${info.total_keys} keys</span>
+                </div>
+                <div class="text-secondary small">Active: ${info.active_keys} · Cooling: ${info.cooling_down}</div>
+                <div class="mono text-truncate mt-1 text-muted" title="${esc(info.default_model)}">${esc(info.default_model)}</div>
+              </div>
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    function priorityBadge(p) {
+      if (p === "high") return '<span class="badge bg-red-lt">HIGH</span>';
+      if (p === "medium") return '<span class="badge bg-yellow-lt">MEDIUM</span>';
+      return '<span class="badge bg-secondary-lt">LOW</span>';
+    }
+
+    function statusBadge(s) {
+      const map = {
+        waiting: "bg-yellow-lt",
+        assigned: "bg-azure-lt",
+        running: "bg-blue-lt",
+        verifying_replay: "bg-purple-lt",
+        paused_rate_limit: "bg-orange-lt",
+        fixed: "bg-green-lt",
+        false_unhelpful: "bg-secondary-lt",
+        manual: "bg-teal-lt",
+      };
+      return `<span class="badge ${map[s] || 'bg-secondary-lt'}">${esc(s)}</span>`;
+    }
+
+    function renderQueue() {
+      const tbody = document.getElementById("queueTableBody");
+      const pf = document.getElementById("filterPriority").value;
+      const sf = document.getElementById("filterStatus").value;
+      const list = ((STATE && STATE.queue && STATE.queue.candidates) || []).filter(item => {
+        if (pf !== "all" && item.priority !== pf) return false;
+        if (sf !== "all" && item.status !== sf) return false;
+        return true;
+      });
+      if (!list.length) {
+        tbody.innerHTML = '<tr><td colspan="6" class="text-center text-secondary py-4">No candidates match this filter. Click <b>Run Triage &amp; Optimize</b> to ingest new Prediction Lab evidence.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = list.map(item => {
+        const fcheck = item.false_unhelpful_check;
+        const fnote = fcheck ? `<div class="small text-secondary mt-1">${esc(fcheck.verdict)}: ${esc(fcheck.reason || "")}</div>` : "";
+        const repoUrl = item.repo_path ? `https://github.com/${STATE.repository}/blob/${STATE.data_branch}/${item.repo_path}` : "#";
+        return `
+          <tr>
+            <td>
+              <div class="mono fw-bold">${esc(item.id)}</div>
+              <div class="mt-1">${priorityBadge(item.priority)} <span class="text-secondary small">×${item.occurrences || 1}</span></div>
+            </td>
+            <td>
+              <div class="fw-medium">${esc(item.title || item.id)}</div>
+              ${item.root_cause_hypothesis ? `<div class="small text-secondary">${esc(item.root_cause_hypothesis)}</div>` : ""}
+              ${item.assigned_model ? `<div class="small text-primary mono mt-1">Assigned: ${esc(item.assigned_provider)} / ${esc(item.assigned_model)}</div>` : ""}
+            </td>
+            <td>
+              <span class="badge bg-blue-lt">${esc(item.kind || "diagnostic")}</span>
+              ${fnote}
+            </td>
+            <td>
+              ${statusBadge(item.status || "waiting")}
+              ${item.resume_after_utc ? `<div class="small text-orange mt-1">Auto-resume: ${esc(item.resume_after_utc)}</div>` : ""}
+            </td>
+            <td>
+              ${item.repo_path ? `<a href="${esc(repoUrl)}" target="_blank" class="mono small">${esc(item.repo_path)}</a>` : '<span class="text-secondary small">—</span>'}
+            </td>
+            <td class="text-end">
+              <div class="btn-list flex-nowrap justify-content-end">
+                <button class="btn btn-sm btn-primary" onclick="openAssignModal('${esc(item.id)}')">
+                  <i class="ti ti-robot me-1"></i> Assign AI
+                </button>
+                <button class="btn btn-sm btn-outline-secondary" onclick="fixMyself('${esc(item.id)}')">
+                  Fix Myself
+                </button>
+                <button class="btn btn-sm btn-outline-info" onclick="openInspectModal('${esc(item.id)}')">
+                  Replay
+                </button>
+              </div>
+            </td>
+          </tr>`;
+      }).join("");
+    }
+
+    function openAssignModal(taskId) {
+      ACTIVE_TASK_ID = taskId;
+      const item = (STATE.queue.candidates || []).find(c => c.id === taskId);
+      document.getElementById("assignTaskId").textContent = taskId;
+      document.getElementById("assignTaskTitle").textContent = item ? item.title : taskId;
+      const select = document.getElementById("assignProviderSelect");
+      const providers = STATE.provider_pool.providers || {};
+      select.innerHTML = STATE.provider_order.map(p => {
+        const cnt = (providers[p] && providers[p].total_keys) || 0;
+        return `<option value="${esc(p)}">${p.toUpperCase()} (${cnt} keys)</option>`;
+      }).join("");
+      select.value = "openrouter";
+      renderRecommendedModels("openrouter");
+      select.onchange = () => renderRecommendedModels(select.value);
+      new tabler.Modal(document.getElementById("assignModal")).show();
+    }
+
+    function renderRecommendedModels(provider) {
+      const models = (STATE.recommended_models && STATE.recommended_models[provider]) || [];
+      const grid = document.getElementById("recommendedModelsGrid");
+      const input = document.getElementById("customModelInput");
+      if (models.length) input.value = models[0].id;
+      grid.innerHTML = models.map((m, idx) => `
+        <div class="col-md-6">
+          <div class="card card-sm model-chip ${idx === 0 ? 'active' : ''}" onclick="selectRecommendedModel('${esc(m.id)}', this)">
+            <div class="card-body py-2 px-3">
+              <div class="d-flex justify-content-between align-items-center">
+                <span class="fw-bold">${esc(m.label)}</span>
+                <span class="badge bg-blue-lt">${esc(m.tier)}</span>
+              </div>
+              <div class="mono text-secondary small">${esc(m.id)}</div>
+              <div class="small text-muted mt-1">${esc(m.note)}</div>
+            </div>
+          </div>
+        </div>`).join("");
+    }
+
+    function selectRecommendedModel(modelId, cardEl) {
+      document.getElementById("customModelInput").value = modelId;
+      document.querySelectorAll(".model-chip").forEach(el => el.classList.remove("active"));
+      cardEl.classList.add("active");
+    }
+
+    document.getElementById("confirmAssignBtn").addEventListener("click", async () => {
+      const provider = document.getElementById("assignProviderSelect").value;
+      const model = document.getElementById("customModelInput").value.trim();
+      const res = await fetch("/ai-ops/api/assign", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ task_id: ACTIVE_TASK_ID, provider, model }),
+      });
+      const data = await res.json();
+      tabler.Modal.getInstance(document.getElementById("assignModal")).hide();
+      if (res.ok) {
+        showBanner(`Assigned ${ACTIVE_TASK_ID} to ${provider} (${model}) — ${(data.dispatch && data.dispatch.message) || "Queued."}`, "success");
+        await loadOverview();
+      } else {
+        showBanner(data.detail || "Assignment failed", "danger");
+      }
+    });
+
+    async function fixMyself(taskId) {
+      const res = await fetch("/ai-ops/api/manual", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ task_id: taskId }),
+      });
+      const data = await res.json();
+      showBanner(`Manual fix mode for ${taskId}. Local replay command: ${data.local_command}`, "info");
+    }
+
+    function openInspectModal(taskId) {
+      const item = (STATE.queue.candidates || []).find(c => c.id === taskId);
+      const body = document.getElementById("inspectBody");
+      const rep = item && item.replay_report;
+      if (!rep) {
+        body.innerHTML = `<p class="text-secondary">No replay verification recorded yet for <span class="mono">${esc(taskId)}</span>. Assign it to AI Ops to run Exact-Condition (×3) + True-Random Multi-Location Parallel-Geometry (×5) verification.</p>`;
+      } else {
+        const trials = (rep.randomized_trials || []).map(t => `
+          <tr>
+            <td>${esc(t.location)}</td>
+            <td class="mono">${esc(t.bearing_deg)}°</td>
+            <td class="mono">${esc(t.altitude_agl_m)} m AGL</td>
+            <td class="mono">${esc(t.ground_speed_kts)} kt</td>
+            <td>${t.passed ? '<span class="badge bg-green-lt">PASS</span>' : '<span class="badge bg-red-lt">FAIL</span>'}</td>
+          </tr>`).join("");
+        body.innerHTML = `
+          <div class="mb-3">
+            <span class="badge ${rep.all_passed ? 'bg-green-lt' : 'bg-red-lt'} me-2">${rep.all_passed ? 'ALL VERIFICATIONS PASSED' : 'FAILED'}</span>
+            <span class="text-secondary small">Entropy: <span class="mono">${esc(rep.entropy_source)}</span></span>
+          </div>
+          <p class="small">Exact-condition repeats: <b>${rep.exact_runs_passed}/${rep.exact_runs_total}</b> · Randomized parallel multi-location trials: <b>${rep.randomized_trials_passed}/${rep.randomized_trials_total}</b></p>
+          <table class="table table-sm">
+            <thead><tr><th>Random Location</th><th>Random Bearing</th><th>Altitude</th><th>Speed</th><th>Result</th></tr></thead>
+            <tbody>${trials}</tbody>
+          </table>`;
+      }
+      new tabler.Modal(document.getElementById("inspectModal")).show();
+    }
+
+    async function triggerOps(action) {
+      const res = await fetch("/ai-ops/api/trigger", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const data = await res.json();
+      showBanner(`Action "${action}": ${(data.dispatch && data.dispatch.message) || "Triggered."}`, res.ok ? "success" : "danger");
+    }
+
+    async function downloadTransferManifest() {
+      const res = await fetch("/ai-ops/api/transfer-manifest", { credentials: "same-origin" });
+      const data = await res.json();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "plane-alerts-account-transfer-manifest.json";
+      a.click();
+    }
+
+    checkSession();
+  </script>
+</body>
+</html>

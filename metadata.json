@@ -1,6 +1,6 @@
 {
-  "name": "Plane Alerts v6.2.0 — Bug Fixes Update & Spotting Intelligence Workbench",
-  "description": "Deterministic ADS-B aircraft spotting alert diagnostic console for Plane Alerts v6.2.0: Open-Meteo 429 rate-limit circuit breaker with keyless MET Norway + NOAA METAR weather fallback, deduplicated weather/sky caching, compact upper-air quota optimization, manual camera exposure, unfiltered adsb.fi links, /next60 seasonal learning, Prediction Lab triage, and Railway storage optimization.",
+  "name": "Plane Alerts v6.3.0 — Private AI Ops v2 & Spotting Intelligence Workbench",
+  "description": "Plane Alerts v6.3.0: Private AI Ops v2 (ALL_KEYS multi-provider zero-context-loss router across OpenRouter/Gemini/Mistral/Groq/Cloudflare/Z.ai/Cohere, false-unhelpful investigation, data-only prediction-lab-data branch, Tabler /ai-ops console with HttpOnly cookie auth, exact + true-random multi-location parallel replay verification, auto-resume on rate limits, and daily portable GitHub backups).",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

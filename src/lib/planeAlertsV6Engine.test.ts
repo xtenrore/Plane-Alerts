@@ -37,9 +37,9 @@ const sampleLtfmAirport: AirportGeometryInput = {
   ],
 };
 
-describe("Plane Alerts v6.2.0 — Main-Based Diagnostic and Fix Plan Engine", () => {
-  it("Phase 0 & 1: pins v6.2.0 release identity, redacts secrets/coordinates, and classifies missing coverage as unknown", () => {
-    assert.equal(VERSION, "6.2.0");
+describe("Plane Alerts v6.3.0 — Main-Based Diagnostic and Fix Plan Engine", () => {
+  it("Phase 0 & 1: pins v6.3.0 release identity, redacts secrets/coordinates, and classifies missing coverage as unknown", () => {
+    assert.equal(VERSION, "6.3.0");
     assert.equal(PREDICTION_VERSION, "5.3-3d-proximity-age-aware");
     assert.equal(ROLLBACK_TARGET_RELEASE, "v5.5.3");
     assert.equal(COMMUNITY_ROLLBACK_RELEASE, "v5.5.3");

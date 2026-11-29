@@ -186,16 +186,25 @@ jobs:
           echo "Railway runtime-impacting changes detected."
           echo "deploy=true" >> "$GITHUB_OUTPUT"
 
-      - name: Resolve Plane Alerts Railway service target
+      - name: Resolve Plane Alerts Railway service target & sync ALL_KEYS
         id: target
         if: steps.runtime.outputs.deploy == 'true'
         env:
           RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          ALL_KEYS: ${{ secrets.ALL_KEYS }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
-          python3 .github/workflows/railway_target_resolver.py --provision --write-github-output
+          UPSERT_ARGS=()
+          [[ -n "${ALL_KEYS:-}" ]] && UPSERT_ARGS+=(ALL_KEYS)
+          [[ -n "${ADMIN_PASSWORD:-}" ]] && UPSERT_ARGS+=(ADMIN_PASSWORD)
+          if (( ${#UPSERT_ARGS[@]} > 0 )); then
+            python3 .github/workflows/railway_target_resolver.py --provision --write-github-output --upsert-vars "${UPSERT_ARGS[@]}"
+          else
+            python3 .github/workflows/railway_target_resolver.py --provision --write-github-output
+          fi
 
   deploy:
     needs: gate

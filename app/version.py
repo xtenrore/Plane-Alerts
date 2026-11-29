@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-VERSION = "6.2.0"
+VERSION = "6.3.0"
 OPERATIONAL_ROLLBACK_SHA = "1a7a88a733952cb30940503d7aa20672887b3c38"
 ROLLBACK_TARGET_RELEASE = "v5.5.3"
 COMMUNITY_ROLLBACK_RELEASE = "v5.5.3"

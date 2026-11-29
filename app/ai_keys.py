@@ -104,26 +104,39 @@ class RotatingAPIKeyPool:
         ]
 
 
+def _extra_keys_from_all_keys(provider: str) -> list[tuple[str, str]]:
+    import os
+
+    blob = os.environ.get("ALL_KEYS", "")
+    if not blob.strip():
+        return []
+    try:
+        from app.private_ai_ops_v63.key_router import MultiProviderKeyPool
+
+        pool = MultiProviderKeyPool.from_env(environ={}, all_keys_blob=blob)
+        return [(c.label, c.api_key) for c in pool.credentials(provider)]
+    except Exception:
+        return []
+
+
 def build_gemini_key_pool() -> RotatingAPIKeyPool:
-    return RotatingAPIKeyPool(
-        "gemini",
-        (
-            ("GEMINI_API_KEY", settings.gemini_api_key),
-            ("GEMINI_API_KEY_2", settings.gemini_api_key_2),
-        ),
-    )
+    base: list[tuple[str, str]] = [
+        ("GEMINI_API_KEY", settings.gemini_api_key),
+        ("GEMINI_API_KEY_2", settings.gemini_api_key_2),
+    ]
+    base.extend(_extra_keys_from_all_keys("gemini"))
+    return RotatingAPIKeyPool("gemini", base)
 
 
 def build_groq_key_pool() -> RotatingAPIKeyPool:
-    return RotatingAPIKeyPool(
-        "groq",
-        (
-            ("GROQ_KEY", settings.groq_key),
-            ("GROQ_KEY_2", settings.groq_key_2),
-            # Backwards compatibility with the original Plane? variable name.
-            ("GROQ_API_KEY", settings.groq_api_key),
-        ),
-    )
+    base: list[tuple[str, str]] = [
+        ("GROQ_KEY", settings.groq_key),
+        ("GROQ_KEY_2", settings.groq_key_2),
+        # Backwards compatibility with the original Plane? variable name.
+        ("GROQ_API_KEY", settings.groq_api_key),
+    ]
+    base.extend(_extra_keys_from_all_keys("groq"))
+    return RotatingAPIKeyPool("groq", base)
 
 
 def is_model_tier_unavailable(status: int, body_text: str = "") -> bool:
