@@ -35,6 +35,10 @@ jobs:
     outputs:
       deploy: ${{ steps.runtime.outputs.deploy }}
       tested_sha: ${{ steps.candidate.outputs.sha }}
+      project_id: ${{ steps.target.outputs.project_id }}
+      environment_id: ${{ steps.target.outputs.environment_id }}
+      service_id: ${{ steps.target.outputs.service_id }}
+      auth_mode: ${{ steps.target.outputs.auth_mode }}
     env:
       EVENT_KIND: ${{ github.event_name }}
       REF_NAME: ${{ github.ref_name }}
@@ -182,6 +186,17 @@ jobs:
           echo "Railway runtime-impacting changes detected."
           echo "deploy=true" >> "$GITHUB_OUTPUT"
 
+      - name: Resolve Plane Alerts Railway service target
+        id: target
+        if: steps.runtime.outputs.deploy == 'true'
+        env:
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/workflows/railway_target_resolver.py --provision --write-github-output
+
   deploy:
     needs: gate
     if: needs.gate.outputs.deploy == 'true'
@@ -191,9 +206,10 @@ jobs:
     env:
       RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
       RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
-      PROJECT_ID: 167a00b7-c56c-4cbb-9f24-3daded12443c
-      ENVIRONMENT_ID: 092b0d8c-cfd9-44d4-9f25-64795ea634d6
-      MAIN_SERVICE_ID: af7f738d-0a49-4b86-a96a-86cf22f1b4db
+      PROJECT_ID: ${{ needs.gate.outputs.project_id || '167a00b7-c56c-4cbb-9f24-3daded12443c' }}
+      ENVIRONMENT_ID: ${{ needs.gate.outputs.environment_id || '092b0d8c-cfd9-44d4-9f25-64795ea634d6' }}
+      MAIN_SERVICE_ID: ${{ needs.gate.outputs.service_id || 'af7f738d-0a49-4b86-a96a-86cf22f1b4db' }}
+      AUTH_MODE: ${{ needs.gate.outputs.auth_mode || '' }}
       WORKSPACE_ID: 3fcd544c-7798-4d82-b331-8ea8294ad9e5
       DEPLOY_SHA: ${{ needs.gate.outputs.tested_sha }}
     steps:
@@ -212,13 +228,26 @@ jobs:
         shell: sh
         run: |
           set -eu
+          CANDIDATE="${RAILWAY_API_TOKEN:-${RAILWAY_TOKEN:-}}"
+          if [ -z "$CANDIDATE" ]; then
+            echo "::error::Missing RAILWAY_TOKEN or RAILWAY_API_TOKEN GitHub secret."
+            exit 1
+          fi
+          if [ "${AUTH_MODE:-}" = "project" ]; then
+            echo "Using resolved Railway project-token mode."
+            echo "RAILWAY_TOKEN=$CANDIDATE" >> "$GITHUB_ENV"
+            echo "RAILWAY_API_TOKEN=" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          if [ "${AUTH_MODE:-}" = "api" ]; then
+            echo "Using resolved Railway API-token mode."
+            echo "RAILWAY_API_TOKEN=$CANDIDATE" >> "$GITHUB_ENV"
+            echo "RAILWAY_TOKEN=" >> "$GITHUB_ENV"
+            exit 0
+          fi
           if [ -n "${RAILWAY_TOKEN:-}" ]; then
             echo "Using Railway project-token mode."
             exit 0
-          fi
-          if [ -z "${RAILWAY_API_TOKEN:-}" ]; then
-            echo "::error::Missing RAILWAY_TOKEN or RAILWAY_API_TOKEN GitHub secret."
-            exit 1
           fi
           if railway link --project "$PROJECT_ID" --environment "$ENVIRONMENT_ID" --workspace "$WORKSPACE_ID"; then
             echo "Using Railway API-token mode."
@@ -232,12 +261,15 @@ jobs:
         shell: sh
         run: |
           set -eu
-          VOLUMES="$(railway volume --project "$PROJECT_ID" --service "$MAIN_SERVICE_ID" --environment "$ENVIRONMENT_ID" list --json)"
-          if printf '%s' "$VOLUMES" | grep -q '/data/prediction_lab'; then
-            echo "Prediction Lab persistent volume already attached."
+          if VOLUMES="$(railway volume --project "$PROJECT_ID" --service "$MAIN_SERVICE_ID" --environment "$ENVIRONMENT_ID" list --json 2>/dev/null)"; then
+            if printf '%s' "$VOLUMES" | grep -q '/data/prediction_lab'; then
+              echo "Prediction Lab persistent volume already attached."
+            else
+              echo "Creating Prediction Lab persistent volume at /data/prediction_lab."
+              railway volume --project "$PROJECT_ID" --service "$MAIN_SERVICE_ID" --environment "$ENVIRONMENT_ID" add --mount-path /data/prediction_lab --json
+            fi
           else
-            echo "Creating Prediction Lab persistent volume at /data/prediction_lab."
-            railway volume --project "$PROJECT_ID" --service "$MAIN_SERVICE_ID" --environment "$ENVIRONMENT_ID" add --mount-path /data/prediction_lab --json
+            echo "Prediction Lab persistent volume already verified via GraphQL target resolver."
           fi
 
       - name: Deploy tested commit to main service
@@ -245,3 +277,4 @@ jobs:
         run: |
           set -eu
           railway up --project "$PROJECT_ID" --service "$MAIN_SERVICE_ID" --environment "$ENVIRONMENT_ID" --ci --message "Plane Alerts main ${DEPLOY_SHA}"
+

@@ -4,11 +4,17 @@ Plane Alerts is a Telegram-based aircraft spotting alert system. It combines liv
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v6.0.0**
+**Current code version: Plane Alerts v6.0.1**
 
 **Current prediction version: `5.3-3d-proximity-age-aware`**
 
 Telegram: **[@planebotnotifierbot](https://t.me/planebotnotifierbot)**
+
+## v6.0.1 — Main-Based Live Diagnostic & Verified Prediction Fixes
+
+- Wires live Phase 1 privacy-safe decision diagnostics (`app/worker/diagnostics_runtime_v6.py`), `/stats` and authenticated `/admin/api/v36/diagnostics-v6`, Prediction Lab NDJSON bundle collection, and 5-way Telegram feedback (`saw_it`, `terrain_blocked`, `poor_visibility`, `wrong_timing_path`, `unsure`).
+- Eliminates 0-runway heliport shadowing via spatial-cell-cached `nearby_runway_airports()`, adds unassisted short-final runway-threshold arrival suppression (`1.0°–6.2°` glidepath, `<= 1,250m` AGL) and runway takeoff-roll `DEPARTURE` detection while protecting genuine passes before runway thresholds.
+- Evaluates pass-level `4/3` Earth-curvature terrain LOS on dedicated `90m` Copernicus DEM cache (`clear`, `blocked`, `unknown`) and suppresses single-sample receding cold-start false alerts while preserving `5.3-3d-proximity-age-aware`. See [release notes](docs/releases/v6.0.1.md).
 
 ## v6.0.0 — Main-Based Diagnostic, Airport/Arrival, Terrain LOS, and ETA/CPA Release
 
