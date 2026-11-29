@@ -95,16 +95,7 @@ jobs:
           AUTO_ENABLED="true"
 
           if [[ -f "$LAB_ROOT/ai_ops/schedule.json" && "$EVENT_NAME" != "workflow_dispatch" ]]; then
-            eval "$(python - <<PY
-import json, shlex
-d = json.load(open("$LAB_ROOT/ai_ops/schedule.json"))
-print("AUTO_ENABLED=" + shlex.quote("true" if d.get("auto_triage_enabled", True) else "false"))
-if d.get("auto_triage_provider"):
-    print("PROVIDER=" + shlex.quote(str(d["auto_triage_provider"])))
-if d.get("auto_triage_model"):
-    print("MODEL=" + shlex.quote(str(d["auto_triage_model"])))
-PY
-)"
+            eval "$(python -c 'import json, shlex, sys; d = json.load(open(sys.argv[1])); print("AUTO_ENABLED=" + shlex.quote("true" if d.get("auto_triage_enabled", True) else "false")); print("PROVIDER=" + shlex.quote(str(d["auto_triage_provider"]))) if d.get("auto_triage_provider") else None; print("MODEL=" + shlex.quote(str(d["auto_triage_model"]))) if d.get("auto_triage_model") else None' "$LAB_ROOT/ai_ops/schedule.json")"
           fi
 
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
