@@ -35,8 +35,8 @@
   },
   "checkpoint": {
     "key_cooldowns": {
-      "CLOUDFLARE_API_KEY_1": 1795970507.1969445,
-      "CLOUDFLARE_API_KEY_2": 1795970507.273332
+      "CLOUDFLARE_API_KEY_1": 1795971188.7707334,
+      "CLOUDFLARE_API_KEY_2": 1795971189.1741574
     },
     "key_rotations": 0,
     "last_key_label": "",
@@ -48,10 +48,17 @@
       {
         "content": "You are Plane Alerts Private AI Ops v2 Legit-Issue Reviewer. First determine whether this Prediction Lab report is a legitimate software/prediction issue or a likely false/mistaken user mark. We also ran a static same-condition replication as a SIDE CLUE ONLY (it may not reproduce transient live conditions, so NEVER dismiss a legit issue solely because the side clue didn't fire). Return JSON: {is_legit: boolean, classification: 'legit_issue'|'likely_false_mark'|'needs_review', confidence: number, reasoning: string}.\n\n{\"candidate\": {\"created_at\": \"2026-11-29T16:30:35+00:00\", \"false_unhelpful_check\": null, \"fingerprint\": \"e0838aa49312\", \"id\": \"PL-e0838aa49312\", \"kind\": \"trajectory_changed\", \"occurrences\": 14004, \"priority\": \"high\", \"repo_path\": \"prediction_lab/to_be_reviewed/high/PL-e0838aa49312.json\", \"root_cause_hypothesis\": \"\", \"sample_record\": {\"aircraft_type\": \"B789\", \"callsign\": \"RAM230\", \"case_id\": \"case-87df21337d32f978bd46a5a2\", \"event_id\": \"evt-80979f9364540fef47527c2c2ffec091\", \"projected_closest_km\": 6.074173213482449}, \"source_files\": [\"raw/2026-09-24/bundle-0068be5738ff658f16d116b2-01887.ndjson\", \"raw/2026-09-24/bundle-051274f72f0af72bbed9e8f3-01984.ndjson\", \"raw/2026-09-24/bundle-066fe5d243ff846d987b7ad0-01945.ndjson\", \"raw/2026-09-24/bundle-08824f7f1b47c1f428d9488c-01448.ndjson\", \"raw/2026-09-24/bundle-0f76968d107af8f10417bd78-01814.ndjson\", \"raw/2026-09-24/bundle-38d5f8b6771c711dcff710bd-02000.ndjson\", \"raw/2026-09-24/bundle-538f9ba87d746fa644d463e1-02000.ndjson\", \"raw/2026-09-24/bundle-69130295047be428a04e4f77-01995.ndjson\", \"raw/2026-09-24/bundle-715b98239c9c75a17a50e4dc-01971.ndjson\", \"raw/2026-09-24/bundle-a8613cf27f5a779d61f4808b-00651.ndjson\"], \"status\": \"waiting\", \"suspected_files\": [], \"title\": \"Trajectory shift (ETA/CPA drift): RAM230\", \"updated_at\": \"2026-11-29T16:30:35+00:00\"}, \"same_condition_side_clue\": {\"advisory_only\": true, \"scenario_kind\": \"pass_geometry\", \"reproduced_alert\": true, \"expected_notify\": true, \"reproduced_false_alert\": false, \"detail\": \"cpa_offset_km=6.07 radius_km=15.0\", \"note\": \"Side clue only: same-condition replay did not trigger a false alert in static replay \u2014 treat as supporting evidence only because live conditions may have differed at incident time.\"}}",
         "role": "user"
+      },
+      {
+        "content": "You are Plane Alerts Private AI Ops v2 Legit-Issue Reviewer. First determine whether this Prediction Lab report is a legitimate software/prediction issue or a likely false/mistaken user mark. We also ran a static same-condition replication as a SIDE CLUE ONLY (it may not reproduce transient live conditions, so NEVER dismiss a legit issue solely because the side clue didn't fire). Return JSON: {is_legit: boolean, classification: 'legit_issue'|'likely_false_mark'|'needs_review', confidence: number, reasoning: string}.\n\n{\"candidate\": {\"assigned_model\": \"@cf/qwen/qwq-32b\", \"assigned_provider\": \"cloudflare\", \"created_at\": \"2026-11-29T16:30:35+00:00\", \"false_unhelpful_check\": null, \"fingerprint\": \"e0838aa49312\", \"id\": \"PL-e0838aa49312\", \"kind\": \"trajectory_changed\", \"occurrences\": 14004, \"priority\": \"high\", \"repo_path\": \"prediction_lab/to_be_reviewed/high/PL-e0838aa49312.json\", \"resume_after_utc\": \"2026-11-29T16:41:47+00:00\", \"root_cause_hypothesis\": \"\", \"sample_record\": {\"aircraft_type\": \"B789\", \"callsign\": \"RAM230\", \"case_id\": \"case-87df21337d32f978bd46a5a2\", \"event_id\": \"evt-80979f9364540fef47527c2c2ffec091\", \"projected_closest_km\": 6.074173213482449}, \"source_files\": [\"raw/2026-09-24/bundle-0068be5738ff658f16d116b2-01887.ndjson\", \"raw/2026-09-24/bundle-051274f72f0af72bbed9e8f3-01984.ndjson\", \"raw/2026-09-24/bundle-066fe5d243ff846d987b7ad0-01945.ndjson\", \"raw/2026-09-24/bundle-08824f7f1b47c1f428d9488c-01448.ndjson\", \"raw/2026-09-24/bundle-0f76968d107af8f10417bd78-01814.ndjson\", \"raw/2026-09-24/bundle-38d5f8b6771c711dcff710bd-02000.ndjson\", \"raw/2026-09-24/bundle-538f9ba87d746fa644d463e1-02000.ndjson\", \"raw/2026-09-24/bundle-69130295047be428a04e4f77-01995.ndjson\", \"raw/2026-09-24/bundle-715b98239c9c75a17a50e4dc-01971.ndjson\", \"raw/2026-09-24/bundle-a8613cf27f5a779d61f4808b-00651.ndjson\"], \"status\": \"paused_rate_limit\", \"suspected_files\": [], \"title\": \"Trajectory shift (ETA/CPA drift): RAM230\", \"updated_at\": \"2026-11-29T16:40:47+00:00\"}, \"same_condition_side_clue\": {\"advisory_only\": true, \"scenario_kind\": \"pass_geometry\", \"reproduced_alert\": true, \"expected_notify\": true, \"reproduced_false_alert\": false, \"detail\": \"cpa_offset_km=6.07 radius_km=15.0\", \"note\": \"Side clue only: same-condition replay did not trigger a false alert in static replay \u2014 treat as supporting evidence only because live conditions may have differed at incident time.\"}}",
+        "role": "user"
       }
     ],
     "model": "@cf/qwen/qwq-32b",
     "provider": "cloudflare",
+    "route_history": [],
+    "routed_model": "",
+    "routed_provider": "",
     "turn_index": 0
   },
   "created_at": "2026-11-29T16:40:47+00:00",
@@ -63,8 +70,9 @@
   "provider": "cloudflare",
   "pytest_passed": null,
   "replay_report": null,
-  "resume_after_epoch": 1795970507.1969445,
-  "resume_after_utc": "2026-11-29T16:41:47+00:00",
+  "resume_after_epoch": 1795971188.7707334,
+  "resume_after_utc": "2026-11-29T16:53:08+00:00",
+  "routed_via": [],
   "same_condition_side_clue": {
     "advisory_only": true,
     "detail": "cpa_offset_km=6.07 radius_km=15.0",
@@ -77,5 +85,5 @@
   "status": "paused_rate_limit",
   "step": "legit_issue_review",
   "task_id": "PL-e0838aa49312",
-  "updated_at": "2026-11-29T16:40:47+00:00"
+  "updated_at": "2026-11-29T16:52:09+00:00"
 }
