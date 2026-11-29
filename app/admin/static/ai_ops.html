@@ -587,6 +587,50 @@
       showBanner(`${data.message || "Test complete"}${details ? " — " + details : ""}`, data.ok ? "success" : "warning");
     });
 
+    function openModal(id) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (window.bootstrap && window.bootstrap.Modal) {
+        window.bootstrap.Modal.getOrCreateInstance(el).show();
+        return;
+      }
+      el.style.display = "block";
+      el.classList.add("show");
+      el.setAttribute("aria-modal", "true");
+      el.removeAttribute("aria-hidden");
+      let bd = document.getElementById("fallbackModalBackdrop");
+      if (!bd) {
+        bd = document.createElement("div");
+        bd.id = "fallbackModalBackdrop";
+        bd.className = "modal-backdrop fade show";
+        bd.onclick = () => closeModal(id);
+        document.body.appendChild(bd);
+      }
+      document.body.classList.add("modal-open");
+    }
+
+    function closeModal(id) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (window.bootstrap && window.bootstrap.Modal) {
+        const inst = window.bootstrap.Modal.getInstance(el);
+        if (inst) { inst.hide(); return; }
+      }
+      el.classList.remove("show");
+      el.style.display = "none";
+      el.setAttribute("aria-hidden", "true");
+      const bd = document.getElementById("fallbackModalBackdrop");
+      if (bd) bd.remove();
+      document.body.classList.remove("modal-open");
+    }
+
+    document.querySelectorAll('[data-bs-dismiss="modal"]').forEach(btn => {
+      btn.addEventListener("click", () => {
+        const m = btn.closest(".modal");
+        if (m && m.id) closeModal(m.id);
+      });
+    });
+
     function openAssignModal(taskId) {
       ACTIVE_TASK_ID = taskId;
       const item = (STATE.queue.candidates || []).find(c => c.id === taskId);
@@ -598,10 +642,11 @@
         const cnt = (providers[p] && providers[p].total_keys) || 0;
         return `<option value="${esc(p)}">${p.toUpperCase()} (${cnt} keys)</option>`;
       }).join("");
-      select.value = "openrouter";
-      renderRecommendedModels("openrouter");
+      const defaultProv = (STATE.settings && STATE.settings.auto_triage_provider) || "openrouter";
+      select.value = defaultProv;
+      renderRecommendedModels(defaultProv);
       select.onchange = () => renderRecommendedModels(select.value);
-      new tabler.Modal(document.getElementById("assignModal")).show();
+      openModal("assignModal");
     }
 
     function renderRecommendedModels(provider) {
@@ -640,7 +685,7 @@
         body: JSON.stringify({ task_id: ACTIVE_TASK_ID, provider, model }),
       });
       const data = await res.json();
-      tabler.Modal.getInstance(document.getElementById("assignModal")).hide();
+      closeModal("assignModal");
       if (res.ok) {
         showBanner(`Assigned ${ACTIVE_TASK_ID} to ${provider} (${model}) — ${(data.dispatch && data.dispatch.message) || "Queued."}`, "success");
         await loadOverview();
@@ -703,7 +748,7 @@
           </table>`;
       }
       body.innerHTML = html;
-      new tabler.Modal(document.getElementById("inspectModal")).show();
+      openModal("inspectModal");
     }
 
     async function triggerOps(action) {

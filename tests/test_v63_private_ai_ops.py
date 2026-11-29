@@ -476,3 +476,19 @@ def test_v64_live_triage_100_rating_side_clue_and_railway_fallback(
     assert test_gh.json()["ok"] is False
 
 
+def test_private_ai_ops_workflow_yaml_valid_and_modal_popup_safe() -> None:
+    import yaml
+
+    wf_path = pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows" / "private-ai-ops-v2.yml"
+    parsed = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+    triggers = parsed.get("on") or parsed.get(True) or {}
+    assert "workflow_dispatch" in triggers
+    assert "schedule" in triggers
+
+    html_path = pathlib.Path(__file__).resolve().parent.parent / "app" / "admin" / "static" / "ai_ops.html"
+    html = html_path.read_text(encoding="utf-8")
+    assert "tabler.Modal" not in html
+    assert 'openModal("assignModal")' in html
+
+
+
