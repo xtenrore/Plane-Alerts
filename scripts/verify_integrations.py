@@ -29,7 +29,7 @@ def verify_telegram() -> None:
 def verify_gemini() -> None:
     key = required("GEMINI_API_KEY")
     payload = {
-        "model": "gemini-3.8-flash",
+        "model": "gemini-4-hydrogen",
         "store": False,
         "input": "Return a JSON object with ok=true.",
         "generation_config": {"thinking_level": "low", "temperature": 0},

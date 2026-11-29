@@ -81,3 +81,69 @@ async def test_conflict_result_is_strictly_normalized(monkeypatch):
     )
 
     assert result == "REAL"
+
+
+def test_default_ai_models_prefer_gemini4_neon_hydrogen_and_groq_gpt_oss_120b() -> None:
+    from app.config import Settings
+
+    fresh = Settings(_env_file=None)
+    assert fresh.gemini_model_primary == "gemini-4-neon"
+    assert fresh.gemini_model_secondary == "gemini-4-hydrogen"
+    assert fresh.gemini_photo_model == "gemini-4-neon"
+    assert fresh.gemini_photo_fallback_model == "gemini-4-hydrogen"
+    assert fresh.groq_model == "openai/gpt-oss-120b"
+
+
+def test_is_model_tier_unavailable_distinguishes_tier_blocks_from_normal_429() -> None:
+    from app.ai_keys import is_model_tier_unavailable
+
+    assert is_model_tier_unavailable(404, "model not found") is True
+    assert is_model_tier_unavailable(429, "Quota exceeded for metric free_tier_requests, limit: 0") is True
+    assert is_model_tier_unavailable(403, "Model requires a paid tier billing account") is True
+    assert is_model_tier_unavailable(429, "Resource has been exhausted (try again in 10s)") is False
+    assert is_model_tier_unavailable(401, "API key not valid") is False
+
+
+@pytest.mark.asyncio
+async def test_ai_judge_falls_back_from_neon_to_hydrogen_without_poisoning_key(monkeypatch) -> None:
+    import httpx
+
+    monkeypatch.setattr(settings, "gemini_api_key", "free-tier-key")
+    monkeypatch.setattr(settings, "gemini_model_primary", "gemini-4-neon")
+    monkeypatch.setattr(settings, "gemini_model_secondary", "gemini-4-hydrogen")
+    monkeypatch.setattr(settings, "groq_api_key", "")
+    _clear_extra_ai_keys(monkeypatch)
+
+    seen_urls: list[str] = []
+
+    async def fake_post(self: httpx.AsyncClient, url: str, headers=None, json=None, **kwargs):
+        seen_urls.append(url)
+        req = httpx.Request("POST", url)
+        if "gemini-4-neon" in url:
+            return httpx.Response(
+                429,
+                text='{"error":{"message":"Quota exceeded for free_tier, limit: 0"}}',
+                request=req,
+            )
+        if "gemini-4-hydrogen" in url:
+            assert json["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "LOW"
+            assert json["generationConfig"]["maxOutputTokens"] >= 512
+            return httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": "REAL"}]}}]},
+                request=req,
+            )
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+
+    judge = AIJudge()
+    judge.initialize()
+    verdict = await judge._call_ai("Is this real?")
+
+    assert verdict == "REAL"
+    assert any("gemini-4-neon" in u for u in seen_urls)
+    assert any("gemini-4-hydrogen" in u for u in seen_urls)
+    # The key itself must remain available (not cooled down) after neon's tier-unavailable 429
+    assert judge._gemini_keys.candidates()
+

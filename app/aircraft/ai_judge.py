@@ -15,7 +15,12 @@ from typing import Any
 
 import httpx
 
-from app.ai_keys import RotatingAPIKeyPool, build_gemini_key_pool, build_groq_key_pool
+from app.ai_keys import (
+    RotatingAPIKeyPool,
+    build_gemini_key_pool,
+    build_groq_key_pool,
+    is_model_tier_unavailable,
+)
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -203,12 +208,15 @@ class AIJudge:
             "https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model.model_id}:generateContent"
         )
+        gen_cfg: dict[str, Any] = {
+            "maxOutputTokens": 512,
+            "temperature": 0.0,
+        }
+        if model.model_id.startswith("gemini-4"):
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {
-                "maxOutputTokens": 96,
-                "temperature": 0.0,
-            },
+            "generationConfig": gen_cfg,
         }
         last_error: httpx.HTTPStatusError | None = None
         for key_state in self._gemini_keys.candidates():
@@ -224,6 +232,13 @@ class AIJudge:
             except httpx.HTTPStatusError as exc:
                 last_error = exc
                 status = exc.response.status_code
+                if is_model_tier_unavailable(status, exc.response.text):
+                    logger.info(
+                        "Gemini model %s unavailable on tier (HTTP %s); cascading to fallback model",
+                        model.model_id,
+                        status,
+                    )
+                    raise
                 if status in (401, 403, 429):
                     self._gemini_keys.mark_http_failure(
                         key_state,
@@ -255,7 +270,7 @@ class AIJudge:
         payload = {
             "model": model.model_id,
             "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": 96,
+            "max_tokens": 512,
             "temperature": 0.0,
         }
         last_error: httpx.HTTPStatusError | None = None

@@ -122,7 +122,7 @@ def available_providers() -> list[ProviderConfig]:
             name="groq",
             base_url="https://api.groq.com/openai/v1/chat/completions",
             api_key=groq_key,
-            model=_env("MAINTENANCE_GROQ_MODEL") or _env("GROQ_MODEL") or "llama-3.3-70b-versatile",
+            model=_env("MAINTENANCE_GROQ_MODEL") or _env("GROQ_MODEL") or "openai/gpt-oss-120b",
         ))
 
     gemini_key = _env("MAINTENANCE_GEMINI_KEY") or _env("GEMINI_API_KEY")
@@ -131,7 +131,7 @@ def available_providers() -> list[ProviderConfig]:
             name="gemini",
             base_url="https://generativelanguage.googleapis.com/v1beta",
             api_key=gemini_key,
-            model=_env("MAINTENANCE_GEMINI_MODEL") or "gemini-2.5-flash",
+            model=_env("MAINTENANCE_GEMINI_MODEL") or "gemini-4-hydrogen",
             wire="gemini",
         ))
 
