@@ -298,8 +298,10 @@ async def execute_assigned_task(
             task["step"] = "verify_replay"
             _save_task(prediction_lab_root, task)
 
+        task["routed_via"] = list(ckpt.route_history[-10:])
     except AllProviderKeysExhaustedError as exc:
         # Save exact checkpoint for automatic resume once rate limits reset!
+        task["routed_via"] = list(exc.checkpoint.route_history[-10:])
         task["status"] = "paused_rate_limit"
         task["resume_after_epoch"] = exc.resume_after_epoch
         task["resume_after_utc"] = _epoch_to_iso(exc.resume_after_epoch)

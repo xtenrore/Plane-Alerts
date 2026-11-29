@@ -34,9 +34,15 @@ from app.config import settings
 from app.prediction_lab_triage_v61 import build_triage_queue
 from app.private_ai_ops_v63 import DATA_BRANCH_NAME, PRIVATE_AI_OPS_VERSION
 from app.private_ai_ops_v63.key_router import (
+    AUTO_FREE_MODEL,
+    AUTO_FREE_PROVIDER,
     DEFAULT_PROVIDER_ORDER,
+    FREE_TIER_MODELS_BY_PROVIDER,
+    FREE_TIER_PROVIDER_PRIORITY,
     MultiProviderKeyPool,
     RECOMMENDED_MODELS_BY_PROVIDER,
+    get_shared_key_pool,
+    is_auto_free_provider,
 )
 from app.private_ai_ops_v63.settings_store import (
     get_effective_github_token,
@@ -388,13 +394,15 @@ async def run_auto_triage_scheduler_tick(lab_root: pathlib.Path | None = None) -
     due, local_date = should_trigger_auto_triage(cfg)
     if not due:
         return False
-    provider = str(cfg.get("auto_triage_provider") or "openrouter")
+    provider = _normalize_provider(str(cfg.get("auto_triage_provider") or "openrouter"))
     model = str(cfg.get("auto_triage_model") or "")
+    if provider == AUTO_FREE_PROVIDER:
+        model = AUTO_FREE_MODEL
     res = await _dispatch_github_workflow(
         {"mode": "triage", "task_id": "", "provider": provider, "model": model}
     )
     if not res.get("dispatched"):
-        pool = MultiProviderKeyPool.from_env()
+        pool = get_shared_key_pool()
         _spawn_railway_background_job(
             f"auto-triage-{local_date}",
             run_triage_and_optimize(root, pool=pool, provider=provider, model=model, use_ai=True),
@@ -410,8 +418,136 @@ async def run_auto_triage_scheduler_tick(lab_root: pathlib.Path | None = None) -
     return True
 
 
+def _normalize_provider(raw: str, default: str = "openrouter") -> str:
+    prov = (raw or default).lower().strip()
+    if is_auto_free_provider(prov):
+        return AUTO_FREE_PROVIDER
+    return prov
+
+
+AUTO_ROUTE_JOB_PREFIX = "autoroute-"
+AUTO_ROUTE_RETRY_COOLDOWN_S = 1800.0
+_AUTO_ROUTE_LAST_ATTEMPT: dict[str, float] = {}
+_AUTO_ROUTE_ELIGIBLE_STATUSES = frozenset({"waiting", "assigned"})
+
+
+def _running_auto_route_jobs() -> list[str]:
+    return [
+        k[len(AUTO_ROUTE_JOB_PREFIX):]
+        for k, v in _BG_TASKS.items()
+        if k.startswith(AUTO_ROUTE_JOB_PREFIX) and v.get("status") == "running"
+    ]
+
+
+async def run_auto_route_tick(
+    lab_root: pathlib.Path | None = None,
+    *,
+    force: bool = False,
+    pool: MultiProviderKeyPool | None = None,
+    now_epoch: float | None = None,
+) -> dict[str, Any]:
+    """Dispatch waiting / resumable tasks across currently-available free-tier keys.
+
+    - Only runs when `auto_route_enabled` is ON (or `force=True`).
+    - Capacity = min(configured max concurrency, providers that currently have a
+      non-cooling key) minus already-running Auto-Route jobs, so we never pile more
+      work onto the pool than the free tiers can serve right now.
+    - Every task runs with provider=`auto_free` so each AI turn picks whichever
+      provider/key is available at that moment (zero context loss on failover).
+    - Paused tasks are picked up again automatically once any key resets.
+    """
+    root = lab_root or _local_lab_root()
+    cfg = load_ai_ops_settings(root)
+    if not force and not bool(cfg.get("auto_route_enabled")):
+        return {"ran": False, "reason": "disabled", "dispatched": []}
+
+    now = time.time() if now_epoch is None else float(now_epoch)
+    pool = pool or get_shared_key_pool()
+    plan = pool.free_tier_route_plan(now)
+    ready_providers = [e for e in plan if e["active_keys"] > 0]
+    running = set(_running_auto_route_jobs())
+    max_conc = max(1, min(6, int(cfg.get("auto_route_max_concurrency") or 3)))
+    capacity = max(0, min(max_conc, len(ready_providers)) - len(running))
+
+    status: dict[str, Any] = {
+        "ran": True,
+        "dispatched": [],
+        "running": sorted(running),
+        "ready_providers": [e["provider"] for e in ready_providers],
+        "active_keys": sum(e["active_keys"] for e in plan),
+        "total_keys": pool.total_keys(),
+        "capacity": capacity,
+    }
+
+    if pool.total_keys() == 0:
+        status["reason"] = "no_api_keys"
+    elif not ready_providers:
+        status["reason"] = "all_keys_cooling"
+        status["resume_after_epoch"] = int(pool.earliest_reset_epoch(now))
+    elif capacity <= 0:
+        status["reason"] = "at_capacity"
+    else:
+        picks: list[tuple[str, dict[str, Any] | None]] = []
+        # 1) Paused tasks whose reset time has passed (they keep their exact checkpoint)
+        for t in find_resumable_tasks(root, now_epoch=now):
+            tid = str(t.get("task_id") or "")
+            if tid and tid not in running:
+                picks.append((tid, t.get("candidate") if isinstance(t.get("candidate"), dict) else None))
+        # 2) Waiting candidates, highest /100 rating first (queue already sorted)
+        queue, _ = await _fetch_merged_queue()
+        for c in queue.get("candidates") or []:
+            tid = str(c.get("id") or "")
+            if not tid or tid in running or str(c.get("status") or "") not in _AUTO_ROUTE_ELIGIBLE_STATUSES:
+                continue
+            picks.append((tid, c))
+
+        seen: set[str] = set()
+        for tid, cand in picks:
+            if len(status["dispatched"]) >= capacity:
+                break
+            if tid in seen:
+                continue
+            seen.add(tid)
+            last = _AUTO_ROUTE_LAST_ATTEMPT.get(tid, 0.0)
+            if last and now - last < AUTO_ROUTE_RETRY_COOLDOWN_S:
+                continue
+            _AUTO_ROUTE_LAST_ATTEMPT[tid] = now
+            _spawn_railway_background_job(
+                f"{AUTO_ROUTE_JOB_PREFIX}{tid}",
+                execute_assigned_task(
+                    root,
+                    task_id=tid,
+                    pool=pool,
+                    provider=AUTO_FREE_PROVIDER,
+                    model=AUTO_FREE_MODEL,
+                    candidate_override=cand or {"id": tid, "title": tid, "kind": "trajectory_changed"},
+                ),
+            )
+            status["dispatched"].append(tid)
+        status["reason"] = "dispatched" if status["dispatched"] else "nothing_waiting"
+
+    summary = (
+        f"{status['reason']}: dispatched={len(status['dispatched'])} running={len(running)} "
+        f"active_keys={status['active_keys']}/{status['total_keys']} "
+        f"providers={','.join(status['ready_providers']) or '-'}"
+    )
+    try:
+        save_ai_ops_settings(
+            {
+                "auto_route_last_tick": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+                "auto_route_last_status": summary,
+            },
+            lab_root=root,
+        )
+    except Exception:
+        pass
+    if status["dispatched"]:
+        logger.info("ai_ops_auto_route %s", summary)
+    return status
+
+
 async def ai_ops_scheduler_loop() -> None:
-    """Background loop checking every 60s whether the user's configured daily auto-triage time is due."""
+    """Background loop (every 60s): daily auto-triage + Auto-Route free-tier dispatch."""
     while True:
         try:
             await run_auto_triage_scheduler_tick()
@@ -419,6 +555,12 @@ async def ai_ops_scheduler_loop() -> None:
             raise
         except Exception as exc:
             logger.debug("ai_ops_scheduler_tick_error err=%s", type(exc).__name__)
+        try:
+            await run_auto_route_tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("ai_ops_auto_route_tick_error err=%s", type(exc).__name__)
         await asyncio.sleep(60.0)
 
 
@@ -450,6 +592,13 @@ class SettingsUpdatePayload(BaseModel):
     auto_triage_tz_offset: str | None = Field(default=None, max_length=10)
     auto_triage_provider: str | None = Field(default=None, max_length=32)
     auto_triage_model: str | None = Field(default=None, max_length=128)
+    auto_route_enabled: bool | None = None
+    auto_route_max_concurrency: int | None = Field(default=None, ge=1, le=6)
+
+
+class AutoRoutePayload(BaseModel):
+    enabled: bool
+    max_concurrency: int | None = Field(default=None, ge=1, le=6)
 
 
 @router.get("/ai-ops", response_class=HTMLResponse)
@@ -505,7 +654,7 @@ async def ai_ops_logout(response: Response) -> dict[str, Any]:
 @router.get("/ai-ops/api/overview", dependencies=[Depends(require_ai_ops_admin)])
 async def ai_ops_overview() -> dict[str, Any]:
     queue, source = await _fetch_merged_queue()
-    pool = MultiProviderKeyPool.from_env()
+    pool = get_shared_key_pool()
     pub_settings = public_ai_ops_settings(_local_lab_root())
     return {
         "version": VERSION,
@@ -520,7 +669,52 @@ async def ai_ops_overview() -> dict[str, Any]:
         "provider_pool": pool.health_summary(),
         "provider_order": list(DEFAULT_PROVIDER_ORDER),
         "recommended_models": RECOMMENDED_MODELS_BY_PROVIDER,
+        "free_tier_models": FREE_TIER_MODELS_BY_PROVIDER,
+        "free_tier_provider_priority": list(FREE_TIER_PROVIDER_PRIORITY),
+        "auto_route": {
+            "enabled": bool(pub_settings.get("auto_route_enabled")),
+            "running_tasks": _running_auto_route_jobs(),
+            "last_tick": pub_settings.get("auto_route_last_tick", ""),
+            "last_status": pub_settings.get("auto_route_last_status", ""),
+        },
     }
+
+
+@router.post("/ai-ops/api/auto-route", dependencies=[Depends(require_ai_ops_admin)])
+async def ai_ops_toggle_auto_route(payload: AutoRoutePayload) -> dict[str, Any]:
+    """Turn the Auto-Route Free-Tier Pool ON/OFF (persisted) and dispatch immediately when ON."""
+    root = _local_lab_root()
+    updates: dict[str, Any] = {"auto_route_enabled": payload.enabled}
+    if payload.max_concurrency is not None:
+        updates["auto_route_max_concurrency"] = payload.max_concurrency
+    pub = save_ai_ops_settings(updates, lab_root=root)
+    tick: dict[str, Any] = {"ran": False, "reason": "disabled", "dispatched": []}
+    if payload.enabled:
+        tick = await run_auto_route_tick(root)
+        pub = public_ai_ops_settings(root)
+    tok = _github_token()
+    synced = False
+    if tok:
+        try:
+            synced = await sync_schedule_to_github(pub, token=tok, repo=_DEFAULT_REPO)
+        except Exception:
+            synced = False
+    pool = get_shared_key_pool()
+    if payload.enabled:
+        n = len(tick.get("dispatched") or [])
+        msg = (
+            f"Auto-Route ON — {n} task(s) dispatched now across "
+            f"{tick.get('active_keys', 0)}/{tick.get('total_keys', pool.total_keys())} available free-tier keys "
+            f"({', '.join(tick.get('ready_providers') or []) or 'no provider ready'}). "
+            "New waiting tasks are picked up every 60s; rate-limited tasks auto-resume when keys reset."
+        )
+        if tick.get("reason") == "all_keys_cooling":
+            msg = "Auto-Route ON — every key is cooling down right now; tasks will start automatically when the first key resets."
+        elif tick.get("reason") == "no_api_keys":
+            msg = "Auto-Route ON, but no API keys were found in ALL_KEYS on this server."
+    else:
+        msg = "Auto-Route OFF — running tasks finish, no new tasks will be auto-dispatched."
+    return {"ok": True, "enabled": payload.enabled, "settings": pub, "tick": tick, "github_schedule_synced": synced, "message": msg}
 
 
 @router.post("/ai-ops/api/test-github", dependencies=[Depends(require_ai_ops_admin)])
@@ -581,11 +775,11 @@ async def ai_ops_save_settings_endpoint(payload: SettingsUpdatePayload) -> dict[
 
 @router.post("/ai-ops/api/assign", dependencies=[Depends(require_ai_ops_admin)])
 async def ai_ops_assign_task(payload: AssignTaskPayload) -> dict[str, Any]:
-    provider = payload.provider.lower().strip()
-    if provider not in DEFAULT_PROVIDER_ORDER:
+    provider = _normalize_provider(payload.provider)
+    if provider not in DEFAULT_PROVIDER_ORDER and provider != AUTO_FREE_PROVIDER:
         raise HTTPException(status_code=400, detail=f"Unsupported provider: {provider}")
-    pool = MultiProviderKeyPool.from_env()
-    model = payload.model.strip() or pool.default_model(provider)
+    pool = get_shared_key_pool()
+    model = AUTO_FREE_MODEL if provider == AUTO_FREE_PROVIDER else (payload.model.strip() or pool.default_model(provider))
     task_id = payload.task_id.strip()
 
     queue, _ = await _fetch_merged_queue()
@@ -594,7 +788,8 @@ async def ai_ops_assign_task(payload: AssignTaskPayload) -> dict[str, Any]:
     # For GitHub-branch PL-* tasks, try GitHub Actions first; for live Railway iss-* or if GH dispatch fails,
     # execute directly in a persistent Railway background task using ALL_KEYS (zero failures!).
     dispatch: dict[str, Any] = {"dispatched": False, "mode": "railway_background"}
-    if not task_id.startswith("iss-"):
+    # Auto-Route runs on Railway so the shared live key-availability pool is used.
+    if not task_id.startswith("iss-") and provider != AUTO_FREE_PROVIDER:
         dispatch = await _dispatch_github_workflow(
             {"mode": "run-task", "task_id": task_id, "provider": provider, "model": model}
         )
@@ -647,8 +842,10 @@ async def ai_ops_mark_manual(payload: ManualModePayload) -> dict[str, Any]:
 @router.post("/ai-ops/api/trigger", dependencies=[Depends(require_ai_ops_admin)])
 async def ai_ops_trigger_action(payload: OpsActionPayload) -> dict[str, Any]:
     pub = public_ai_ops_settings(_local_lab_root())
-    provider = (payload.provider or pub["auto_triage_provider"] or "openrouter").lower().strip()
+    provider = _normalize_provider(payload.provider or pub["auto_triage_provider"] or "openrouter")
     model = (payload.model or pub["auto_triage_model"] or "").strip()
+    if provider == AUTO_FREE_PROVIDER:
+        model = AUTO_FREE_MODEL
     dispatch = await _dispatch_github_workflow(
         {
             "mode": payload.action,
@@ -659,7 +856,7 @@ async def ai_ops_trigger_action(payload: OpsActionPayload) -> dict[str, Any]:
     )
     if not dispatch.get("dispatched"):
         root = _local_lab_root()
-        pool = MultiProviderKeyPool.from_env()
+        pool = get_shared_key_pool()
         if payload.action == "triage":
             coro = run_triage_and_optimize(root, pool=pool, provider=provider, model=model, use_ai=True)
         elif payload.action == "resume":
@@ -685,7 +882,7 @@ async def ai_ops_trigger_action(payload: OpsActionPayload) -> dict[str, Any]:
 @router.get("/ai-ops/api/transfer-manifest", dependencies=[Depends(require_ai_ops_admin)])
 async def ai_ops_transfer_manifest() -> dict[str, Any]:
     """Secret-free portable manifest for migrating Plane Alerts to a new Railway account."""
-    pool = MultiProviderKeyPool.from_env()
+    pool = get_shared_key_pool()
     queue, source = await _fetch_merged_queue()
     return {
         "schema": "plane-alerts-account-transfer-manifest-v2",

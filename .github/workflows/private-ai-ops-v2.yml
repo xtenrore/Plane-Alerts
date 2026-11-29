@@ -25,7 +25,7 @@ on:
         required: false
         default: ""
       provider:
-        description: "Preferred AI provider (openrouter, gemini, mistral, groq, cloudflare, zai, cohere)"
+        description: "Preferred AI provider (auto_free = Auto-Route free-tier pool, openrouter, gemini, mistral, groq, cloudflare, zai, cohere)"
         required: false
         default: "openrouter"
       model:
