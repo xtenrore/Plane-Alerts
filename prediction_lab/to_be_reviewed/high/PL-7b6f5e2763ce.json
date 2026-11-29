@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:37+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "7b6f5e2763ce",
+  "id": "PL-7b6f5e2763ce",
+  "kind": "trajectory_changed",
+  "occurrences": 1403,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-7b6f5e2763ce.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "DV20",
+    "callsign": "TCAHG",
+    "case_id": "case-56f61f187b6362a840867be9",
+    "event_id": "evt-416dac5039d5ad1df42d22e55e6f242d",
+    "projected_closest_km": 43.18406998905689
+  },
+  "source_files": [
+    "raw/2026-09-25/bundle-5e4edf2814449a892c23ab41-02000.ndjson",
+    "raw/2026-09-25/bundle-7ad78dc6053da1fe0fa99b64-02000.ndjson",
+    "raw/2026-09-25/bundle-97c1d4b8e37d10aeeea7c8f0-02000.ndjson",
+    "raw/2026-09-25/bundle-9e62530c4c25c802f7f3e083-02000.ndjson",
+    "raw/2026-09-25/evt-000019df3c17d5f3f6a500ed4ea98f0b.json",
+    "raw/2026-09-25/evt-0333d759c6b559a75abef82334fdfd93.json",
+    "raw/2026-09-25/evt-0468819cfb91e45370d6edb4678e2d16.json",
+    "raw/2026-09-25/evt-047eeaa1c58cb7193216da936e8a29d2.json",
+    "raw/2026-09-25/evt-04bb4b872994d8535d2d3db7667f6060.json",
+    "raw/2026-09-25/evt-0b4a2d846e2ceb7d5ccd0e4fd1039f99.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): TCAHG",
+  "updated_at": "2026-11-29T16:30:37+00:00"
+}

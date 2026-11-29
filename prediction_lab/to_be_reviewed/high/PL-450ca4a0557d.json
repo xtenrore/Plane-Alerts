@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:38+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "450ca4a0557d",
+  "id": "PL-450ca4a0557d",
+  "kind": "trajectory_changed",
+  "occurrences": 26,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-450ca4a0557d.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "CRJX",
+    "callsign": "ANE8051",
+    "case_id": "case-aef0c512956705f9b60f46fb",
+    "event_id": "evt-02f77a4443556763a7d990c86c17c1a6",
+    "projected_closest_km": 67.17001807720497
+  },
+  "source_files": [
+    "raw/2026-09-25/evt-02f77a4443556763a7d990c86c17c1a6.json",
+    "raw/2026-09-25/evt-046d37cfde7b1aac04f16468e888416a.json",
+    "raw/2026-09-25/evt-0a2ba84a51a5521bdb12e01832d7274d.json",
+    "raw/2026-09-25/evt-0e2f013bc028fd4dd34484bea7764cd0.json",
+    "raw/2026-09-25/evt-160f88de1fee608dc861e95b489e24f3.json",
+    "raw/2026-09-25/evt-2080c0d18216188d60f7d0dc81b5b950.json",
+    "raw/2026-09-25/evt-3b2a6e6dcbbb48632d3f69dc7adda655.json",
+    "raw/2026-09-25/evt-44a56a6cf1b23470a93ad217e53d877d.json",
+    "raw/2026-09-25/evt-4daff5cc9644be0f79bdd3691334abab.json",
+    "raw/2026-09-25/evt-4f3e0e837a5fc118342a747af73298ad.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): ANE8051",
+  "updated_at": "2026-11-29T16:30:38+00:00"
+}

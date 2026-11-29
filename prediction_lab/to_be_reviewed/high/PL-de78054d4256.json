@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:41+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "de78054d4256",
+  "id": "PL-de78054d4256",
+  "kind": "trajectory_changed",
+  "occurrences": 232,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-de78054d4256.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "LJ60",
+    "callsign": "LZTRH",
+    "case_id": "case-f99fe730d6c7e0d756c6d9c5",
+    "event_id": "evt-b5effda81ac32d16436d5f32f1906694",
+    "projected_closest_km": 64.34290251775766
+  },
+  "source_files": [
+    "raw/2026-09-26/bundle-9615ee68303e01da0a0b2a7a-01964.ndjson",
+    "raw/2026-09-26/bundle-b339711daa7d70a461b0a0e8-01926.ndjson",
+    "raw/2026-09-28/evt-110eedde745cae4bf300cf3ef1b417bb.json",
+    "raw/2026-09-28/evt-475ebf889e30dc8f97b803b678ada9d6.json",
+    "raw/2026-09-28/evt-5abd2c827fa7ee2f8f3e8260c6c4e3fb.json",
+    "raw/2026-09-28/evt-661d163859078c8c92ff3bacd85027c9.json",
+    "raw/2026-09-28/evt-66e0e47602e3e7fded21a1e783f005b1.json",
+    "raw/2026-09-28/evt-6a4d70a3053b8caa8933415dc4f862d4.json",
+    "raw/2026-09-28/evt-6dbec24b87a8d88573fa434adb7d2bfc.json",
+    "raw/2026-09-28/evt-7d6d4acee1e6c0d3faed9fdd3d5c34bb.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): LZTRH",
+  "updated_at": "2026-11-29T16:30:41+00:00"
+}

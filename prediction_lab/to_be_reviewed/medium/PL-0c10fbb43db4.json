@@ -1,0 +1,23 @@
+{
+  "created_at": "2026-11-29T16:31:13+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "0c10fbb43db4",
+  "id": "PL-0c10fbb43db4",
+  "kind": "trajectory_changed",
+  "occurrences": 1,
+  "priority": "medium",
+  "repo_path": "prediction_lab/to_be_reviewed/medium/PL-0c10fbb43db4.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "callsign": "THY5SY",
+    "case_id": "cancel-4baac7-20260925T081530Z",
+    "reason": "Provider-agreed IST destination resolved ~60 s before route_veto=false cancellation; CPA jumped 1.93 to 23.46 then stabilized near 18.9 km."
+  },
+  "source_files": [
+    "unchecked/2026-09-25/cancel-4baac7-20260925T081530Z.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (Provider-agreed IST destination resolved ~60 s before route_veto=false cancellation; CPA jumped 1.93 to 23.46 then stabilized near 18.9 km.): THY5SY",
+  "updated_at": "2026-11-29T16:31:13+00:00"
+}

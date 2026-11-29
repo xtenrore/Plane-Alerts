@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:38+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "1b3990b00e0b",
+  "id": "PL-1b3990b00e0b",
+  "kind": "trajectory_changed",
+  "occurrences": 459,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-1b3990b00e0b.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "C68A",
+    "callsign": "TCCGZ",
+    "case_id": "case-3b19d29ac26498891dd1bf97",
+    "event_id": "evt-1eac195394650644dafe21e19562bd6d",
+    "projected_closest_km": 18.21941296461395
+  },
+  "source_files": [
+    "raw/2026-09-25/evt-1eac195394650644dafe21e19562bd6d.json",
+    "raw/2026-09-25/evt-2168351399e1b59ea464dd157896eb38.json",
+    "raw/2026-09-25/evt-457d716492918286b1c192320510030a.json",
+    "raw/2026-09-25/evt-4977f5c690da5884dbf3266fecd6e0de.json",
+    "raw/2026-09-25/evt-5c33e04e06963390cdc1235a240c5aae.json",
+    "raw/2026-09-25/evt-6028634eead0934c3db83c900c86ce43.json",
+    "raw/2026-09-25/evt-7d7bedf8d965ef11a03b4ced86f37a85.json",
+    "raw/2026-09-25/evt-b5093afad6e281c059e6613bbf1b67f9.json",
+    "raw/2026-09-25/evt-b6e54fe35f237ad5b001b0a9852b52c9.json",
+    "raw/2026-09-25/evt-cbcfedd04fff5f23d58db90474f4d005.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): TCCGZ",
+  "updated_at": "2026-11-29T16:30:38+00:00"
+}

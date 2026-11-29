@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:35+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "2e844f39f17f",
+  "id": "PL-2e844f39f17f",
+  "kind": "trajectory_changed",
+  "occurrences": 1505,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-2e844f39f17f.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "CL60",
+    "callsign": "GWC3",
+    "case_id": "case-4e2663b6fab456518cc32969",
+    "event_id": "evt-c3cb8e3bf6a39c4598ca267d999bf081",
+    "projected_closest_km": 41.61022253045862
+  },
+  "source_files": [
+    "raw/2026-09-24/bundle-0068be5738ff658f16d116b2-01887.ndjson",
+    "raw/2026-09-24/bundle-0f76968d107af8f10417bd78-01814.ndjson",
+    "raw/2026-09-24/bundle-c1e79c3b8ba6f78f25dd0d4c-01656.ndjson",
+    "raw/2026-09-24/evt-04770ce225886ae260405428b79672e3.json",
+    "raw/2026-09-24/evt-0527580d4a954a3d3d5eb8a9f152bf11.json",
+    "raw/2026-09-24/evt-1cc799f15576dc5f59d6f600a8684d68.json",
+    "raw/2026-09-24/evt-1d6733146270136e16d6fc8909e5e509.json",
+    "raw/2026-09-24/evt-1ef6fefb92cb7627e04905a2c2b61086.json",
+    "raw/2026-09-24/evt-1fefba4acae67007c41ead0c59bb1138.json",
+    "raw/2026-09-24/evt-200b6e7e31cce8620ead5948fb1c1694.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): GWC3",
+  "updated_at": "2026-11-29T16:30:35+00:00"
+}

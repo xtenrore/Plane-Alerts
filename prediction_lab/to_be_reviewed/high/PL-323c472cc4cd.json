@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:38+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "323c472cc4cd",
+  "id": "PL-323c472cc4cd",
+  "kind": "trajectory_changed",
+  "occurrences": 55,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-323c472cc4cd.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "FA50",
+    "callsign": "WMT7403",
+    "case_id": "case-9f2018649fe0514d53e48fe9",
+    "event_id": "evt-b5fea5e9c3898b7be763972539bcc40e",
+    "projected_closest_km": 10.50176680210809
+  },
+  "source_files": [
+    "raw/2026-09-25/bundle-bcc06b1c3f1b8383c80e677f-02000.ndjson",
+    "raw/2026-09-27/evt-1e28ba070dff898a3faa40db5a61d8ce.json",
+    "raw/2026-09-27/evt-1ffd2e255e850af3e80d81b21ebd83c8.json",
+    "raw/2026-09-27/evt-3209ad38f4fbbbe7d081044caba68ec1.json",
+    "raw/2026-09-27/evt-34e59d98b82582d0ae04011e9985eddd.json",
+    "raw/2026-09-27/evt-3a87e481f3c31b905b1727f64f82bbd2.json",
+    "raw/2026-09-27/evt-435fba3922812042c50990768a686776.json",
+    "raw/2026-09-27/evt-717e15f177252f54389691807af805b2.json",
+    "raw/2026-09-27/evt-79b091deb732de1190ce76c8c4a1af14.json",
+    "raw/2026-09-27/evt-83a897ab52c78f137844d89a40768d1c.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): WMT7403",
+  "updated_at": "2026-11-29T16:30:38+00:00"
+}

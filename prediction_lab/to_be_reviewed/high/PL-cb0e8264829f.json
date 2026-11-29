@@ -1,0 +1,25 @@
+{
+  "created_at": "2026-11-29T16:30:48+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "cb0e8264829f",
+  "id": "PL-cb0e8264829f",
+  "kind": "trajectory_changed",
+  "occurrences": 18,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-cb0e8264829f.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "A345",
+    "callsign": "TRK1",
+    "case_id": "case-bd01e79ff5b03d7ee8b0c527",
+    "event_id": "evt-022b263fb4e79aa16d3967c13ecc800b",
+    "projected_closest_km": 6.291976934428864
+  },
+  "source_files": [
+    "raw/2026-09-28/bundle-7e012cbe5bbb272c40b456fa-02000.ndjson"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): TRK1",
+  "updated_at": "2026-11-29T16:30:48+00:00"
+}

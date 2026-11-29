@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:35+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "f245c15b7645",
+  "id": "PL-f245c15b7645",
+  "kind": "trajectory_changed",
+  "occurrences": 2087,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-f245c15b7645.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "BCS3",
+    "callsign": "AWG700",
+    "case_id": "case-562e9fecf5360f9c12f8a524",
+    "event_id": "evt-6f86a375ea6de0e908e9d45030052f49",
+    "projected_closest_km": 14.104952262394432
+  },
+  "source_files": [
+    "raw/2026-09-24/bundle-08824f7f1b47c1f428d9488c-01448.ndjson",
+    "raw/2026-09-24/bundle-38d5f8b6771c711dcff710bd-02000.ndjson",
+    "raw/2026-09-24/bundle-538f9ba87d746fa644d463e1-02000.ndjson",
+    "raw/2026-09-24/bundle-a8613cf27f5a779d61f4808b-00651.ndjson",
+    "raw/2026-09-24/bundle-e2264ec3aec6fbaf308c24eb-00424.ndjson",
+    "raw/2026-09-24/evt-02a93b3dabf397e0bdb4e602f9ea5418.json",
+    "raw/2026-09-24/evt-091523de4169e2c671b010e22adfb458.json",
+    "raw/2026-09-24/evt-0f31baf2f1b2cc29e37e700c82544f60.json",
+    "raw/2026-09-24/evt-10d607a636dc277ca7fc50d55035a9bf.json",
+    "raw/2026-09-24/evt-12454682b3465b4b75c01d02477bd83b.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): AWG700",
+  "updated_at": "2026-11-29T16:30:35+00:00"
+}

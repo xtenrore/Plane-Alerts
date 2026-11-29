@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:40+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "6012028cfacb",
+  "id": "PL-6012028cfacb",
+  "kind": "trajectory_changed",
+  "occurrences": 41,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-6012028cfacb.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "E50P",
+    "callsign": "HST2356",
+    "case_id": "case-88859f664703dd904a0bab75",
+    "event_id": "evt-166080ca55b3887f156ccd066420fc01",
+    "projected_closest_km": 49.36705562198514
+  },
+  "source_files": [
+    "raw/2026-09-26/bundle-2fa0951dbdbcc507a86b820d-01892.ndjson",
+    "raw/2026-09-26/evt-2b2d561c428332c56286c6dde158a333.json",
+    "raw/2026-09-26/evt-7461bb65156373ac2f4602f43d5b6bdf.json",
+    "raw/2026-09-26/evt-948e704ce594ff1721dd65e735034b51.json",
+    "raw/2026-09-28/bundle-d716f624d61ec52c62d685a0-01974.ndjson",
+    "raw/2026-09-28/evt-008ec6a0c9b7037e2de9db6ca6b37d4f.json",
+    "raw/2026-09-28/evt-097963693bf5eb079fa0b08e93c5fed5.json",
+    "raw/2026-09-28/evt-0d09a65065131811a3d538395f53235f.json",
+    "raw/2026-09-28/evt-14cf2da1c52228d8a2f82bf22aad1a03.json",
+    "raw/2026-09-28/evt-18df6218ca3847b13c0e369d86dab22b.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): HST2356",
+  "updated_at": "2026-11-29T16:30:40+00:00"
+}

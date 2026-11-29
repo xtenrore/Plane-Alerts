@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:36+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "11050a47932b",
+  "id": "PL-11050a47932b",
+  "kind": "trajectory_changed",
+  "occurrences": 297,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-11050a47932b.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "B78X",
+    "callsign": "UAL91",
+    "case_id": "case-e6b16930d2df70eed09d1bb4",
+    "event_id": "evt-6641200b28e7533935b52fdac08ef363",
+    "projected_closest_km": 49.23439405534997
+  },
+  "source_files": [
+    "raw/2026-09-24/bundle-538f9ba87d746fa644d463e1-02000.ndjson",
+    "raw/2026-09-24/evt-05b4dc6414adfb16889d41583dc9954b.json",
+    "raw/2026-09-24/evt-093b756f6a4ba5b05a39fc318e73d981.json",
+    "raw/2026-09-24/evt-0adbb43a38758552de6f3daec99a30d3.json",
+    "raw/2026-09-24/evt-1b8f38cb5f18316e7622156d51d876ff.json",
+    "raw/2026-09-24/evt-1fcaa00a7ec6a6b65e7d1b3be8fb7093.json",
+    "raw/2026-09-24/evt-21281e7f83ba54218025fcd0e1fae63e.json",
+    "raw/2026-09-25/bundle-bcc06b1c3f1b8383c80e677f-02000.ndjson",
+    "raw/2026-09-25/evt-03a34ed846687f1e6fc52caa893251e6.json",
+    "raw/2026-09-25/evt-08320af20bba36276a562caa76178ccc.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): UAL91",
+  "updated_at": "2026-11-29T16:30:36+00:00"
+}

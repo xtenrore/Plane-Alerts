@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:37+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "53129fe1d9a0",
+  "id": "PL-53129fe1d9a0",
+  "kind": "trajectory_changed",
+  "occurrences": 141,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-53129fe1d9a0.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "BTB2",
+    "callsign": "TC J6",
+    "case_id": "case-ad5fc7dfdedf2d5f001cf1be",
+    "event_id": "evt-8a4589f331abb7b58a817f2855049e8f",
+    "projected_closest_km": 85.1420180150507
+  },
+  "source_files": [
+    "raw/2026-09-25/bundle-5e4edf2814449a892c23ab41-02000.ndjson",
+    "raw/2026-09-25/bundle-7ad78dc6053da1fe0fa99b64-02000.ndjson",
+    "raw/2026-09-25/bundle-97c1d4b8e37d10aeeea7c8f0-02000.ndjson",
+    "raw/2026-09-25/evt-01fd2687e2a17a0ab1168c198cb96e13.json",
+    "raw/2026-09-25/evt-06078e4d339e91c2e2c756d2dff63a0c.json",
+    "raw/2026-09-25/evt-0e1cbe2e60faf72c09e8f27b80ecc5f2.json",
+    "raw/2026-09-25/evt-0edd7168e3edc14d437418f49d96fabe.json",
+    "raw/2026-09-25/evt-10a303c1dabab9751758ca95f1ecbec6.json",
+    "raw/2026-09-25/evt-113c34f987cbe61201ef688fe1ec4c3c.json",
+    "raw/2026-09-25/evt-1223c27e3657a4bb098d106ab50097bc.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): TC J6",
+  "updated_at": "2026-11-29T16:30:37+00:00"
+}

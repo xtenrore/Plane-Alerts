@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:38+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "5add6ad62594",
+  "id": "PL-5add6ad62594",
+  "kind": "trajectory_changed",
+  "occurrences": 33,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-5add6ad62594.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "K35R",
+    "callsign": "HVK2030",
+    "case_id": "case-106efe924060d155e9e1748b",
+    "event_id": "evt-015dc57e2fbc69ba0c9885cb4ac74b0a",
+    "projected_closest_km": 56.50411814747237
+  },
+  "source_files": [
+    "raw/2026-09-25/evt-015dc57e2fbc69ba0c9885cb4ac74b0a.json",
+    "raw/2026-09-25/evt-09895476a8a4ea33f53a592dc85f6496.json",
+    "raw/2026-09-25/evt-1001fd328a3b9c5ef6ae6251293a67b0.json",
+    "raw/2026-09-25/evt-1073de2ba6df64da4e639e73b0e738aa.json",
+    "raw/2026-09-25/evt-23b1ccbc7f92e4395419bbb77f3185c2.json",
+    "raw/2026-09-25/evt-25a643d0c0a04ce4cf194eea82f75e33.json",
+    "raw/2026-09-25/evt-31c7618c82714c485751c44f4b681af0.json",
+    "raw/2026-09-25/evt-3579448518b5d19ed96a7fcf219f439c.json",
+    "raw/2026-09-25/evt-3973b2e11080e5c5d817c4da2dc148ad.json",
+    "raw/2026-09-25/evt-3c6aa98d7a542c4ef06c50eebf9931a3.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): HVK2030",
+  "updated_at": "2026-11-29T16:30:38+00:00"
+}

@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:48+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "fb8218c69524",
+  "id": "PL-fb8218c69524",
+  "kind": "trajectory_changed",
+  "occurrences": 46,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-fb8218c69524.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "C510",
+    "callsign": "TCDOU",
+    "case_id": "case-c2491469eac4171021912cc7",
+    "event_id": "evt-fa0bf584337962d66a9cca339151c549",
+    "projected_closest_km": 6.361476536834615
+  },
+  "source_files": [
+    "raw/2026-09-28/bundle-36b549be5656f652740188b9-02000.ndjson",
+    "raw/2026-09-28/evt-05167ee39bf9f0c04198dcdc093c62fd.json",
+    "raw/2026-09-28/evt-2d2d78a036914b3a8694b02a30a0a1f0.json",
+    "raw/2026-09-28/evt-2d87555e95bc42c92f0d7077d0571e10.json",
+    "raw/2026-09-28/evt-38e6e46cdc0c87cda4bf9130614542d7.json",
+    "raw/2026-09-28/evt-3eae747cd565ccfaf63841a8835f11a5.json",
+    "raw/2026-09-28/evt-4b192051c03349526ac9c09b45fbd741.json",
+    "raw/2026-09-28/evt-4bd62e10b36b46a559f9b7586af68536.json",
+    "raw/2026-09-28/evt-4e1ccbba2d6dfe29cd8c2962dc63170a.json",
+    "raw/2026-09-28/evt-57651d7550fcc65ce6e84177d5da2c13.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): TCDOU",
+  "updated_at": "2026-11-29T16:30:48+00:00"
+}

@@ -1,0 +1,29 @@
+{
+  "created_at": "2026-11-29T16:30:38+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "b80bea91ffac",
+  "id": "PL-b80bea91ffac",
+  "kind": "trajectory_changed",
+  "occurrences": 5,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-b80bea91ffac.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "BE20",
+    "callsign": "AHY176",
+    "case_id": "case-8ed71625cdce0fd051655e02",
+    "event_id": "evt-120322b94388475bc911271c7dd39557",
+    "projected_closest_km": 69.7284348833233
+  },
+  "source_files": [
+    "raw/2026-09-25/evt-120322b94388475bc911271c7dd39557.json",
+    "raw/2026-09-25/evt-5784198aa6d0a3f3d8632c8d31bfa22b.json",
+    "raw/2026-09-25/evt-c1acfb26f27a23277dbf322a8fb6802e.json",
+    "raw/2026-09-25/evt-d66101274124a28fea6cbe47ec72daef.json",
+    "raw/2026-09-26/bundle-9615ee68303e01da0a0b2a7a-01964.ndjson"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): AHY176",
+  "updated_at": "2026-11-29T16:30:38+00:00"
+}

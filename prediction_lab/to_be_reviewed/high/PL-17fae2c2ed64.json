@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:35+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "17fae2c2ed64",
+  "id": "PL-17fae2c2ed64",
+  "kind": "trajectory_changed",
+  "occurrences": 1382,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-17fae2c2ed64.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "GLEX",
+    "callsign": "TCGLB",
+    "case_id": "case-3010836c70f6e15cf90f8c94",
+    "event_id": "evt-d5d007572072d0964089afe2a340f488",
+    "projected_closest_km": 127.27609352701168
+  },
+  "source_files": [
+    "raw/2026-09-24/bundle-0068be5738ff658f16d116b2-01887.ndjson",
+    "raw/2026-09-24/bundle-08824f7f1b47c1f428d9488c-01448.ndjson",
+    "raw/2026-09-24/bundle-c1e79c3b8ba6f78f25dd0d4c-01656.ndjson",
+    "raw/2026-09-24/evt-09ea9cf243778a54ed32bb6b46afc00e.json",
+    "raw/2026-09-24/evt-0a24cb660f00bed07079e43cdb5ca34f.json",
+    "raw/2026-09-24/evt-0b327f7ba698933613164a3e2001f4d2.json",
+    "raw/2026-09-24/evt-0ba8579ea7879e83fc26970ab12df3c5.json",
+    "raw/2026-09-24/evt-0d8299e7fc87ac4c9399284142616e7a.json",
+    "raw/2026-09-24/evt-12c5db1e6332bfeaea37f5505ba36462.json",
+    "raw/2026-09-24/evt-136ec87ed1f9b5fbf11f919f9ef89d94.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): TCGLB",
+  "updated_at": "2026-11-29T16:30:35+00:00"
+}

@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:35+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "6fe4564f70cf",
+  "id": "PL-6fe4564f70cf",
+  "kind": "trajectory_changed",
+  "occurrences": 428,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-6fe4564f70cf.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "B753",
+    "callsign": "MGH427",
+    "case_id": "case-b29e7bb5fea78d8b6f4ac1cc",
+    "event_id": "evt-ebc7c27b435a808067f1e0931604a6e9",
+    "projected_closest_km": 33.88401422227281
+  },
+  "source_files": [
+    "raw/2026-09-24/bundle-08824f7f1b47c1f428d9488c-01448.ndjson",
+    "raw/2026-09-24/bundle-a8613cf27f5a779d61f4808b-00651.ndjson",
+    "raw/2026-09-24/bundle-c1e79c3b8ba6f78f25dd0d4c-01656.ndjson",
+    "raw/2026-09-24/evt-087fb889b9248e4a7c1badb3e4f09476.json",
+    "raw/2026-09-24/evt-0a4a8e9978d5aa7cd2d304ae6a286d75.json",
+    "raw/2026-09-24/evt-0bceb32e2618dd5293f7e9bb99a314c8.json",
+    "raw/2026-09-24/evt-0d8f2caadc7ae6bd7c6cf29f343e6464.json",
+    "raw/2026-09-24/evt-0e7064aa75aea4a33b1519982d4a0830.json",
+    "raw/2026-09-24/evt-0f13fd532b68d2cbd0c390f3252f1818.json",
+    "raw/2026-09-24/evt-0fa87b9b1bfee60515c6cee1c71284c0.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): MGH427",
+  "updated_at": "2026-11-29T16:30:35+00:00"
+}

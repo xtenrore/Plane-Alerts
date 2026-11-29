@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:31:04+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "fee35f154681",
+  "id": "PL-fee35f154681",
+  "kind": "trajectory_changed",
+  "occurrences": 21,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-fee35f154681.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "GA8C",
+    "callsign": "VPCOX",
+    "case_id": "case-8b89a489bdc14e6f6d260ae3",
+    "event_id": "evt-0aecf9a2627702f8c27b186db3790b6e",
+    "projected_closest_km": 46.867781489754506
+  },
+  "source_files": [
+    "raw/2026-09-30/evt-0aecf9a2627702f8c27b186db3790b6e.json",
+    "raw/2026-09-30/evt-0e91f8e9e200d81efbf6e2be7a50b745.json",
+    "raw/2026-09-30/evt-2a2dd45f8b2394aee15ebcb9500e7653.json",
+    "raw/2026-09-30/evt-30edb4ad1f1b609b2b09c591987c11ce.json",
+    "raw/2026-09-30/evt-32e3457a51e7b6ad4a3d5c7c72c0ab5a.json",
+    "raw/2026-09-30/evt-5201e3783775d474ab834acac5d24ecc.json",
+    "raw/2026-09-30/evt-5cf8e0a5cc906307f5c795e7bf9fa80d.json",
+    "raw/2026-09-30/evt-6270cea3245070a31365b6abc03c5f1a.json",
+    "raw/2026-09-30/evt-6845cd8036272902c79fd0ce95d62b38.json",
+    "raw/2026-09-30/evt-7d1302960ffc802d02936a5dc09ca869.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): VPCOX",
+  "updated_at": "2026-11-29T16:31:04+00:00"
+}

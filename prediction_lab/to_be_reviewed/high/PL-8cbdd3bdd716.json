@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:31:09+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "8cbdd3bdd716",
+  "id": "PL-8cbdd3bdd716",
+  "kind": "trajectory_changed",
+  "occurrences": 70,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-8cbdd3bdd716.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "T204",
+    "callsign": "TUP8102",
+    "case_id": "case-5a138b6ea494fca91c6fdcc3",
+    "event_id": "evt-100724be0ab05afeab3d3e0178b6abcf",
+    "projected_closest_km": 120.48093385957391
+  },
+  "source_files": [
+    "raw/2026-11-29/evt-100724be0ab05afeab3d3e0178b6abcf.json",
+    "raw/2026-11-29/evt-10c3e3e187d48edce5037239a7461e89.json",
+    "raw/2026-11-29/evt-15024dc2adca6e88e91a90baa15c1a9e.json",
+    "raw/2026-11-29/evt-169faf5173595cb77dd2cb7084a2ee40.json",
+    "raw/2026-11-29/evt-1e577917d1547a2b0102a8c4bdcd32c6.json",
+    "raw/2026-11-29/evt-2ae7ead4f3c473b703bc5026200f93a5.json",
+    "raw/2026-11-29/evt-3142cce1091fe8e31a693d53b4864517.json",
+    "raw/2026-11-29/evt-325ee34a076cf4873b0ab1db69a21bbc.json",
+    "raw/2026-11-29/evt-35514dc14888d2637ed905c7dd8c8be1.json",
+    "raw/2026-11-29/evt-39b2bf99ddf3e7bab5f01a189a2acc9e.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): TUP8102",
+  "updated_at": "2026-11-29T16:31:09+00:00"
+}

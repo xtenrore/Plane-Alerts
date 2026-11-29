@@ -1,0 +1,33 @@
+{
+  "created_at": "2026-11-29T16:30:40+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "5089b0805428",
+  "id": "PL-5089b0805428",
+  "kind": "trajectory_changed",
+  "occurrences": 59,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-5089b0805428.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "P180",
+    "callsign": "T7EVO",
+    "case_id": "case-c958bb4aca4e1f264696f39f",
+    "event_id": "evt-d2225625737739e1b8efa78dd101b2c8"
+  },
+  "source_files": [
+    "raw/2026-09-26/bundle-2b61e5cc74283a31dd07fdc2-00020.ndjson",
+    "raw/2026-09-26/bundle-6e4a83a5986d9a45d92c03b4-02000.ndjson",
+    "raw/2026-09-27/evt-07d4baf8d08cd827c3e10d755e0e5f4b.json",
+    "raw/2026-09-27/evt-13b7df58aa4f351564c32abc50c7c377.json",
+    "raw/2026-09-27/evt-243d1d45c4993ebeb8e50680efdfb9ce.json",
+    "raw/2026-09-27/evt-27eb3340bf6065ac20ca2a2d9dd7d971.json",
+    "raw/2026-09-27/evt-2c707b43c15376109f70cbcd16b7f93e.json",
+    "raw/2026-09-27/evt-3f61c2a38ea7c198d47ec7947650b1f3.json",
+    "raw/2026-09-27/evt-40ea3a5b6034fd62b52256b15b4b7ffc.json",
+    "raw/2026-09-27/evt-437b089124fd08340056f878ef7652b7.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): T7EVO",
+  "updated_at": "2026-11-29T16:30:40+00:00"
+}

@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:55+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "2a2a07cf69e5",
+  "id": "PL-2a2a07cf69e5",
+  "kind": "trajectory_changed",
+  "occurrences": 15,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-2a2a07cf69e5.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "C130",
+    "callsign": "PLF251",
+    "case_id": "case-51715569c8743be576d4ecad",
+    "event_id": "evt-0ed1d0e245abb2525daf971834414a57",
+    "projected_closest_km": 124.58114661485932
+  },
+  "source_files": [
+    "raw/2026-09-29/evt-0ed1d0e245abb2525daf971834414a57.json",
+    "raw/2026-09-29/evt-36d122a1496f32cb424b53bfd23638bc.json",
+    "raw/2026-09-29/evt-419dca169fcaad5f069e19954576174b.json",
+    "raw/2026-09-29/evt-490878e0799709b1f2ddb01bdcbe6b34.json",
+    "raw/2026-09-29/evt-5211030ed1d52912275a2033a564b982.json",
+    "raw/2026-09-29/evt-5acdfc3e01eda15b522f68dec7bad79e.json",
+    "raw/2026-09-29/evt-5e22d5a93e770faf409606783dcfb117.json",
+    "raw/2026-09-29/evt-8bfb79c3945c27626341049f5e53d42f.json",
+    "raw/2026-09-29/evt-90d36e40f23bc667c7d8167e08abd2c4.json",
+    "raw/2026-09-29/evt-9fc7b12fded911335e412f574f30c3b7.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): PLF251",
+  "updated_at": "2026-11-29T16:30:55+00:00"
+}

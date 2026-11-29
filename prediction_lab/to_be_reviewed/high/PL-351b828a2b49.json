@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:38+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "351b828a2b49",
+  "id": "PL-351b828a2b49",
+  "kind": "trajectory_changed",
+  "occurrences": 449,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-351b828a2b49.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "TL30",
+    "callsign": "TCUDT",
+    "case_id": "case-8aa9fbf3d2e10a137e2a646f",
+    "event_id": "evt-160245fba60a7a620dd856dc318ba5c8",
+    "projected_closest_km": 120.80732786337677
+  },
+  "source_files": [
+    "raw/2026-09-25/evt-160245fba60a7a620dd856dc318ba5c8.json",
+    "raw/2026-09-25/evt-221d6fb3f6de3282899c0be7b7056b10.json",
+    "raw/2026-09-25/evt-3a60f2b39df721dacd0e369c1b5324be.json",
+    "raw/2026-09-25/evt-439ca301a798be32783d5768a06ebae0.json",
+    "raw/2026-09-25/evt-510e6c807a279ae6e4735bb0b362278a.json",
+    "raw/2026-09-25/evt-66bacd73c71f98388ccc7fc1987a2ac0.json",
+    "raw/2026-09-25/evt-8d643c8b0030ce22ab1ea6e622aa1f80.json",
+    "raw/2026-09-25/evt-8ed0870a2c05c94ba159e5ed7a453f49.json",
+    "raw/2026-09-25/evt-de96d86c40a93d6adb2e326a80ead01e.json",
+    "raw/2026-09-26/bundle-06f33ad19cfbac4d218d6c1f-01889.ndjson"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): TCUDT",
+  "updated_at": "2026-11-29T16:30:38+00:00"
+}

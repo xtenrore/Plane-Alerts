@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:37+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "9d9df4b4b999",
+  "id": "PL-9d9df4b4b999",
+  "kind": "trajectory_changed",
+  "occurrences": 384,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-9d9df4b4b999.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "CL35",
+    "callsign": "",
+    "case_id": "case-d7d7f4d67dd022c8640669c2",
+    "event_id": "evt-350986e680f69e2980f2a441a958f5e0",
+    "projected_closest_km": 40.289736007637885
+  },
+  "source_files": [
+    "raw/2026-09-25/bundle-5e4edf2814449a892c23ab41-02000.ndjson",
+    "raw/2026-09-25/bundle-7ad78dc6053da1fe0fa99b64-02000.ndjson",
+    "raw/2026-09-25/evt-0773486be7257d60373ad37eb77176d3.json",
+    "raw/2026-09-25/evt-140376baeb8dd1fb81025a86226ef0da.json",
+    "raw/2026-09-25/evt-19e7d1711821489f3f0e6e1ccafb958f.json",
+    "raw/2026-09-25/evt-2167f1a5a1913e899563c1281962424a.json",
+    "raw/2026-09-25/evt-2413baed8bc109c09f77fcc6cbf7c88f.json",
+    "raw/2026-09-25/evt-25e684b9560d8301cad4ca855a7fb0f0.json",
+    "raw/2026-09-25/evt-2b51dc15d9fd4283c3ab46d019516ea2.json",
+    "raw/2026-09-25/evt-2f38c416a5c0b21f6fbecabb82a3e909.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): CL35",
+  "updated_at": "2026-11-29T16:30:37+00:00"
+}

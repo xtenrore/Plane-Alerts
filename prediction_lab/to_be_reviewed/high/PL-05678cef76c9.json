@@ -1,0 +1,26 @@
+{
+  "created_at": "2026-11-29T16:30:57+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "05678cef76c9",
+  "id": "PL-05678cef76c9",
+  "kind": "trajectory_changed",
+  "occurrences": 2,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-05678cef76c9.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "GA6C",
+    "callsign": "N888DC",
+    "case_id": "case-c112f58b47ec58ce60ee93b2",
+    "event_id": "evt-5e892e829b7b3d49c757a05df197b314",
+    "projected_closest_km": 77.3105422058765
+  },
+  "source_files": [
+    "raw/2026-09-29/evt-5e892e829b7b3d49c757a05df197b314.json",
+    "raw/2026-09-29/evt-98b523c27cda59ba3327e619ecd54f88.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): N888DC",
+  "updated_at": "2026-11-29T16:30:57+00:00"
+}

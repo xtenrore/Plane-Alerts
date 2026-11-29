@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:31:04+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "6cfee18103a5",
+  "id": "PL-6cfee18103a5",
+  "kind": "trajectory_changed",
+  "occurrences": 178,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-6cfee18103a5.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "A338",
+    "callsign": "KAC155",
+    "case_id": "case-3ca968978c735b4556f1336a",
+    "event_id": "evt-0113c64ca2b3a550e3b2ef6257bcea3e",
+    "projected_closest_km": 33.31259319352873
+  },
+  "source_files": [
+    "raw/2026-09-30/evt-0113c64ca2b3a550e3b2ef6257bcea3e.json",
+    "raw/2026-09-30/evt-016af043cebc8135fe0ae3d4579bad2b.json",
+    "raw/2026-09-30/evt-01ca6d4fc89b98302a2a734385e19d21.json",
+    "raw/2026-09-30/evt-021012c61ad7e8cad7b15dfd4a3b8d0e.json",
+    "raw/2026-09-30/evt-0a80cd154fa675e371b113e393387594.json",
+    "raw/2026-09-30/evt-0e02a37ebcc2b2bd19c0f4ec7d5a9d8e.json",
+    "raw/2026-09-30/evt-0fc1d8016a83fb045ef6febc2534a707.json",
+    "raw/2026-09-30/evt-1fa18fc2c1c131de69f5c786059fc09f.json",
+    "raw/2026-09-30/evt-20a51f956b8d6e8931656869b3d6f071.json",
+    "raw/2026-09-30/evt-20d559823893ba10be5111148c9ad050.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): KAC155",
+  "updated_at": "2026-11-29T16:31:04+00:00"
+}

@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:38+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "7fb8da82d6ab",
+  "id": "PL-7fb8da82d6ab",
+  "kind": "trajectory_changed",
+  "occurrences": 478,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-7fb8da82d6ab.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "E190",
+    "callsign": "LOT135",
+    "case_id": "case-3c69deed49c4398e5d9c268e",
+    "event_id": "evt-02b0b6dd2a8607ae84b56c176c9722dd",
+    "projected_closest_km": 30.858033305196255
+  },
+  "source_files": [
+    "raw/2026-09-25/evt-02b0b6dd2a8607ae84b56c176c9722dd.json",
+    "raw/2026-09-25/evt-0399a09771cb5a38037e7f6093e85566.json",
+    "raw/2026-09-25/evt-0485c9def00eda74489cef16ab383306.json",
+    "raw/2026-09-25/evt-05488bd6309c8688d464c6d59d83550b.json",
+    "raw/2026-09-25/evt-05714e5f9aef07805d64a586bf929eaa.json",
+    "raw/2026-09-25/evt-06ab2957b85b64e2fa3984d15c2f4aac.json",
+    "raw/2026-09-25/evt-0a13dc420829c29e7364936ea00b5816.json",
+    "raw/2026-09-25/evt-0abb68a79981d3f9c23338248d5825d8.json",
+    "raw/2026-09-25/evt-0b469f4465f665d14de594270b80ef22.json",
+    "raw/2026-09-25/evt-0cbfa2bbb27ae5e543a24a6ff4f0c8e6.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): LOT135",
+  "updated_at": "2026-11-29T16:30:38+00:00"
+}

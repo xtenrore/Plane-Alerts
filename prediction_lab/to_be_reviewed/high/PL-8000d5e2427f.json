@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:38+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "8000d5e2427f",
+  "id": "PL-8000d5e2427f",
+  "kind": "trajectory_changed",
+  "occurrences": 110,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-8000d5e2427f.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "BE40",
+    "callsign": "TCOZG",
+    "case_id": "case-858d5b22952d38d85f90a0cb",
+    "event_id": "evt-0a2f456de07869607c8afb09962a22ac",
+    "projected_closest_km": 84.68859519982216
+  },
+  "source_files": [
+    "raw/2026-09-25/evt-0a2f456de07869607c8afb09962a22ac.json",
+    "raw/2026-09-25/evt-11060207cd2b6ee861a31666a562a89d.json",
+    "raw/2026-09-25/evt-2d31f4c5788d86848509c1ebec3c2e1c.json",
+    "raw/2026-09-25/evt-5f0ccfae531aae7893653e7d52b859fe.json",
+    "raw/2026-09-25/evt-754dca25c73e67bcb06aa06015e73a0a.json",
+    "raw/2026-09-25/evt-78859607c2206c36c707849a25c89729.json",
+    "raw/2026-09-25/evt-8ca310a1b462a735f9ef6618c2a1391a.json",
+    "raw/2026-09-25/evt-9577f7e4b1547fb42b76335f4ca795df.json",
+    "raw/2026-09-25/evt-c5d69f2e8d427d637b5639ccf8888164.json",
+    "raw/2026-09-26/bundle-a87e3583a9efff933dc9d10d-02000.ndjson"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): TCOZG",
+  "updated_at": "2026-11-29T16:30:38+00:00"
+}

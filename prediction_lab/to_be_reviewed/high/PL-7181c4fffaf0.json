@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:36+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "7181c4fffaf0",
+  "id": "PL-7181c4fffaf0",
+  "kind": "trajectory_changed",
+  "occurrences": 1562,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-7181c4fffaf0.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "B733",
+    "callsign": "JAV262",
+    "case_id": "case-6b0233076d6a0939184c7166",
+    "event_id": "evt-cccaea3e7ba81de0e3e223872bcc8789",
+    "projected_closest_km": 50.77296057288956
+  },
+  "source_files": [
+    "raw/2026-09-24/bundle-69130295047be428a04e4f77-01995.ndjson",
+    "raw/2026-09-24/bundle-c1e79c3b8ba6f78f25dd0d4c-01656.ndjson",
+    "raw/2026-09-24/evt-13012e4619b28d1d44bf9fecfca06b15.json",
+    "raw/2026-09-24/evt-1cedbd2793a0cda3b41b628fc380d56d.json",
+    "raw/2026-09-24/evt-1e3da10cff856f10b9144f7e8d46fa0f.json",
+    "raw/2026-09-25/bundle-5e4edf2814449a892c23ab41-02000.ndjson",
+    "raw/2026-09-25/bundle-9e62530c4c25c802f7f3e083-02000.ndjson",
+    "raw/2026-09-25/evt-01003adc9b7c8d24ad8391191b528b31.json",
+    "raw/2026-09-25/evt-016b7da781f209f1c212186fd3840e3d.json",
+    "raw/2026-09-25/evt-06c03ac68a7493ad37ba285c86c2e725.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): JAV262",
+  "updated_at": "2026-11-29T16:30:36+00:00"
+}

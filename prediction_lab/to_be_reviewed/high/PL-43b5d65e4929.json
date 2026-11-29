@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:31:09+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "43b5d65e4929",
+  "id": "PL-43b5d65e4929",
+  "kind": "trajectory_changed",
+  "occurrences": 36,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-43b5d65e4929.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "LJ35",
+    "callsign": "JEI373",
+    "case_id": "case-3921e5d178ace1b2b6117564",
+    "event_id": "evt-06dc0be0a2b70b25ade5b3f933a2ea9b",
+    "projected_closest_km": 54.74046767310885
+  },
+  "source_files": [
+    "raw/2026-11-29/evt-06dc0be0a2b70b25ade5b3f933a2ea9b.json",
+    "raw/2026-11-29/evt-0bb7b06d1daf1042762e2fa4962cd42a.json",
+    "raw/2026-11-29/evt-116667e323b07e351d49a538e5e0c700.json",
+    "raw/2026-11-29/evt-12410b13444bc07c7f5c9c62c638ab76.json",
+    "raw/2026-11-29/evt-158f9da05cfcbdd96456a24512c36862.json",
+    "raw/2026-11-29/evt-17f91bfc2cfe935dcee34d3621f67511.json",
+    "raw/2026-11-29/evt-1a2bc687b18ae24cde9e42d351019399.json",
+    "raw/2026-11-29/evt-25712da939abbbaabb638632ec842853.json",
+    "raw/2026-11-29/evt-2c8d26ebf6c949022faa2f336f00d9da.json",
+    "raw/2026-11-29/evt-40081ec5a7c37f16d70ee8a011467d4b.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): JEI373",
+  "updated_at": "2026-11-29T16:31:09+00:00"
+}

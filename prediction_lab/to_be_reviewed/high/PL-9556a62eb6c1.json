@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:44+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "9556a62eb6c1",
+  "id": "PL-9556a62eb6c1",
+  "kind": "trajectory_changed",
+  "occurrences": 31,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-9556a62eb6c1.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "LJ55",
+    "callsign": "JEI171",
+    "case_id": "case-3902ab165c19cfb04464a311",
+    "event_id": "evt-10e929f002d76e08fc1edf8f1a1615a8",
+    "projected_closest_km": 13.69021038784416
+  },
+  "source_files": [
+    "raw/2026-09-27/evt-10e929f002d76e08fc1edf8f1a1615a8.json",
+    "raw/2026-09-27/evt-17dd1c6ab49ae21cd29f52c5086bf6a5.json",
+    "raw/2026-09-27/evt-252a1f8bad2b9499f1f7d20d53a98cd5.json",
+    "raw/2026-09-27/evt-43b9466165e518170d1c89b1efac1f5c.json",
+    "raw/2026-09-27/evt-4575aa00f5c647b8bba1567204770d78.json",
+    "raw/2026-09-27/evt-4cd03f1551535bbd014a09810f7132f4.json",
+    "raw/2026-09-27/evt-53fa2dc503e4f68866323d3a887e7444.json",
+    "raw/2026-09-27/evt-551ae53823d87cc2ff717fb066afbbfe.json",
+    "raw/2026-09-27/evt-5672f2c9f1f4ac9cef0c600b43f328b1.json",
+    "raw/2026-09-27/evt-61f57e2159de24c383801b3f4d5d0af7.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): JEI171",
+  "updated_at": "2026-11-29T16:30:44+00:00"
+}

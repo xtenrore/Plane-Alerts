@@ -1,0 +1,25 @@
+{
+  "created_at": "2026-11-29T16:31:01+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "fab2b3aeb18f",
+  "id": "PL-fab2b3aeb18f",
+  "kind": "trajectory_changed",
+  "occurrences": 8,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-fab2b3aeb18f.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "IL76",
+    "callsign": "AZQ4881",
+    "case_id": "case-484a4c5a50a965bafedd3d0a",
+    "event_id": "evt-abe1d842ce1faa13adc0bca3f719287d",
+    "projected_closest_km": 72.69182672854045
+  },
+  "source_files": [
+    "raw/2026-09-30/bundle-00143f768a64de659b0539bb-01997.ndjson"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): AZQ4881",
+  "updated_at": "2026-11-29T16:31:01+00:00"
+}

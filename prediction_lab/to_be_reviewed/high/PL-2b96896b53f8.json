@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:38+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "2b96896b53f8",
+  "id": "PL-2b96896b53f8",
+  "kind": "trajectory_changed",
+  "occurrences": 86,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-2b96896b53f8.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "BCS1",
+    "callsign": "CTN4356",
+    "case_id": "case-7ba7837d8028246943bdcb5e",
+    "event_id": "evt-04a3cf11a6e54c050c2f21e49483c28f",
+    "projected_closest_km": 19.874580299491114
+  },
+  "source_files": [
+    "raw/2026-09-25/evt-04a3cf11a6e54c050c2f21e49483c28f.json",
+    "raw/2026-09-25/evt-24766c3bb4ba70448ae13c9431b7deee.json",
+    "raw/2026-09-25/evt-25f9d3f91e70052647d71e8c1bde1fae.json",
+    "raw/2026-09-25/evt-287a01cc355bb0134e28a4a5fac88fdb.json",
+    "raw/2026-09-25/evt-2bc11d0351ac35bca707343a7c78e7a0.json",
+    "raw/2026-09-25/evt-31997876b414f29e3dba81fbbfd5da0c.json",
+    "raw/2026-09-25/evt-3cfeb477dcf15acfb2c9ab0d8bfa44a7.json",
+    "raw/2026-09-25/evt-3d0451c6ddf4018819094a8797931bc9.json",
+    "raw/2026-09-25/evt-4441f0326d83096c1c47e0c2a64695d7.json",
+    "raw/2026-09-25/evt-447b7dde98aef8fcc765eefd6ec26248.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): CTN4356",
+  "updated_at": "2026-11-29T16:30:38+00:00"
+}

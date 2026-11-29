@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:31:09+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "6d3c908c2ec3",
+  "id": "PL-6d3c908c2ec3",
+  "kind": "trajectory_changed",
+  "occurrences": 21,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-6d3c908c2ec3.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "E135",
+    "callsign": "TCICG",
+    "case_id": "case-f985c4a3fd9fcf38dc342fb5",
+    "event_id": "evt-15f327be9d3a0f3d5c63a5ff232dfd88",
+    "projected_closest_km": 34.00792748449009
+  },
+  "source_files": [
+    "raw/2026-11-29/evt-15f327be9d3a0f3d5c63a5ff232dfd88.json",
+    "raw/2026-11-29/evt-1dd0a2bf419b158da974ccf7975272f1.json",
+    "raw/2026-11-29/evt-2ddaea36dcc131b2899948359eb39f3e.json",
+    "raw/2026-11-29/evt-2e70465296224568fb04930e9f490576.json",
+    "raw/2026-11-29/evt-31b1df90a1cc6b94d003edb6dcd913b2.json",
+    "raw/2026-11-29/evt-373e2d6fa732c893cd4d5f6dba14938c.json",
+    "raw/2026-11-29/evt-3778dc6f86fc6167f449721774c6f38d.json",
+    "raw/2026-11-29/evt-418e11fc35a2b0e911a1d40250da3067.json",
+    "raw/2026-11-29/evt-58a2e8355d599e9f9b237aedbceebacf.json",
+    "raw/2026-11-29/evt-59bc374eeecd47b3679f0bce22baa38d.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): TCICG",
+  "updated_at": "2026-11-29T16:31:09+00:00"
+}

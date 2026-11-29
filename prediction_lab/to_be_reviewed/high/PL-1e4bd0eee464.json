@@ -1,0 +1,33 @@
+{
+  "created_at": "2026-11-29T16:30:44+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "1e4bd0eee464",
+  "id": "PL-1e4bd0eee464",
+  "kind": "trajectory_changed",
+  "occurrences": 127,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-1e4bd0eee464.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "FA7X",
+    "callsign": "TCOIL",
+    "case_id": "case-55d51508919c9c99e2461532",
+    "event_id": "evt-819cfeed919c967b3f9add56bb7a8ec6"
+  },
+  "source_files": [
+    "raw/2026-09-27/bundle-feb19afc8a68b75044f33318-00026.ndjson",
+    "raw/2026-09-27/evt-0239478afbaf772f9ae74255948652ea.json",
+    "raw/2026-09-27/evt-0a5295ca2cd8a9b511344094e368f685.json",
+    "raw/2026-09-27/evt-13b5cc1fdaccfa87bd797092ca116886.json",
+    "raw/2026-09-27/evt-1a43a2cf520b0a950a88ec50297cca4b.json",
+    "raw/2026-09-27/evt-1fb7f05e41d5fb97ff029f12e7460131.json",
+    "raw/2026-09-27/evt-200331c3b9401bc9f40dfc985c4b1d3e.json",
+    "raw/2026-09-27/evt-221dc7900fb9b578f56c4d6ab4caf768.json",
+    "raw/2026-09-27/evt-2317c3228825676eb4aeaef41148a702.json",
+    "raw/2026-09-27/evt-2424e30ebc24ec08ba16ca2b2eab826b.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): TCOIL",
+  "updated_at": "2026-11-29T16:30:44+00:00"
+}

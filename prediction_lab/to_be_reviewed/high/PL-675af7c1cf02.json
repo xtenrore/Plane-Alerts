@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:44+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "675af7c1cf02",
+  "id": "PL-675af7c1cf02",
+  "kind": "trajectory_changed",
+  "occurrences": 180,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-675af7c1cf02.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "Z42",
+    "callsign": "TCSLM",
+    "case_id": "case-3b619009017217270f815c18",
+    "event_id": "evt-05b0f04bdb0c3cc79915d4811f6ba4be",
+    "projected_closest_km": 63.4455905199573
+  },
+  "source_files": [
+    "raw/2026-09-27/evt-05b0f04bdb0c3cc79915d4811f6ba4be.json",
+    "raw/2026-09-27/evt-09fbd8103cc3cf974e8d0947f9d4cc72.json",
+    "raw/2026-09-27/evt-0d0a403fd1c4ba1f08030fc9ebeae0c0.json",
+    "raw/2026-09-27/evt-0e55cf684ffce1cad686cf8c214d603c.json",
+    "raw/2026-09-27/evt-0f2ab7acab028518a1db50eea5ca9217.json",
+    "raw/2026-09-27/evt-0f7aaedd548567fe29354573334abd5e.json",
+    "raw/2026-09-27/evt-1321e6618e002224e1966adfa137daff.json",
+    "raw/2026-09-27/evt-155825683d3a8a90c78988f233f1ac5c.json",
+    "raw/2026-09-27/evt-18df2d134740e99a82daa6f4388b23eb.json",
+    "raw/2026-09-27/evt-197ff939c74af680bcae19b9828f01bc.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): TCSLM",
+  "updated_at": "2026-11-29T16:30:44+00:00"
+}

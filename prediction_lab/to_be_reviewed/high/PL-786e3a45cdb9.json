@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:35+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "786e3a45cdb9",
+  "id": "PL-786e3a45cdb9",
+  "kind": "trajectory_changed",
+  "occurrences": 217,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-786e3a45cdb9.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "GLF5",
+    "callsign": "TRK4",
+    "case_id": "case-3dabd68595bca44d75fad98d",
+    "event_id": "evt-aa1fef432252af5872be986ea4daec81",
+    "projected_closest_km": 125.95621800054546
+  },
+  "source_files": [
+    "raw/2026-09-24/bundle-051274f72f0af72bbed9e8f3-01984.ndjson",
+    "raw/2026-09-24/bundle-69130295047be428a04e4f77-01995.ndjson",
+    "raw/2026-09-24/evt-1433951cd1c1e7f5e3cd8135918ddabc.json",
+    "raw/2026-09-24/evt-1a49aaeae4fe6f133e0c705513d9f267.json",
+    "raw/2026-09-24/evt-1f9f16c5cd9eba4e8b7e99b88a39d3ca.json",
+    "raw/2026-09-24/evt-28684babbba0fba3e45b6eb34e6c7217.json",
+    "raw/2026-09-24/evt-29111afae96e9220e33d43f9bf4e3f9f.json",
+    "raw/2026-09-25/evt-047d3e67e2d6ba70dbf505dbe3181013.json",
+    "raw/2026-09-25/evt-0ac8ec046e8cbbc54c25e89fd9fb29e1.json",
+    "raw/2026-09-25/evt-0f48a2e76d68f925f825c3bf6f36edc6.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): TRK4",
+  "updated_at": "2026-11-29T16:30:35+00:00"
+}

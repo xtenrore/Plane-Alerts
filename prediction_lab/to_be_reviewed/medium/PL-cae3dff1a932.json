@@ -1,0 +1,23 @@
+{
+  "created_at": "2026-11-29T16:31:13+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "cae3dff1a932",
+  "id": "PL-cae3dff1a932",
+  "kind": "trajectory_changed",
+  "occurrences": 1,
+  "priority": "medium",
+  "repo_path": "prediction_lab/to_be_reviewed/medium/PL-cae3dff1a932.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "callsign": "THY1WL",
+    "case_id": "cancel-4baa90-20260925T082350Z",
+    "reason": "Cancellation occurred with route veto active even though new CPA remained inside radius; useful control against route_veto=false trajectory-change cases."
+  },
+  "source_files": [
+    "unchecked/2026-09-25/cancel-4baa90-20260925T082350Z.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (Cancellation occurred with route veto active even though new CPA remained inside radius; useful control against route_veto=false trajectory-change cases.): THY1WL",
+  "updated_at": "2026-11-29T16:31:13+00:00"
+}

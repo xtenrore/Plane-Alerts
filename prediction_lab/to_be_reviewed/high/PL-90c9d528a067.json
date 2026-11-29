@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:38+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "90c9d528a067",
+  "id": "PL-90c9d528a067",
+  "kind": "trajectory_changed",
+  "occurrences": 615,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-90c9d528a067.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "B734",
+    "callsign": "TWI417",
+    "case_id": "case-e90303edc755aab236f226e6",
+    "event_id": "evt-0550935ec8bb666a1dab773aadf51ea2",
+    "projected_closest_km": 49.309743926807066
+  },
+  "source_files": [
+    "raw/2026-09-25/evt-0550935ec8bb666a1dab773aadf51ea2.json",
+    "raw/2026-09-25/evt-08770247730b8c4c2a7a7e1c1c0ad72d.json",
+    "raw/2026-09-25/evt-0ef3b79945c4f714c741d3dc9a5606c2.json",
+    "raw/2026-09-25/evt-1ac49beeb191ce99f01a3f26aa94752c.json",
+    "raw/2026-09-25/evt-21fcca1a3f9fec01dd5fd41673091398.json",
+    "raw/2026-09-25/evt-33d53d86dae66b7fef6dbc9aef10691a.json",
+    "raw/2026-09-25/evt-3ceab02711a87cb8d5a6fadffd5c3d57.json",
+    "raw/2026-09-25/evt-4404f3d6098bd56b46ceeb634de50c6c.json",
+    "raw/2026-09-25/evt-44422bd727757b28c8384f229f288858.json",
+    "raw/2026-09-25/evt-498db222cdea47d316ba0693900f2040.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): TWI417",
+  "updated_at": "2026-11-29T16:30:38+00:00"
+}

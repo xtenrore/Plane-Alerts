@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:38+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "977d0358a73e",
+  "id": "PL-977d0358a73e",
+  "kind": "trajectory_changed",
+  "occurrences": 25,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-977d0358a73e.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "B736",
+    "callsign": "BRU784",
+    "case_id": "case-d4ef40f1fe4f0dbf81f12ea8",
+    "event_id": "evt-036238d3a9d1598da800061a1b5f977d",
+    "projected_closest_km": 62.65700278197406
+  },
+  "source_files": [
+    "raw/2026-09-25/evt-036238d3a9d1598da800061a1b5f977d.json",
+    "raw/2026-09-25/evt-0bf826d5015648bf8fe81310b4995217.json",
+    "raw/2026-09-25/evt-22247652a7c4c5848b86699aaba8a20b.json",
+    "raw/2026-09-25/evt-23e30502895da2648ce3fc37e3a76b3b.json",
+    "raw/2026-09-25/evt-28e6a94c08c4d2c1c4423c02f2cbb8ae.json",
+    "raw/2026-09-25/evt-4a46f62823db9b732fcf27d2dcb4ca07.json",
+    "raw/2026-09-25/evt-52baa4bc4632deb776b73fd434ff86e6.json",
+    "raw/2026-09-25/evt-565b9e518bd55c5b401ec8425de8fc16.json",
+    "raw/2026-09-25/evt-621c55fa00e5ce3f407dcceafad13de8.json",
+    "raw/2026-09-25/evt-69857b52931e40c526993de8ecccd06b.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): BRU784",
+  "updated_at": "2026-11-29T16:30:38+00:00"
+}

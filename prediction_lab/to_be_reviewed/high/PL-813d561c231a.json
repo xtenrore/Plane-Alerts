@@ -1,0 +1,33 @@
+{
+  "created_at": "2026-11-29T16:30:44+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "813d561c231a",
+  "id": "PL-813d561c231a",
+  "kind": "trajectory_changed",
+  "occurrences": 56,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-813d561c231a.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "C55B",
+    "callsign": "",
+    "case_id": "case-8c4b219563ac39e9ed3611c2",
+    "event_id": "evt-42c91802cb017edcf1b5f3f8456669c5"
+  },
+  "source_files": [
+    "raw/2026-09-27/bundle-519ccf9b80eb4f66acd9ab89-00034.ndjson",
+    "raw/2026-09-27/evt-0cafd8cd47f922f8ff472d499a3252ef.json",
+    "raw/2026-09-27/evt-2522a98468ccf62973e8678ed28cc196.json",
+    "raw/2026-09-27/evt-5ddf055afa0a029c4f0955262215e311.json",
+    "raw/2026-09-27/evt-61ea998bfd0c0d034913dc6a92db1fa6.json",
+    "raw/2026-09-27/evt-623c453d3a42ef0cf6a877bdb0062859.json",
+    "raw/2026-09-27/evt-8e7dfe31e9d542d1b018b5aa7051bae4.json",
+    "raw/2026-09-27/evt-a4b526cbabf30663b0b3a99671e3044a.json",
+    "raw/2026-09-27/evt-a93d274e1238dd8098347fb1fc451dee.json",
+    "raw/2026-09-27/evt-b74eed50f7a7d389cc841dae43325bb6.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): C55B",
+  "updated_at": "2026-11-29T16:30:44+00:00"
+}

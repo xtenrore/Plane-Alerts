@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:35+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "a9274b37a23a",
+  "id": "PL-a9274b37a23a",
+  "kind": "trajectory_changed",
+  "occurrences": 118,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-a9274b37a23a.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "E55P",
+    "callsign": "NJE437M",
+    "case_id": "case-4244a2af5eba7d6654394c9d",
+    "event_id": "evt-cd3fba7fd40d1cc5811127d7d93dcd91",
+    "projected_closest_km": 28.983563432445088
+  },
+  "source_files": [
+    "raw/2026-09-24/bundle-08824f7f1b47c1f428d9488c-01448.ndjson",
+    "raw/2026-09-24/bundle-a8613cf27f5a779d61f4808b-00651.ndjson",
+    "raw/2026-09-24/evt-046910953e54ef31ab7ca764206c56da.json",
+    "raw/2026-09-24/evt-1914d0b6105e1d44144dd1071f34f574.json",
+    "raw/2026-09-24/evt-258195627168e7774c418e76bee20983.json",
+    "raw/2026-09-27/evt-00d81570325919f4655b71f65c998398.json",
+    "raw/2026-09-27/evt-046d26f7ff3dcb6ec2ed2debb241c5ec.json",
+    "raw/2026-09-27/evt-09768fa8aef0e1c2d672ba40227cde5d.json",
+    "raw/2026-09-27/evt-0c0612e17c11d9e3d08270c028e0f2a1.json",
+    "raw/2026-09-27/evt-21cf9fe4e04186b9ffb582ee4739d955.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): NJE437M",
+  "updated_at": "2026-11-29T16:30:35+00:00"
+}

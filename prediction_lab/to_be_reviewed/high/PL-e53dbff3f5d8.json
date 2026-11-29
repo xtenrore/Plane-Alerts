@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:38+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "e53dbff3f5d8",
+  "id": "PL-e53dbff3f5d8",
+  "kind": "trajectory_changed",
+  "occurrences": 1068,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-e53dbff3f5d8.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "AT76",
+    "callsign": "MARTI41",
+    "case_id": "case-1618c5f86e92b81f1cb10f6a",
+    "event_id": "evt-0291e13079854e9e1812c76969b6a121",
+    "projected_closest_km": 90.78021847614762
+  },
+  "source_files": [
+    "raw/2026-09-25/evt-0291e13079854e9e1812c76969b6a121.json",
+    "raw/2026-09-25/evt-042f599a765a2349a00bcf6e9d472695.json",
+    "raw/2026-09-25/evt-0534c6728ad1ed1a37ec15840462537a.json",
+    "raw/2026-09-25/evt-11b23a2bdecc9f971676d8dfb37b46ae.json",
+    "raw/2026-09-25/evt-11c787239fcdcc53d8bcd8712b360156.json",
+    "raw/2026-09-25/evt-12e6bab30ce6a138ae964ceac6733951.json",
+    "raw/2026-09-25/evt-13363c0833af01be4996c3abb13d10eb.json",
+    "raw/2026-09-25/evt-149c011964aa86a30ca66c109a9596e8.json",
+    "raw/2026-09-25/evt-1800f902f56fc488ffc550a8aebcece9.json",
+    "raw/2026-09-25/evt-27c1f70da46e71a6c48b0201ab81b08d.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): MARTI41",
+  "updated_at": "2026-11-29T16:30:38+00:00"
+}

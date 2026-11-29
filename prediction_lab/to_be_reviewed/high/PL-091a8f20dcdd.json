@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:35+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "091a8f20dcdd",
+  "id": "PL-091a8f20dcdd",
+  "kind": "trajectory_changed",
+  "occurrences": 3965,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-091a8f20dcdd.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "UNKNOWN",
+    "callsign": "KAYI0002",
+    "case_id": "case-397ce79e8d5bec4da0b9b862",
+    "event_id": "evt-85dd047fa077a58b45bd234d89743834",
+    "projected_closest_km": 89.10547554648778
+  },
+  "source_files": [
+    "raw/2026-09-24/bundle-0068be5738ff658f16d116b2-01887.ndjson",
+    "raw/2026-09-24/bundle-051274f72f0af72bbed9e8f3-01984.ndjson",
+    "raw/2026-09-24/bundle-066fe5d243ff846d987b7ad0-01945.ndjson",
+    "raw/2026-09-24/bundle-08824f7f1b47c1f428d9488c-01448.ndjson",
+    "raw/2026-09-24/bundle-0f76968d107af8f10417bd78-01814.ndjson",
+    "raw/2026-09-24/bundle-38d5f8b6771c711dcff710bd-02000.ndjson",
+    "raw/2026-09-24/bundle-538f9ba87d746fa644d463e1-02000.ndjson",
+    "raw/2026-09-24/bundle-69130295047be428a04e4f77-01995.ndjson",
+    "raw/2026-09-24/bundle-715b98239c9c75a17a50e4dc-01971.ndjson",
+    "raw/2026-09-24/bundle-a8613cf27f5a779d61f4808b-00651.ndjson"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): KAYI0002",
+  "updated_at": "2026-11-29T16:30:35+00:00"
+}

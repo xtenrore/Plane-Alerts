@@ -1,0 +1,29 @@
+{
+  "created_at": "2026-11-29T16:30:48+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "f553d9af58cb",
+  "id": "PL-f553d9af58cb",
+  "kind": "trajectory_changed",
+  "occurrences": 56,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-f553d9af58cb.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "G280",
+    "callsign": "UAG78D",
+    "case_id": "case-6eae6afb2d061b5b92e1364b",
+    "event_id": "evt-a0134e437bda221b313780f8b05eab0b",
+    "projected_closest_km": 50.42446398174467
+  },
+  "source_files": [
+    "raw/2026-09-28/bundle-74ab9d57f3b8f126978121a6-02000.ndjson",
+    "raw/2026-09-28/bundle-f2dc2939459ccd86d8c43bfb-01967.ndjson",
+    "raw/2026-09-30/bundle-453ee28af44d348ead10711a-02000.ndjson",
+    "raw/2026-09-30/bundle-65da6392ace771156a0b2b64-02000.ndjson",
+    "raw/2026-09-30/bundle-f57b9e49f3d12be437cf62c7-02000.ndjson"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): UAG78D",
+  "updated_at": "2026-11-29T16:30:48+00:00"
+}

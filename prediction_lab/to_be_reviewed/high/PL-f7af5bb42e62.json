@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:35+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "f7af5bb42e62",
+  "id": "PL-f7af5bb42e62",
+  "kind": "trajectory_changed",
+  "occurrences": 769,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-f7af5bb42e62.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "B744",
+    "callsign": "ICL901",
+    "case_id": "case-4ae3e2e806b482461d357e41",
+    "event_id": "evt-f52d4332bd04b623854c69d83bedd2c8",
+    "projected_closest_km": 48.93370590731052
+  },
+  "source_files": [
+    "raw/2026-09-24/bundle-0068be5738ff658f16d116b2-01887.ndjson",
+    "raw/2026-09-24/bundle-051274f72f0af72bbed9e8f3-01984.ndjson",
+    "raw/2026-09-24/bundle-715b98239c9c75a17a50e4dc-01971.ndjson",
+    "raw/2026-09-24/evt-0a757f39e6e6c62bf5bd7f9ab51cec4f.json",
+    "raw/2026-09-24/evt-0c3e96eecaa958b5bf66e0d26719bfc2.json",
+    "raw/2026-09-24/evt-0ce30b6957bc6b50e2cc0b5625c00ed5.json",
+    "raw/2026-09-24/evt-0d33222ec5429ea3621147e2aae5000c.json",
+    "raw/2026-09-24/evt-17de5da89bf3f3807a01d96bf972ae76.json",
+    "raw/2026-09-24/evt-196d83563b56686c4a1952cf89fc2cd6.json",
+    "raw/2026-09-24/evt-1dc1b0a94f1b0de4f5c71bb31a4b391e.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): ICL901",
+  "updated_at": "2026-11-29T16:30:35+00:00"
+}

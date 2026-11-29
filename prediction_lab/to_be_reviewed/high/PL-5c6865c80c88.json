@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:48+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "5c6865c80c88",
+  "id": "PL-5c6865c80c88",
+  "kind": "trajectory_changed",
+  "occurrences": 93,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-5c6865c80c88.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "CRJ7",
+    "callsign": "TUG3207",
+    "case_id": "case-acaa6119285e72e6e064796b",
+    "event_id": "evt-f07fc0f3d8cfead429807e0eed72f916",
+    "projected_closest_km": 18.02334656428493
+  },
+  "source_files": [
+    "raw/2026-09-28/bundle-36b549be5656f652740188b9-02000.ndjson",
+    "raw/2026-09-28/evt-0271f9ad2084ab1a475b9fdd84f1c4ad.json",
+    "raw/2026-09-28/evt-029426c450ee8a384a74f4ae2c05a8e6.json",
+    "raw/2026-09-28/evt-0623f56614466f684f65f40cf1423e9d.json",
+    "raw/2026-09-28/evt-095587530fa6dc3916f691b1b93d256c.json",
+    "raw/2026-09-28/evt-09c6ad4633ef1163ba13075e3954965d.json",
+    "raw/2026-09-28/evt-2bbb411b91bd7d840b619a0582a5e11a.json",
+    "raw/2026-09-28/evt-2bd909162018d04109ed1a4df0e61d29.json",
+    "raw/2026-09-28/evt-329965d45d43aff08facf996a239949e.json",
+    "raw/2026-09-28/evt-3541b1e6745800206ab5824db3e0deb1.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): TUG3207",
+  "updated_at": "2026-11-29T16:30:48+00:00"
+}

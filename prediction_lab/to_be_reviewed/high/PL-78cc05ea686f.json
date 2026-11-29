@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:36+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "78cc05ea686f",
+  "id": "PL-78cc05ea686f",
+  "kind": "trajectory_changed",
+  "occurrences": 52,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-78cc05ea686f.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "CL30",
+    "callsign": "TCSPL",
+    "case_id": "case-2d0a7996af6c81c59fac8197",
+    "event_id": "evt-79f4572824703666db18bc32a72d8093",
+    "projected_closest_km": 46.30563974909163
+  },
+  "source_files": [
+    "raw/2026-09-24/bundle-a8613cf27f5a779d61f4808b-00651.ndjson",
+    "raw/2026-09-24/evt-01bc76136cb94fae2cea096278ecc1c3.json",
+    "raw/2026-09-27/evt-175a88313f09cf3b5f73d8cd84db3a29.json",
+    "raw/2026-09-27/evt-1a3498d94ec9d13f83ff1f818af2ec19.json",
+    "raw/2026-09-27/evt-303f77bec4dafa1e7b8d0f97ad65702a.json",
+    "raw/2026-09-27/evt-395ad1a5eed68c6514486dd51b03d98c.json",
+    "raw/2026-09-27/evt-3a1e480c9932ea7d21eb5df52efccee9.json",
+    "raw/2026-09-27/evt-40c71397d9e14e684bb1293f4cd98fdc.json",
+    "raw/2026-09-27/evt-44cbb82cc650a45a7b870b370331d483.json",
+    "raw/2026-09-27/evt-50b93ff9abe0c21c47ff5b0e54dc5938.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): TCSPL",
+  "updated_at": "2026-11-29T16:30:36+00:00"
+}

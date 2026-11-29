@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:38+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "b84f9538a69e",
+  "id": "PL-b84f9538a69e",
+  "kind": "trajectory_changed",
+  "occurrences": 146,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-b84f9538a69e.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "FA8X",
+    "callsign": "KOC02",
+    "case_id": "case-ee4b6d9584b6aa0de79cbe71",
+    "event_id": "evt-0480bedb6face68670d265b6f07ae5fb",
+    "projected_closest_km": 75.81894464309302
+  },
+  "source_files": [
+    "raw/2026-09-25/evt-0480bedb6face68670d265b6f07ae5fb.json",
+    "raw/2026-09-25/evt-0980c62989326121fa2cd11b3e29ebef.json",
+    "raw/2026-09-25/evt-1329f1737f6c44c1368cb20c03ab8a74.json",
+    "raw/2026-09-25/evt-1b1c8f1167fbdf0cb33c2d866517c198.json",
+    "raw/2026-09-25/evt-20ecf4f24cf1573ae972c4c972d18a5c.json",
+    "raw/2026-09-25/evt-2d8d8fbb628876722615f39ef82f808c.json",
+    "raw/2026-09-25/evt-32c165195e5ff17b6dd332c829cd8be5.json",
+    "raw/2026-09-25/evt-3bcd9bc1d4c10eb92847989ab8890de7.json",
+    "raw/2026-09-25/evt-7616f7d0b6a0f31ed2b7a799ffee3f54.json",
+    "raw/2026-09-25/evt-883bebb3b933f7cc0fa4818508435b57.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): KOC02",
+  "updated_at": "2026-11-29T16:30:38+00:00"
+}

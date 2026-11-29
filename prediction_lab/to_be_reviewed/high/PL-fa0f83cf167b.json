@@ -1,0 +1,34 @@
+{
+  "created_at": "2026-11-29T16:30:38+00:00",
+  "false_unhelpful_check": null,
+  "fingerprint": "fa0f83cf167b",
+  "id": "PL-fa0f83cf167b",
+  "kind": "trajectory_changed",
+  "occurrences": 414,
+  "priority": "high",
+  "repo_path": "prediction_lab/to_be_reviewed/high/PL-fa0f83cf167b.json",
+  "root_cause_hypothesis": "",
+  "sample_record": {
+    "aircraft_type": "CRJ2",
+    "callsign": "HYP022",
+    "case_id": "case-123bc5587ee676e11efdc0b2",
+    "event_id": "evt-0069d7654e783374504df2a5a5c077bd",
+    "projected_closest_km": 6.356062421853625
+  },
+  "source_files": [
+    "raw/2026-09-25/evt-0069d7654e783374504df2a5a5c077bd.json",
+    "raw/2026-09-25/evt-03cd7b5d9b0592663c7f0328c31839b2.json",
+    "raw/2026-09-25/evt-0c8458251f0971885750f38261d824a8.json",
+    "raw/2026-09-25/evt-11029e60345a08de841cf84401457d22.json",
+    "raw/2026-09-25/evt-17ec7cfa635b814d4096a640c1c61148.json",
+    "raw/2026-09-25/evt-183689a0b89c76601417fa8b81654fac.json",
+    "raw/2026-09-25/evt-1d1b0a7eadef1659f8e1eb2338e20eb5.json",
+    "raw/2026-09-25/evt-25640d77535d59d9194650be01c22673.json",
+    "raw/2026-09-25/evt-300198446ca5c0d08745dfa0a5b42c31.json",
+    "raw/2026-09-25/evt-3124c82e22e3c56ed10e9269210afe8a.json"
+  ],
+  "status": "waiting",
+  "suspected_files": [],
+  "title": "Trajectory shift (ETA/CPA drift): HYP022",
+  "updated_at": "2026-11-29T16:30:38+00:00"
+}
