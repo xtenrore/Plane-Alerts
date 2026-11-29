@@ -7,6 +7,7 @@ HMAC-signed session cookie. The password is NEVER stored in or exposed to the fr
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -29,6 +30,14 @@ from app.private_ai_ops_v63.key_router import (
     DEFAULT_PROVIDER_ORDER,
     MultiProviderKeyPool,
     RECOMMENDED_MODELS_BY_PROVIDER,
+)
+from app.private_ai_ops_v63.settings_store import (
+    get_effective_github_token,
+    load_ai_ops_settings,
+    public_ai_ops_settings,
+    save_ai_ops_settings,
+    should_trigger_auto_triage,
+    sync_schedule_to_github,
 )
 from app.version import VERSION
 
@@ -113,11 +122,8 @@ def _local_lab_root() -> pathlib.Path:
 
 
 def _github_token() -> str:
-    return (
-        os.environ.get("AI_OPS_GITHUB_TOKEN", "").strip()
-        or os.environ.get("GITHUB_TOKEN", "").strip()
-        or os.environ.get("GH_TOKEN", "").strip()
-    )
+    tok, _ = get_effective_github_token(_local_lab_root())
+    return tok
 
 
 async def _fetch_queue_from_github_or_local() -> tuple[dict[str, Any], str]:
@@ -169,10 +175,10 @@ async def _dispatch_github_workflow(inputs: dict[str, str]) -> dict[str, Any]:
     if not tok:
         return {
             "dispatched": False,
-            "mode": "queued_locally",
+            "mode": "token_required",
             "message": (
-                "No GITHUB_TOKEN/AI_OPS_GITHUB_TOKEN set on Railway; task saved locally. "
-                "Trigger `.github/workflows/private-ai-ops-v2.yml` in GitHub Actions or set AI_OPS_GITHUB_TOKEN for 1-click dispatch."
+                "No GitHub API Token saved yet. Paste a fine-grained GitHub PAT (with Actions: Write + Contents: Write) "
+                "in the 'GitHub API & Auto-Triage Schedule' box below and click Save Permanently."
             ),
         }
     url = f"https://api.github.com/repos/{_DEFAULT_REPO}/actions/workflows/private-ai-ops-v2.yml/dispatches"
@@ -194,8 +200,41 @@ async def _dispatch_github_workflow(inputs: dict[str, str]) -> dict[str, Any]:
         "dispatched": False,
         "mode": "dispatch_error",
         "status_code": resp.status_code,
-        "message": f"GitHub Actions dispatch returned HTTP {resp.status_code}",
+        "message": f"GitHub Actions dispatch returned HTTP {resp.status_code}. Check that your token has Actions: Write permission.",
     }
+
+
+async def run_auto_triage_scheduler_tick(lab_root: pathlib.Path | None = None) -> bool:
+    """Single tick for daily auto-triage (default 00:00 GMT+3); returns True if dispatched."""
+    root = lab_root or _local_lab_root()
+    cfg = load_ai_ops_settings(root)
+    due, local_date = should_trigger_auto_triage(cfg)
+    if not due:
+        return False
+    provider = str(cfg.get("auto_triage_provider") or "openrouter")
+    model = str(cfg.get("auto_triage_model") or "")
+    res = await _dispatch_github_workflow(
+        {"mode": "triage", "task_id": "", "provider": provider, "model": model}
+    )
+    status_msg = f"dispatched ({provider}/{model})" if res.get("dispatched") else str(res.get("message") or "skipped")
+    save_ai_ops_settings(
+        {"last_auto_triage_date": local_date, "last_auto_triage_status": status_msg},
+        lab_root=root,
+    )
+    logger.info("ai_ops_daily_auto_triage date=%s dispatched=%s provider=%s model=%s", local_date, res.get("dispatched"), provider, model)
+    return bool(res.get("dispatched"))
+
+
+async def ai_ops_scheduler_loop() -> None:
+    """Background loop checking every 60s whether the user's configured daily auto-triage time is due."""
+    while True:
+        try:
+            await run_auto_triage_scheduler_tick()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("ai_ops_scheduler_tick_error err=%s", type(exc).__name__)
+        await asyncio.sleep(60.0)
 
 
 class LoginPayload(BaseModel):
@@ -214,8 +253,18 @@ class ManualModePayload(BaseModel):
 
 class OpsActionPayload(BaseModel):
     action: str = Field(..., pattern="^(triage|resume|backup)$")
-    provider: str = Field(default="openrouter", max_length=32)
+    provider: str = Field(default="", max_length=32)
     model: str = Field(default="", max_length=128)
+
+
+class SettingsUpdatePayload(BaseModel):
+    github_token: str | None = Field(default=None, max_length=512)
+    clear_github_token: bool = False
+    auto_triage_enabled: bool | None = None
+    auto_triage_time: str | None = Field(default=None, max_length=10)
+    auto_triage_tz_offset: str | None = Field(default=None, max_length=10)
+    auto_triage_provider: str | None = Field(default=None, max_length=32)
+    auto_triage_model: str | None = Field(default=None, max_length=128)
 
 
 @router.get("/ai-ops", response_class=HTMLResponse)
@@ -272,17 +321,40 @@ async def ai_ops_logout(response: Response) -> dict[str, Any]:
 async def ai_ops_overview() -> dict[str, Any]:
     queue, source = await _fetch_queue_from_github_or_local()
     pool = MultiProviderKeyPool.from_env()
+    pub_settings = public_ai_ops_settings(_local_lab_root())
     return {
         "version": VERSION,
         "ai_ops_version": PRIVATE_AI_OPS_VERSION,
         "repository": _DEFAULT_REPO,
         "data_branch": DATA_BRANCH_NAME,
         "queue_source": source,
-        "github_dispatch_ready": bool(_github_token()),
+        "github_dispatch_ready": bool(pub_settings["github_token_configured"]),
+        "settings": pub_settings,
         "queue": queue,
         "provider_pool": pool.health_summary(),
         "provider_order": list(DEFAULT_PROVIDER_ORDER),
         "recommended_models": RECOMMENDED_MODELS_BY_PROVIDER,
+    }
+
+
+@router.post("/ai-ops/api/settings", dependencies=[Depends(require_ai_ops_admin)])
+async def ai_ops_save_settings_endpoint(payload: SettingsUpdatePayload) -> dict[str, Any]:
+    updates = payload.model_dump(exclude_none=True, exclude={"github_token", "clear_github_token"})
+    try:
+        pub = save_ai_ops_settings(
+            updates,
+            github_token=payload.github_token,
+            clear_github_token=payload.clear_github_token,
+            lab_root=_local_lab_root(),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    tok = _github_token()
+    synced = await sync_schedule_to_github(pub, token=tok, repo=_DEFAULT_REPO) if tok else False
+    return {
+        "ok": True,
+        "settings": pub,
+        "github_schedule_synced": synced,
     }
 
 
@@ -323,15 +395,18 @@ async def ai_ops_mark_manual(payload: ManualModePayload) -> dict[str, Any]:
 
 @router.post("/ai-ops/api/trigger", dependencies=[Depends(require_ai_ops_admin)])
 async def ai_ops_trigger_action(payload: OpsActionPayload) -> dict[str, Any]:
+    pub = public_ai_ops_settings(_local_lab_root())
+    provider = (payload.provider or pub["auto_triage_provider"] or "openrouter").lower().strip()
+    model = (payload.model or pub["auto_triage_model"] or "").strip()
     dispatch = await _dispatch_github_workflow(
         {
             "mode": payload.action,
             "task_id": "",
-            "provider": payload.provider.lower().strip(),
-            "model": payload.model.strip(),
+            "provider": provider,
+            "model": model,
         }
     )
-    return {"ok": True, "action": payload.action, "dispatch": dispatch}
+    return {"ok": True, "action": payload.action, "provider": provider, "model": model, "dispatch": dispatch}
 
 
 @router.get("/ai-ops/api/transfer-manifest", dependencies=[Depends(require_ai_ops_admin)])

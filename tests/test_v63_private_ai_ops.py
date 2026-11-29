@@ -321,3 +321,83 @@ def test_ai_ops_dashboard_secure_httponly_cookie_auth(monkeypatch: pytest.Monkey
     assert manifest.status_code == 200
     assert manifest.json()["provider_key_counts"]["openrouter"] == 29
     assert "or_key_1" not in manifest.text
+
+
+def test_ai_ops_persistent_github_token_and_daily_gmt3_auto_triage_schedule(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import datetime, timezone
+    from app.private_ai_ops_v63.settings_store import (
+        get_effective_github_token,
+        public_ai_ops_settings,
+        save_ai_ops_settings,
+        settings_file_path,
+        should_trigger_auto_triage,
+    )
+
+    monkeypatch.setattr(settings, "admin_password", "super-secret-gh-pass")
+    monkeypatch.setenv("PREDICTION_LAB_ROOT", str(tmp_path))
+
+    # Default schedule is 00:00 GMT+3 (+03:00)
+    pub0 = public_ai_ops_settings(tmp_path)
+    assert pub0["auto_triage_enabled"] is True
+    assert pub0["auto_triage_time"] == "00:00"
+    assert pub0["auto_triage_tz_offset"] == "+03:00"
+
+    # 20:59 UTC = 23:59 GMT+3 -> not due yet
+    due_before, _ = should_trigger_auto_triage(pub0, now_utc=datetime(2026, 11, 29, 20, 59, tzinfo=timezone.utc))
+    assert due_before is False
+    # 21:00 UTC = 00:00 GMT+3 (next local day 2026-11-30) -> due!
+    due_at, local_date = should_trigger_auto_triage(pub0, now_utc=datetime(2026, 11, 29, 21, 0, tzinfo=timezone.utc))
+    assert due_at is True
+    assert local_date == "2026-11-30"
+    # After recording last_auto_triage_date, must not fire twice on the same day
+    pub_ran = dict(pub0, last_auto_triage_date=local_date)
+    due_again, _ = should_trigger_auto_triage(pub_ran, now_utc=datetime(2026, 11, 29, 21, 5, tzinfo=timezone.utc))
+    assert due_again is False
+
+    # Saving GitHub token encrypts it at rest and never leaks plaintext in file or API
+    pub1 = save_ai_ops_settings(
+        {
+            "auto_triage_provider": "gemini",
+            "auto_triage_model": "gemini-4-neon",
+            "auto_triage_time": "00:00",
+            "auto_triage_tz_offset": "+03:00",
+        },
+        github_token="github_pat_11ABCDEF9999SECRET",
+        lab_root=tmp_path,
+    )
+    assert pub1["github_token_configured"] is True
+    assert pub1["github_token_source"] == "dashboard_saved"
+    assert "github_pat_11ABCDEF9999SECRET" not in json.dumps(pub1)
+    assert "github_pat_11ABCDEF9999SECRET" not in settings_file_path(tmp_path).read_text(encoding="utf-8")
+
+    tok, src = get_effective_github_token(tmp_path)
+    assert tok == "github_pat_11ABCDEF9999SECRET"
+    assert src == "dashboard_saved"
+
+    # API endpoint requires auth, persists changes, and clears token cleanly
+    app = FastAPI()
+    app.include_router(ai_ops_router)
+    client = TestClient(app)
+    assert client.post("/ai-ops/api/settings", json={"auto_triage_provider": "groq"}).status_code == 401
+
+    assert client.post("/ai-ops/api/login", json={"password": "super-secret-gh-pass"}).status_code == 200
+    resp = client.post(
+        "/ai-ops/api/settings",
+        json={
+            "auto_triage_provider": "mistral",
+            "auto_triage_model": "mistral-large-4",
+            "auto_triage_time": "01:30",
+            "auto_triage_tz_offset": "+03:00",
+            "clear_github_token": True,
+        },
+    )
+    assert resp.status_code == 200
+    s_out = resp.json()["settings"]
+    assert s_out["auto_triage_provider"] == "mistral"
+    assert s_out["auto_triage_model"] == "mistral-large-4"
+    assert s_out["auto_triage_time"] == "01:30"
+    assert s_out["github_token_configured"] is False
+
