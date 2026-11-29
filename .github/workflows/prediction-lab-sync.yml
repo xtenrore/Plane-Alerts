@@ -26,9 +26,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      PROJECT_ID: 167a00b7-c56c-4cbb-9f24-3daded12443c
-      ENVIRONMENT_ID: 092b0d8c-cfd9-44d4-9f25-64795ea634d6
-      MAIN_SERVICE_ID: af7f738d-0a49-4b86-a96a-86cf22f1b4db
+      PROJECT_ID: 9ac53449-aaa8-4076-b836-6458aceff169
+      ENVIRONMENT_ID: 04f8c510-2ac1-4691-8d5e-594597e1bc74
+      MAIN_SERVICE_ID: e3f7819f-ad54-4c1a-b298-7a2663f22276
       RAILWAY_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
       MAX_FILES: "500"
       MAX_BYTES: "26214400"
@@ -77,12 +77,12 @@ jobs:
           resolved = None
           try:
               projs = [e["node"] for e in (gql("api", "query{projects{edges{node{id name environments{edges{node{id name}}}services{edges{node{id name}}}}}}}").get("projects") or {}).get("edges", []) if e.get("node")]
-              p = next((x for x in projs if x["id"] == pref_p), None) or next((x for x in projs if "ai-ops" not in x["name"].lower()), None)
+              p = next((x for x in projs if x.get("id") == pref_p), None) or next((x for x in projs if "ai-ops" not in (x.get("name") or "").lower()), None)
               if p:
                   envs = [e["node"] for e in (p.get("environments") or {}).get("edges", []) if e.get("node")]
-                  svcs = [s["node"] for s in (p.get("services") or {}).get("edges", []) if s.get("node") and "ai-ops" not in s["name"].lower()]
-                  ev = next((x for x in envs if x["id"] == pref_e or x["name"].lower() == "production"), envs[0] if envs else None)
-                  sv = next((x for x in svcs if x["id"] == pref_s or "plane" in x["name"].lower()), svcs[0] if svcs else None)
+                  svcs = [s["node"] for s in (p.get("services") or {}).get("edges", []) if s.get("node") and "ai-ops" not in (s.get("name") or "").lower()]
+                  ev = next((x for x in envs if x.get("id") == pref_e or (x.get("name") or "").lower() == "production"), envs[0] if envs else None)
+                  sv = next((x for x in svcs if x.get("id") == pref_s or "plane" in (x.get("name") or "").lower()), svcs[0] if svcs else None)
                   if ev and sv:
                       resolved = ("api", p["id"], ev["id"], sv["id"])
           except Exception:
@@ -90,8 +90,8 @@ jobs:
           if resolved is None:
               pt = gql("project", "query{projectToken{projectId environmentId}}").get("projectToken") or {}
               pdata = gql("project", "query($id:String!){project(id:$id){services{edges{node{id name}}}}}", {"id": pt["projectId"]}).get("project") or {}
-              svcs = [s["node"] for s in (pdata.get("services") or {}).get("edges", []) if s.get("node") and "ai-ops" not in s["name"].lower()]
-              sv = next((x for x in svcs if x["id"] == pref_s or "plane" in x["name"].lower()), svcs[0] if svcs else None)
+              svcs = [s["node"] for s in (pdata.get("services") or {}).get("edges", []) if s.get("node") and "ai-ops" not in (s.get("name") or "").lower()]
+              sv = next((x for x in svcs if x.get("id") == pref_s or "plane" in (x.get("name") or "").lower()), svcs[0] if svcs else None)
               resolved = ("project", pt["projectId"], pt["environmentId"], sv["id"])
 
           mode, pid, eid, sid = resolved
@@ -100,6 +100,15 @@ jobs:
               "query($p:String!,$e:String!,$s:String!){variables(projectId:$p,environmentId:$e,serviceId:$s)}",
               {"p": pid, "e": eid, "s": sid},
           ).get("variables") or {}
+          if not variables.get("RAILWAY_PUBLIC_DOMAIN"):
+              doms = gql(
+                  mode,
+                  "query($p:String!,$e:String!,$s:String!){domains(projectId:$p,environmentId:$e,serviceId:$s){serviceDomains{domain}customDomains{domain}}}",
+                  {"p": pid, "e": eid, "s": sid},
+              ).get("domains") or {}
+              all_doms = (doms.get("customDomains") or []) + (doms.get("serviceDomains") or [])
+              if all_doms and all_doms[0].get("domain"):
+                  variables["RAILWAY_PUBLIC_DOMAIN"] = all_doms[0]["domain"]
           pathlib.Path("/tmp/plane-alerts-variables.json").write_text(json.dumps(variables), encoding="utf-8")
           PY
           fi
