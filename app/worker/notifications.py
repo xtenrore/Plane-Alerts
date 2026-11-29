@@ -80,22 +80,45 @@ def _camera_line(camera) -> str | None:
     return "📷 " + " · ".join(parts)
 
 
-def _conditions_line(environment) -> str | None:
+def _conditions_line(environment, altitude_m: float | None = None) -> str | None:
     if not environment:
         return None
+    from app.intelligence.contrails_v61 import should_display_contrail_on_alert
+
     solar = environment.get("solar")
     atm = environment.get("atmosphere")
     con = environment.get("contrail")
+    sky_adv = environment.get("sky_advisory")
     parts: list[str] = []
-    if solar:
+    if solar and getattr(solar, "lighting_relationship", "unknown") != "unknown":
         parts.append(escape(solar.lighting_relationship))
-    if atm:
+    if atm and getattr(atm, "heat_haze", "Unknown") != "Unknown":
         parts.append(f"Haze {escape(atm.heat_haze)}")
-    if con:
+    if sky_adv and sky_adv.visibility_probability_pct is not None and not sky_adv.weather_note:
+        parts.append(f"Sky vis ~{sky_adv.visibility_probability_pct}%")
+    if should_display_contrail_on_alert(altitude_m, con):
         parts.append(f"Contrail {escape(con.formation)}")
-    elif environment.get("upper_error"):
-        parts.append("Contrail uncertain")
     return "☀️ " + " · ".join(parts) if parts else None
+
+
+def _inline_advisory_lines(environment, camera) -> list[str]:
+    """Build non-blocking inline advisory notes rendered directly under the plane info line."""
+    notes: list[str] = []
+    if environment:
+        sky_adv = environment.get("sky_advisory")
+        if sky_adv and getattr(sky_adv, "inline_notes", None):
+            for note in sky_adv.inline_notes:
+                if note and note not in notes:
+                    notes.append(escape(note))
+        else:
+            low_h = environment.get("low_horizon_note")
+            if low_h:
+                notes.append(escape(str(low_h)))
+    if camera and getattr(camera, "low_light_advisory", ""):
+        escaped_ll = escape(camera.low_light_advisory)
+        if escaped_ll not in notes:
+            notes.append(escaped_ll)
+    return notes
 
 
 def _approach_text(
@@ -109,7 +132,7 @@ def _approach_text(
     observed_closest_km=None,
     prediction_changed=False,
 ) -> str:
-    """Build a compact glanceable Telegram alert."""
+    """Build a compact glanceable Telegram alert with inline weather/visibility/low-light notes."""
     title = {
         "prepare": "📡 <b>NEXT SHOT</b>",
         "camera_ready": "📷 <b>CAMERA READY</b>",
@@ -142,11 +165,17 @@ def _approach_text(
     )
     lines.append(_flight_status_line(ac, pred))
 
+    # Strict UI Rule: weather, cloud visibility %, low-horizon & low-light advisories
+    # appear as inline notes directly underneath the plane info—never hidden in a tab
+    # and never blocking an alert.
+    for adv_line in _inline_advisory_lines(environment, camera):
+        lines.append(adv_line)
+
     camera_text = _camera_line(camera)
     if camera_text:
         lines.append(camera_text)
 
-    conditions_text = _conditions_line(environment)
+    conditions_text = _conditions_line(environment, altitude_m=getattr(ac, "altitude", None))
     if conditions_text:
         lines.append(conditions_text)
 
@@ -213,27 +242,44 @@ async def _record_photo_snapshot(
     distance_km: float,
     notification_id: str,
     eta_seconds: float | None,
+    *,
+    cpa_km: float | None = None,
+    stage: str = "",
+    environment: dict | None = None,
 ) -> None:
     if not notification_id:
         return
+    from app.bot.flight_links import adsb_fi_url
+
     now = datetime.now(timezone.utc)
     observer = await _observer_coordinates(user_id)
+    sky_adv = environment.get("sky_advisory") if environment else None
+    providers = list(getattr(aircraft, "reporting_providers", None) or [])
+    if not providers and getattr(aircraft, "source_provider", None):
+        providers = [str(aircraft.source_provider)]
     values = {
         "user_id": user_id,
         "aircraft_icao24": aircraft.icao24 or "",
         "aircraft_type": aircraft.aircraft_type or aircraft.display_type or "",
         "callsign": aircraft.callsign or "",
         "distance_km": float(distance_km),
+        "cpa_km": float(cpa_km) if cpa_km is not None else float(distance_km),
+        "stage": stage,
         "altitude_m": aircraft.altitude,
         "speed_ms": aircraft.velocity,
+        "ground_speed_kt": getattr(aircraft, "ground_speed", None),
         "heading_deg": aircraft.heading,
         "vertical_rate_mps": getattr(aircraft, "vertical_rate_mps", None),
         "position_age_s": getattr(aircraft, "position_age_s", None),
+        "reporting_providers": providers,
+        "tracker_url": adsb_fi_url(callsign=aircraft.callsign, icao24=aircraft.icao24),
+        "sky_condition": getattr(sky_adv, "condition_label", None) if sky_adv else None,
+        "visibility_probability_pct": getattr(sky_adv, "visibility_probability_pct", None) if sky_adv else None,
         "latitude": aircraft.latitude,
         "longitude": aircraft.longitude,
         "eta_seconds": eta_seconds,
         "captured_at": now,
-        "expires_at": now + timedelta(hours=6),
+        "expires_at": now + timedelta(days=7),
     }
     if observer:
         values["observer_latitude"] = observer[0]
@@ -392,6 +438,9 @@ async def send_or_update_approach(
                 prediction.current_distance_km,
                 notification_id,
                 prediction.time_to_cpa_s,
+                cpa_km=prediction.projected_closest_km,
+                stage=stage,
+                environment=environment,
             )
 
         enqueue_notification_event(

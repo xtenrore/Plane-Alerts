@@ -19,7 +19,7 @@ from app.prediction_lab_files_v55 import _atomic_write, ensure_layout, root_path
 
 logger = logging.getLogger(__name__)
 
-RETENTION_DAYS = 35
+RETENTION_DAYS = max(7, int(os.getenv("PLANE_NOTIFICATION_RETENTION_DAYS", "21") or "21"))
 MIGRATION_STATE = "notification_volume_migration_v563.json"
 LEGACY_COLLECTION = "notification_history"
 LEGACY_ROUTE_COLLECTION = "flight_route_samples"

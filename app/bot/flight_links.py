@@ -1,13 +1,15 @@
-"""User-facing external aircraft tracking links.
+"""User-facing external aircraft tracking links (v6.1 unfiltered adsb.fi globe).
 
-Plane Alerts does not call Flightradar24 as a runtime data provider.  These
-helpers only build links that a Telegram user may choose to open.
+Switches primary aircraft tracking links from Flightradar24 (which hides LADD/PIA
+business jets such as GLEX and military/private aircraft) to `globe.adsb.fi`,
+keyed directly by ICAO24 hex when available with callsign search fallback.
 """
 from __future__ import annotations
 
 import re
 from urllib.parse import quote
 
+ADSB_FI_GLOBE_URL = "https://globe.adsb.fi"
 FLIGHTRADAR24_BASE_URL = "https://www.flightradar24.com"
 FLIGHTRADAR24_DATA_URL = f"{FLIGHTRADAR24_BASE_URL}/data"
 
@@ -23,19 +25,29 @@ def _clean_icao24(value: str | None) -> str:
     return raw if re.fullmatch(r"[0-9a-f]{6}", raw) else ""
 
 
-def flightradar24_url(*, callsign: str | None = None, icao24: str | None = None) -> str | None:
-    """Build the safest available Flightradar24 link for an aircraft.
+def adsb_fi_url(*, callsign: str | None = None, icao24: str | None = None) -> str | None:
+    """Build an unfiltered `globe.adsb.fi` tracking URL for an aircraft.
 
-    Flightradar24 supports live-flight URLs keyed by callsign.  An ICAO24 hex
-    address is useful in Flightradar24's Data search but is not itself a stable
-    live-flight URL slug, so ICAO-only observations fall back to the Data page
-    rather than fabricating an aircraft-specific URL.
+    Prefers exact ICAO24 hex (`?icao=<hex>`) so private/blocked business jets
+    (`GLEX`, LADD/PIA, military, hex-only frames) always resolve directly.
+    Falls back to `?find_callsign=<CALLSIGN>` when only a callsign is known
+    (e.g. historical `/next60` schedule forecasts).
     """
     clean_icao = _clean_icao24(icao24)
+    if clean_icao:
+        return f"{ADSB_FI_GLOBE_URL}/?icao={clean_icao}"
     clean_callsign = _clean_callsign(callsign)
+    if clean_callsign:
+        if re.fullmatch(r"[0-9A-F]{6}", clean_callsign):
+            return f"{ADSB_FI_GLOBE_URL}/?icao={clean_callsign.lower()}"
+        return f"{ADSB_FI_GLOBE_URL}/?find_callsign={quote(clean_callsign, safe='')}"
+    return None
 
-    # Some internal fallbacks use the ICAO24 address as the displayed callsign.
-    # Do not treat that value as a real Flightradar24 callsign deep-link.
+
+def flightradar24_url(*, callsign: str | None = None, icao24: str | None = None) -> str | None:
+    """Legacy FR24 helper retained for direct reference; v6.1 UI uses `adsb_fi_url`."""
+    clean_icao = _clean_icao24(icao24)
+    clean_callsign = _clean_callsign(callsign)
     if clean_callsign and clean_callsign.lower() != clean_icao:
         return f"{FLIGHTRADAR24_BASE_URL}/{quote(clean_callsign, safe='')}"
     if clean_icao:

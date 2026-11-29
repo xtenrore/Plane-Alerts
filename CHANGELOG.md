@@ -2,6 +2,18 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v6.1.0 — Spotting Intelligence, Seasonal `/next60`, Triage & Railway Storage Update
+
+- Recalibrated deterministic camera exposure (`app/intelligence/camera.py`, `app/photography/service.py`) to eliminate `Auto ISO` sky blowouts: models scene `EV100` + `+0.8 EV` backlit-belly compensation around a `1/2000s` baseline shutter floor (Canon EOS R7 + RF 200–800mm reference) and solves explicit manual 1/3-stop ISO with per-user `shutter_floor`, `clean_iso_ceiling`, and `ev_bias`.
+- Switched external aircraft tracking links from Flightradar24 to unfiltered `globe.adsb.fi/?icao=<hex>` (`app/bot/flight_links.py`) so LADD/PIA business jets (`GLEX`), military, and private frames resolve reliably.
+- Added persistent 360° (`1°` step) observer terrain horizon masks (`app/intelligence/terrain_horizon_v61.py`) backed by keyless AWS Terrarium DEM tiles, enforcing the 2 km urban mobility rule and adding non-blocking `<4.0°` low-horizon building advisories.
+- Added `0.1°`-cell cached multi-layer Open-Meteo cloud + NOAA `aviationweather.gov` METAR ceiling weather intelligence (`app/intelligence/weather_visibility_v61.py`), computing directional pass visibility % (accounting for aircraft below overcast ceilings) and rendering rain, fog, thunderstorm, cloud %, low-horizon, and low-light sensor-noise advisories inline directly underneath aircraft info without ever blocking alerts.
+- Integrated `GOOGLE_CONTRAILS_API_KEY` (`contrails.googleapis.com/v2/regions`) with an analytical Schmidt–Appleman Criterion (SAC) + Ice Supersaturation (`RHi >= 100%`) local fallback, upper-air cell prefetching, and `<FL200` contrail clutter suppression (`app/intelligence/contrails_v61.py`).
+- Added the **Your Advanced Settings** overview tab and explicit **Save Advanced Settings** persistence in `app/bot/profile_handlers.py`, plus optional free-text explanations with sanitized alert context snapshots on **Unsure** feedback reports (`app/bot/feedback.py`).
+- Built a standalone free `/next60` engine (`app/intelligence/next60_engine_v61.py`) combining nearby-airport ground/climb departures, far-out inbound regional arrivals, and a 28-day pass store (`next60_passes.sqlite3`) conditioned on IATA summer/winter season, wind/runway regime, and 7-day exponential half-life decay (zero paid AeroDataBox dependency).
+- Added code-driven deterministic Prediction Lab bug fingerprinting & priority scoring (`app/prediction_lab_triage_v61.py`, `app/admin/v36_routes.py`, `scripts/prediction_lab_pipeline.py`) that auto-promotes repeating bugs, `Unsure`/uncertain-reason reports, and solved-issue regressions to High/Critical Priority (`P1`/`P0`).
+- Added Railway Storage Optimization & Tiered Low-Storage Plane-Data Eviction Protocol (`app/storage_protocol_v61.py`) with compact breadcrumb quantization, 14-day track TTL + SQLite `incremental_vacuum`/`wal_checkpoint(TRUNCATE)`, and a 4-tier plane-data eviction ladder that strictly protects durable user/profile/feedback data.
+
 ## v6.0.1 — Main-Based Live Diagnostic & Verified Prediction Fixes
 
 - Pinned starting `main` (`d53535d95b910538341b724d0b1860d2eb049eef`) and verified concrete operational rollback (`1a7a88a733952cb30940503d7aa20672887b3c38`) and immutable community release rollback (`v5.5.3` / `9634344aaa81ec65fababe6c42842a55eafbed5b`).

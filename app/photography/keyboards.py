@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from app.bot.flight_links import flightradar24_url
+from app.bot.flight_links import adsb_fi_url
 from app.bot.keyboards import CB_FB_DISLIKE_PREFIX, CB_FB_LIKE_PREFIX
 
 PHOTO_CALLBACK_PREFIX = "photo:"
@@ -14,13 +14,13 @@ def notification_actions_keyboard(
     icao24: str | None = None,
     callsign: str | None = None,
 ) -> InlineKeyboardMarkup:
-    """Aircraft alert actions: Flightradar24, camera settings, and feedback."""
+    """Aircraft alert actions: adsb.fi live globe, camera settings, and feedback."""
     rows: list[list[InlineKeyboardButton]] = []
-    tracker_url = flightradar24_url(callsign=callsign, icao24=icao24)
+    tracker_url = adsb_fi_url(callsign=callsign, icao24=icao24)
     if tracker_url:
         rows.append([
             InlineKeyboardButton(
-                "Open in Flightradar24",
+                "Open in adsb.fi",
                 url=tracker_url,
             )
         ])

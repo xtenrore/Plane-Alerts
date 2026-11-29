@@ -83,8 +83,17 @@ async def cmd_spotting(update:Update,context:ContextTypes.DEFAULT_TYPE)->None:
             k,v=token.split("=",1); k=k.lower().strip(); v=v.strip()
             if k=="mode":
                 mode=_MODES.get(v.lower().replace("_","-")); spot["mode"]=mode if mode else spot.get("mode","Standard aviation"); errors.extend([] if mode else [token])
-            elif k in {"iso","maxiso"}:
-                try:spot["max_auto_iso"]=max(100,min(51200,int(v)))
+            elif k in {"iso","maxiso","cleaniso"}:
+                try:
+                    val_iso=max(100,min(51200,int(v)))
+                    spot["clean_iso_ceiling"]=val_iso
+                    spot["max_auto_iso"]=val_iso
+                except ValueError:errors.append(token)
+            elif k in {"shutter","shutterfloor"}:
+                try:spot["shutter_floor"]=max(250,min(8000,int(v.lstrip("1/"))))
+                except ValueError:errors.append(token)
+            elif k in {"ev","evbias"}:
+                try:spot["ev_bias"]=round(max(-2.0,min(2.0,float(v))),2)
                 except ValueError:errors.append(token)
             elif k in {"approach","ready","photo","contrail","moon","solar"}:
                 val=_bool(v)
@@ -94,8 +103,8 @@ async def cmd_spotting(update:Update,context:ContextTypes.DEFAULT_TYPE)->None:
             else:errors.append(token)
         await preferences_col().update_one({"user_id":user.id},{"$set":{"spotting":spot}},upsert=True)
         if errors:await msg.reply_text("Ignored invalid setting(s): "+", ".join(escape(x,quote=True) for x in errors),parse_mode=ParseMode.HTML)
-    defaults={"mode":"Standard aviation","max_auto_iso":1600,"approach_alerts":True,"camera_ready_alerts":True,"photo_now_alerts":True,"contrail_alerts":True,"moon_crossing_alerts":True,"solar_crossing_alerts":False,"min_confidence":"Low"}; defaults.update(spot)
-    await msg.reply_text("🎯 <b>Spotting Mode settings</b>\n"+f"Mode: <b>{escape(str(defaults['mode']))}</b>\nMax Auto ISO: <b>{defaults['max_auto_iso']}</b>\nMin trajectory confidence: <b>{defaults['min_confidence']}</b>\n\n"+f"Approach: {'on' if defaults['approach_alerts'] else 'off'} · Camera ready: {'on' if defaults['camera_ready_alerts'] else 'off'} · PHOTO NOW: {'on' if defaults['photo_now_alerts'] else 'off'}\n"+f"Contrail: {'on' if defaults['contrail_alerts'] else 'off'} · Moon crossing: {'on' if defaults['moon_crossing_alerts'] else 'off'} · Solar crossing: {'on' if defaults['solar_crossing_alerts'] else 'off'}\n\n"+"Change with: <code>/spotting mode=maximum-detail iso=1600 confidence=medium photo=on moon=on solar=off</code>\nModes: standard, maximum-detail, prop-blur, night, silhouette, contrail, emergency.\n\n☀️ Solar-crossing alerts are off by default and always include solar-viewing safety guidance.",parse_mode=ParseMode.HTML)
+    defaults={"mode":"Standard aviation","clean_iso_ceiling":spot.get("max_auto_iso",3200),"shutter_floor":2000,"ev_bias":0.0,"approach_alerts":True,"camera_ready_alerts":True,"photo_now_alerts":True,"contrail_alerts":True,"moon_crossing_alerts":True,"solar_crossing_alerts":False,"min_confidence":"Low"}; defaults.update(spot)
+    await msg.reply_text("🎯 <b>Spotting Mode settings (Manual Exposure v6.1)</b>\n"+f"Mode: <b>{escape(str(defaults['mode']))}</b>\nShutter floor: <b>1/{defaults['shutter_floor']}s</b> · Clean ISO ceiling: <b>ISO {defaults['clean_iso_ceiling']}</b> · EV bias: <b>{float(defaults['ev_bias']):+.1f} EV</b>\nMin trajectory confidence: <b>{defaults['min_confidence']}</b>\n\n"+f"Approach: {'on' if defaults['approach_alerts'] else 'off'} · Camera ready: {'on' if defaults['camera_ready_alerts'] else 'off'} · PHOTO NOW: {'on' if defaults['photo_now_alerts'] else 'off'}\n"+f"Contrail: {'on' if defaults['contrail_alerts'] else 'off'} · Moon crossing: {'on' if defaults['moon_crossing_alerts'] else 'off'} · Solar crossing: {'on' if defaults['solar_crossing_alerts'] else 'off'}\n\n"+"Change with: <code>/spotting mode=standard shutter=2000 iso=3200 ev=+0.3 confidence=medium</code>\nModes: standard, maximum-detail, prop-blur, night, silhouette, contrail, emergency.\n\n☀️ Solar-crossing alerts are off by default and always include solar-viewing safety guidance.",parse_mode=ParseMode.HTML)
 
 async def handle_photo_callback(update:Update,context:ContextTypes.DEFAULT_TYPE)->None:
     query=update.callback_query; user=update.effective_user

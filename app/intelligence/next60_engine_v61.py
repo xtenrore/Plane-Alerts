@@ -1,0 +1,726 @@
+"""Plane Alerts v6.1 Standalone `/next60` Departure, Arrival & Seasonal Route Engine.
+
+Replaces the legacy single-query `/next60` bottleneck (which truncated global route
+samples at `.limit(3000)` without spatial filtering) with a multi-layer, 100% free
+deterministic engine (no paid AeroDataBox dependency):
+
+1. **Layer B — Nearby Airport Ground/Taxi & Early-Climb Departures (10–40 min):**
+   Detects aircraft on ground or climbing out of nearby commercial airports via live
+   unfiltered ADS-B and matches their callsigns against historical pass corridors and
+   free `adsb.lol` origin/destination corridors.
+2. **Layer C — Far-Out Inbound Regional Arrivals (15–60 min):**
+   Identifies regional traffic 35–380 km out whose inbound corridor toward nearby
+   airports or overflight track crosses the user's alert zone within 60 minutes.
+3. **Layer D — 28-Day Seasonal & Runway-Config Pass Pattern Store (`next60_passes.sqlite3`):**
+   Learns recurring flight passes conditioned on **IATA summer/winter season**,
+   **live wind/runway-direction regime**, **weekday cadence**, and **7-day exponential
+   half-life decay** so daily runway flips and summer/winter route shifts adapt automatically.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import os
+import sqlite3
+import statistics
+import threading
+import time
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from app.aircraft.categories import AIRCRAFT_CATEGORIES, resolve_match_prefixes
+from app.config import settings
+from app.database import get_db
+from app.storage_protocol_v61 import STANDARD_PASS_RETENTION_DAYS
+from app.worker.geo import haversine, km_to_nautical_miles
+from .airport_repository import airport_repository
+from .route_history import normalize_flight_key, route_history_service
+from .trajectory import bearing_deg
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_ROOT = "/data/prediction_lab"
+PASS_LOOKBACK_DAYS = 28
+HALF_LIFE_DAYS = 7.0
+REGIONAL_ADSB_CACHE_TTL_S = 45.0
+
+_db_lock = threading.Lock()
+_adsb_cache: dict[tuple[float, float], tuple[float, list[Any]]] = {}
+_adsb_lock = asyncio.Lock()
+
+
+def _root_path() -> Path:
+    raw = os.getenv("PREDICTION_LAB_ROOT", DEFAULT_ROOT).strip() or DEFAULT_ROOT
+    return Path(raw)
+
+
+def pass_db_path() -> Path:
+    return _root_path() / "runtime" / "next60_passes.sqlite3"
+
+
+def route_db_path() -> Path:
+    return _root_path() / "runtime" / "route_history.sqlite3"
+
+
+def _region_cell(lat: float, lon: float) -> str:
+    return f"{round(float(lat) * 4) / 4:.2f}:{round(float(lon) * 4) / 4:.2f}"
+
+
+def _last_sunday(year: int, month: int) -> date:
+    if month == 12:
+        last_day = date(year, 12, 31)
+    else:
+        last_day = date(year, month + 1, 1) - timedelta(days=1)
+    offset = (last_day.weekday() + 1) % 7  # Sunday -> 0
+    return last_day - timedelta(days=offset)
+
+
+def iata_season(dt: datetime) -> str:
+    """Return `'summer'` or `'winter'` per IATA Northern Hemisphere schedule switch dates."""
+    utc_dt = dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    y = utc_dt.year
+    summer_start = datetime(y, 3, _last_sunday(y, 3).day, 1, 0, tzinfo=timezone.utc)
+    winter_start = datetime(y, 10, _last_sunday(y, 10).day, 1, 0, tzinfo=timezone.utc)
+    return "summer" if summer_start <= utc_dt < winter_start else "winter"
+
+
+def wind_runway_regime(wind_dir_deg: float | None, wind_speed_kmh: float | None) -> str:
+    """Bucket surface wind into runway-flow quadrants (`CALM`, `N`, `E`, `S`, `W`)."""
+    if wind_dir_deg is None or wind_speed_kmh is None or float(wind_speed_kmh) < 9.0:
+        return "CALM"
+    d = float(wind_dir_deg) % 360.0
+    if d >= 315.0 or d < 45.0:
+        return "N"
+    if d < 135.0:
+        return "E"
+    if d < 225.0:
+        return "S"
+    return "W"
+
+
+def _connect_pass_db() -> sqlite3.Connection:
+    path = pass_db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=5.0)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS next60_passes (
+            callsign TEXT NOT NULL,
+            utc_date TEXT NOT NULL,
+            region_cell TEXT NOT NULL,
+            observed_at REAL NOT NULL,
+            sod_seconds REAL NOT NULL,
+            weekday INTEGER NOT NULL,
+            iata_season TEXT NOT NULL,
+            wind_regime TEXT NOT NULL,
+            closest_km REAL NOT NULL,
+            pass_lat REAL NOT NULL,
+            pass_lon REAL NOT NULL,
+            track_deg REAL,
+            altitude_m REAL,
+            aircraft_type TEXT,
+            origin_icao TEXT,
+            dest_icao TEXT,
+            PRIMARY KEY (callsign, utc_date, region_cell)
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS next60_passes_region_idx ON next60_passes(region_cell, observed_at)")
+    return conn
+
+
+def record_observed_pass_sync(
+    *,
+    callsign: str,
+    observer_lat: float,
+    observer_lon: float,
+    pass_lat: float,
+    pass_lon: float,
+    closest_km: float,
+    observed_at: float,
+    track_deg: float | None = None,
+    altitude_m: float | None = None,
+    aircraft_type: str = "",
+    wind_regime: str = "CALM",
+    origin_icao: str = "",
+    dest_icao: str = "",
+) -> None:
+    """Upsert compact ~120B pass summary into `next60_passes.sqlite3` (keeps daily minimum CPA)."""
+    cs = normalize_flight_key(callsign)
+    if not cs or closest_km > 40.0:
+        return
+    dt = datetime.fromtimestamp(float(observed_at), timezone.utc)
+    utc_date = dt.date().isoformat()
+    sod = dt.hour * 3600.0 + dt.minute * 60.0 + dt.second
+    cell = _region_cell(observer_lat, observer_lon)
+    season = iata_season(dt)
+    try:
+        with _db_lock:
+            conn = _connect_pass_db()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO next60_passes(
+                        callsign, utc_date, region_cell, observed_at, sod_seconds, weekday,
+                        iata_season, wind_regime, closest_km, pass_lat, pass_lon, track_deg,
+                        altitude_m, aircraft_type, origin_icao, dest_icao
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(callsign, utc_date, region_cell) DO UPDATE SET
+                        observed_at=CASE WHEN excluded.closest_km <= next60_passes.closest_km THEN excluded.observed_at ELSE next60_passes.observed_at END,
+                        sod_seconds=CASE WHEN excluded.closest_km <= next60_passes.closest_km THEN excluded.sod_seconds ELSE next60_passes.sod_seconds END,
+                        closest_km=MIN(next60_passes.closest_km, excluded.closest_km),
+                        pass_lat=CASE WHEN excluded.closest_km <= next60_passes.closest_km THEN excluded.pass_lat ELSE next60_passes.pass_lat END,
+                        pass_lon=CASE WHEN excluded.closest_km <= next60_passes.closest_km THEN excluded.pass_lon ELSE next60_passes.pass_lon END,
+                        track_deg=COALESCE(excluded.track_deg, next60_passes.track_deg),
+                        altitude_m=COALESCE(excluded.altitude_m, next60_passes.altitude_m),
+                        aircraft_type=CASE WHEN excluded.aircraft_type <> '' THEN excluded.aircraft_type ELSE next60_passes.aircraft_type END,
+                        wind_regime=CASE WHEN excluded.wind_regime <> 'CALM' THEN excluded.wind_regime ELSE next60_passes.wind_regime END,
+                        origin_icao=CASE WHEN excluded.origin_icao <> '' THEN excluded.origin_icao ELSE next60_passes.origin_icao END,
+                        dest_icao=CASE WHEN excluded.dest_icao <> '' THEN excluded.dest_icao ELSE next60_passes.dest_icao END
+                    """,
+                    (
+                        cs,
+                        utc_date,
+                        cell,
+                        float(observed_at),
+                        round(sod, 1),
+                        int(dt.weekday()),
+                        season,
+                        str(wind_regime or "CALM"),
+                        round(float(closest_km), 3),
+                        round(float(pass_lat), 4),
+                        round(float(pass_lon), 4),
+                        round(float(track_deg), 1) if track_deg is not None else None,
+                        round(float(altitude_m), 0) if altitude_m is not None else None,
+                        str(aircraft_type or "").upper().strip(),
+                        str(origin_icao or "").upper().strip(),
+                        str(dest_icao or "").upper().strip(),
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+    except sqlite3.Error as exc:
+        logger.debug("next60_pass_record_failed error=%s", type(exc).__name__)
+
+
+def _cross_track_and_along_km(
+    orig_lat: float,
+    orig_lon: float,
+    dest_lat: float,
+    dest_lon: float,
+    obs_lat: float,
+    obs_lon: float,
+) -> tuple[float, float, float]:
+    """Return `(cross_track_km, along_track_km, total_leg_km)` from origin->dest to observer."""
+    r_km = 6371.0
+    total_km = haversine(orig_lat, orig_lon, dest_lat, dest_lon)
+    if total_km < 1.0:
+        return haversine(orig_lat, orig_lon, obs_lat, obs_lon), 0.0, total_km
+    d13 = haversine(orig_lat, orig_lon, obs_lat, obs_lon) / r_km
+    theta13 = math.radians(bearing_deg(orig_lat, orig_lon, obs_lat, obs_lon))
+    theta12 = math.radians(bearing_deg(orig_lat, orig_lon, dest_lat, dest_lon))
+    sin_xt = max(-1.0, min(1.0, math.sin(d13) * math.sin(theta13 - theta12)))
+    d_xt = math.asin(sin_xt)
+    cos_at = max(-1.0, min(1.0, math.cos(d13) / max(1e-6, math.cos(d_xt))))
+    d_at = math.acos(cos_at)
+    # Sign of along-track
+    heading_diff = abs((math.degrees(theta13) - math.degrees(theta12) + 180.0) % 360.0 - 180.0)
+    along_km = (-1.0 if heading_diff > 90.0 else 1.0) * d_at * r_km
+    return abs(d_xt * r_km), along_km, total_km
+
+
+def _circular_weighted_sod(samples: list[tuple[float, float]]) -> tuple[float, float]:
+    """Compute circular weighted mean time-of-day (seconds) and weighted spread (seconds)."""
+    total_w = sum(w for _, w in samples) or 1.0
+    sin_sum = sum(w * math.sin(2.0 * math.pi * (sod / 86400.0)) for sod, w in samples)
+    cos_sum = sum(w * math.cos(2.0 * math.pi * (sod / 86400.0)) for sod, w in samples)
+    angle = math.atan2(sin_sum / total_w, cos_sum / total_w)
+    mean_sod = (angle / (2.0 * math.pi)) * 86400.0
+    if mean_sod < 0:
+        mean_sod += 86400.0
+
+    diffs: list[float] = []
+    for sod, _ in samples:
+        delta = abs((sod - mean_sod + 43200.0) % 86400.0 - 43200.0)
+        diffs.append(delta)
+    spread = float(statistics.median(diffs)) if len(diffs) >= 3 else (max(diffs) if diffs else 0.0)
+    return mean_sod, spread
+
+
+def _load_spatial_route_passes_sync(
+    observer_lat: float,
+    observer_lon: float,
+    corridor_km: float,
+    cutoff_date: str,
+) -> list[dict[str, Any]]:
+    """Scan BOTH `next60_passes.sqlite3` and `route_history.sqlite3` with spatial bounding-box filter."""
+    results: dict[tuple[str, str], dict[str, Any]] = {}
+    cells = {
+        f"{(round(observer_lat * 4) / 4) + dlat:.2f}:{(round(observer_lon * 4) / 4) + dlon:.2f}"
+        for dlat in (-0.25, 0.0, 0.25)
+        for dlon in (-0.25, 0.0, 0.25)
+    }
+
+    # 1. Read compact 28-day pass store
+    pdb = pass_db_path()
+    if pdb.is_file():
+        try:
+            conn = sqlite3.connect(pdb, timeout=3.0)
+            try:
+                placeholders = ",".join("?" for _ in cells)
+                rows = conn.execute(
+                    f"""
+                    SELECT callsign, utc_date, sod_seconds, weekday, iata_season, wind_regime,
+                           closest_km, pass_lat, pass_lon, aircraft_type
+                    FROM next60_passes
+                    WHERE region_cell IN ({placeholders}) AND utc_date >= ?
+                    ORDER BY observed_at DESC
+                    """,
+                    (*sorted(cells), cutoff_date),
+                ).fetchall()
+                for cs, udate, sod, wday, seas, wreg, ckm, plat, plon, actype in rows:
+                    true_dist = haversine(observer_lat, observer_lon, float(plat), float(plon))
+                    if true_dist <= corridor_km:
+                        results[(str(cs), str(udate))] = {
+                            "callsign": str(cs),
+                            "utc_date": str(udate),
+                            "sod_seconds": float(sod),
+                            "weekday": int(wday),
+                            "iata_season": str(seas),
+                            "wind_regime": str(wreg),
+                            "closest_km": round(true_dist, 3),
+                            "aircraft_type": str(actype or ""),
+                        }
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass
+
+    # 2. Also harvest spatially matching passes from `route_history.sqlite3` (ordered by updated_at DESC!)
+    rdb = route_db_path()
+    if rdb.is_file():
+        lat_deg = corridor_km / 110.5
+        lon_deg = corridor_km / max(15.0, 111.32 * math.cos(math.radians(observer_lat)))
+        min_lat, max_lat = observer_lat - lat_deg, observer_lat + lat_deg
+        min_lon, max_lon = observer_lon - lon_deg, observer_lon + lon_deg
+        try:
+            conn = sqlite3.connect(rdb, timeout=3.0)
+            try:
+                tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "route_days" in tables:
+                    rows = conn.execute(
+                        """
+                        SELECT callsign, utc_date, aircraft_type, points_json
+                        FROM route_days
+                        WHERE utc_date >= ?
+                        ORDER BY updated_at DESC
+                        LIMIT 15000
+                        """,
+                        (cutoff_date,),
+                    ).fetchall()
+                    for cs, udate, actype, pts_json in rows:
+                        key = (str(cs).upper().strip(), str(udate))
+                        if not key[0] or key in results:
+                            continue
+                        try:
+                            pts = json.loads(str(pts_json or "[]"))
+                        except (ValueError, TypeError):
+                            continue
+                        best_d: float | None = None
+                        best_t: float | None = None
+                        for pt in pts:
+                            if not isinstance(pt, dict):
+                                continue
+                            plat = pt.get("lat")
+                            plon = pt.get("lon")
+                            pt_t = pt.get("t")
+                            if plat is None or plon is None or pt_t is None:
+                                continue
+                            flat, flon = float(plat), float(plon)
+                            if not (min_lat <= flat <= max_lat and min_lon <= flon <= max_lon):
+                                continue
+                            d = haversine(observer_lat, observer_lon, flat, flon)
+                            if d <= corridor_km and (best_d is None or d < best_d):
+                                best_d = d
+                                best_t = float(pt_t)
+                        if best_d is not None and best_t is not None:
+                            dt = datetime.fromtimestamp(best_t, timezone.utc)
+                            results[key] = {
+                                "callsign": key[0],
+                                "utc_date": key[1],
+                                "sod_seconds": dt.hour * 3600.0 + dt.minute * 60.0 + dt.second,
+                                "weekday": int(dt.weekday()),
+                                "iata_season": iata_season(dt),
+                                "wind_regime": "CALM",
+                                "closest_km": round(best_d, 3),
+                                "aircraft_type": str(actype or "").upper().strip(),
+                            }
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass
+
+    return list(results.values())
+
+
+def build_seasonal_learned_docs(
+    passes: list[dict[str, Any]],
+    *,
+    now: datetime,
+    active_wind_regime: str = "CALM",
+    max_horizon_s: float = 3600.0,
+) -> list[dict[str, Any]]:
+    """Produce season-, runway-wind-, and recency-weighted 0–60 min schedule forecasts."""
+    current_season = iata_season(now)
+    current_weekday = now.weekday()
+    by_callsign: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in passes:
+        cs = str(row.get("callsign") or "").strip().upper()
+        if cs:
+            by_callsign[cs].append(row)
+
+    docs: list[dict[str, Any]] = []
+    for callsign, items in by_callsign.items():
+        weighted_sod: list[tuple[float, float]] = []
+        distances: list[float] = []
+        distinct_days: set[str] = set()
+        ac_type = ""
+        season_matches = 0
+        wind_matches = 0
+
+        for item in items:
+            day_str = str(item.get("utc_date") or "")
+            if not day_str or day_str in distinct_days:
+                continue
+            distinct_days.add(day_str)
+            try:
+                age_days = max(1.0, float((now.date() - date.fromisoformat(day_str)).days))
+            except ValueError:
+                age_days = 14.0
+
+            # Exponential recency half-life (7 days) so route shifts adapt rapidly
+            weight = 0.5 ** (age_days / HALF_LIFE_DAYS)
+            if item.get("iata_season") == current_season:
+                weight *= 1.5
+                season_matches += 1
+            else:
+                weight *= 0.45  # Down-weight opposite IATA season!
+
+            item_wind = str(item.get("wind_regime") or "CALM")
+            if active_wind_regime != "CALM" and item_wind != "CALM":
+                if item_wind == active_wind_regime:
+                    weight *= 1.75
+                    wind_matches += 1
+                else:
+                    weight *= 0.55
+
+            if int(item.get("weekday", -1)) == current_weekday:
+                weight *= 1.35
+
+            weighted_sod.append((float(item["sod_seconds"]), weight))
+            distances.append(float(item["closest_km"]))
+            ac_type = ac_type or str(item.get("aircraft_type") or "")
+
+        total_support = sum(w for _, w in weighted_sod)
+        # Require either >=2 historical days OR strong recent same-weekday/same-season support
+        if len(distinct_days) < 2 and total_support < 0.95:
+            continue
+
+        pred_sod, spread_s = _circular_weighted_sod(weighted_sod)
+        if spread_s > 2700.0 and len(distinct_days) < 3:
+            continue
+
+        # Evaluate candidate day offsets (-1, 0, +1) around midnight wrap
+        midnight = datetime(now.year, now.month, now.day, tzinfo=timezone.utc)
+        best_cpa: datetime | None = None
+        best_horizon: float | None = None
+        for day_shift in (-1, 0, 1):
+            cand = midnight + timedelta(days=day_shift, seconds=pred_sod)
+            h_s = (cand - now).total_seconds()
+            if 0.0 <= h_s <= max_horizon_s:
+                best_cpa = cand
+                best_horizon = h_s
+                break
+        if best_cpa is None or best_horizon is None:
+            continue
+
+        conf = "Low"
+        if best_horizon <= 1800.0:
+            if len(distinct_days) >= 3 and spread_s <= 600.0:
+                conf = "High"
+            elif len(distinct_days) >= 2 and spread_s <= 1200.0:
+                conf = "Medium"
+
+        half_window = max(600.0, min(1800.0, spread_s + 300.0))
+        detail = f"Learned {current_season} pattern · {len(distinct_days)}d history"
+        if wind_matches:
+            detail += f" · {active_wind_regime}-wind corridor"
+        docs.append({
+            "callsign": callsign,
+            "aircraft_type": ac_type,
+            "predicted_cpa_at": best_cpa,
+            "window_start": best_cpa - timedelta(seconds=half_window),
+            "window_end": best_cpa + timedelta(seconds=half_window),
+            "prediction_horizon_s": round(best_horizon, 1),
+            "predicted_closest_km": round(float(statistics.median(distances)), 2),
+            "historical_days": len(distinct_days),
+            "historical_time_spread_s": round(spread_s, 1),
+            "confidence": conf,
+            "source": "seasonal_pattern",
+            "source_detail": detail,
+        })
+
+    docs.sort(key=lambda d: d["predicted_cpa_at"])
+    return docs
+
+
+async def _regional_live_aircraft(lat: float, lon: float, radius_km: float) -> list[Any]:
+    """Query regional ADS-B traffic (ground + airborne) with a 45s shared cache."""
+    key = (round(float(lat) * 4) / 4, round(float(lon) * 4) / 4)
+    now_m = time.monotonic()
+    async with _adsb_lock:
+        cached = _adsb_cache.get(key)
+        if cached and cached[0] > now_m:
+            return list(cached[1])
+    try:
+        from app.worker.monitor import get_provider_manager
+
+        radius_nm = min(220, max(85, int(km_to_nautical_miles(radius_km + 160.0))))
+        aircraft, _ = await asyncio.wait_for(
+            get_provider_manager().query_providers(latitude=lat, longitude=lon, radius_nm=radius_nm, provider_names=None),
+            timeout=3.5,
+        )
+    except Exception:
+        aircraft = []
+    async with _adsb_lock:
+        _adsb_cache[key] = (time.monotonic() + REGIONAL_ADSB_CACHE_TTL_S, list(aircraft))
+        while len(_adsb_cache) > 64:
+            _adsb_cache.pop(next(iter(_adsb_cache)))
+    return list(aircraft)
+
+
+def _matches_user_watch(ac_type: str, watched_prefixes: set[str]) -> bool:
+    if not watched_prefixes:
+        return True
+    code = (ac_type or "").strip().upper()
+    if not code:
+        return True  # keep unknown-type ground departures visible until type resolves
+    return any(code.startswith(p) for p in watched_prefixes)
+
+
+async def build_departure_and_arrival_docs(
+    *,
+    observer_lat: float,
+    observer_lon: float,
+    radius_km: float,
+    now: datetime,
+    known_pass_callsigns: dict[str, float],
+    watched_prefixes: set[str],
+) -> list[dict[str, Any]]:
+    """Discover upcoming passes from ground/taxiing departures at nearby airports & far-out arrivals."""
+    nearby_airports = airport_repository.nearby_runway_airports(
+        observer_lat,
+        observer_lon,
+        max_distance_km=95.0,
+        limit=8,
+    )
+    live_traffic = await _regional_live_aircraft(observer_lat, observer_lon, radius_km)
+    if not live_traffic:
+        return []
+
+    corridor_limit_km = radius_km + max(2.5, radius_km * 0.25)
+    candidates: list[dict[str, Any]] = []
+    route_lookup_budget = 6
+
+    for ac in live_traffic:
+        if not getattr(ac, "has_position", False):
+            continue
+        cs = normalize_flight_key(getattr(ac, "callsign", ""))
+        icao = str(getattr(ac, "icao24", "") or "").lower().strip()
+        ac_type = str(getattr(ac, "aircraft_type", "") or "").upper().strip()
+        if not _matches_user_watch(ac_type, watched_prefixes):
+            continue
+
+        ac_lat, ac_lon = float(ac.latitude), float(ac.longitude)
+        dist_obs_km = haversine(observer_lat, observer_lon, ac_lat, ac_lon)
+        alt_m = getattr(ac, "altitude", None)
+        gs_kt = float(getattr(ac, "ground_speed", None) or 0.0)
+        hdg = getattr(ac, "heading", None)
+
+        # Check if aircraft is on ground or early initial climb (<3,200 m) at a nearby airport
+        dep_airport = None
+        for ap in nearby_airports:
+            d_ap = haversine(ap.latitude_deg, ap.longitude_deg, ac_lat, ac_lon)
+            ap_elev = float(ap.elevation_m or 0.0)
+            is_ground = d_ap <= 6.5 and (alt_m is None or float(alt_m) <= ap_elev + 320.0)
+            is_early_climb = d_ap <= 22.0 and alt_m is not None and (ap_elev + 200.0) < float(alt_m) <= 3200.0 and gs_kt >= 110.0
+            if is_ground or is_early_climb:
+                dep_airport = (ap, is_ground, d_ap)
+                break
+
+        if dep_airport is not None and cs:
+            ap, is_ground, _ = dep_airport
+            ap_code = ap.iata_code or ap.gps_code or ap.ident
+            hist_cpa = known_pass_callsigns.get(cs)
+            est_cpa_km: float | None = hist_cpa
+            dest_label = ""
+
+            if est_cpa_km is None and route_lookup_budget > 0:
+                route_lookup_budget -= 1
+                try:
+                    rinfo = await asyncio.wait_for(route_history_service.resolve_route(ac), timeout=1.2)
+                except Exception:
+                    rinfo = None
+                if rinfo and rinfo.destination and rinfo.destination.latitude is not None and rinfo.destination.longitude is not None:
+                    xt_km, at_km, leg_km = _cross_track_and_along_km(
+                        ap.latitude_deg,
+                        ap.longitude_deg,
+                        float(rinfo.destination.latitude),
+                        float(rinfo.destination.longitude),
+                        observer_lat,
+                        observer_lon,
+                    )
+                    if 2.0 <= at_km <= leg_km and xt_km <= corridor_limit_km:
+                        est_cpa_km = xt_km
+                        dest_label = rinfo.destination.iata or rinfo.destination.icao or ""
+
+            if est_cpa_km is not None and est_cpa_km <= corridor_limit_km:
+                climb_speed_kms = max(0.16, (gs_kt * 0.514444 / 1000.0) if not is_ground else 0.19)
+                taxi_roll_s = (540.0 if gs_kt < 8.0 else 300.0) if is_ground else 0.0
+                eta_s = taxi_roll_s + (dist_obs_km / climb_speed_kms)
+                if 180.0 <= eta_s <= 3600.0:
+                    cpa_at = now + timedelta(seconds=eta_s)
+                    detail = f"Departing {ap_code}" + (f" → {dest_label}" if dest_label else "") + (" (taxi/ground)" if is_ground else " (initial climb)")
+                    candidates.append({
+                        "callsign": cs,
+                        "aircraft_icao24": icao,
+                        "aircraft_type": ac_type,
+                        "predicted_cpa_at": cpa_at,
+                        "window_start": cpa_at - timedelta(minutes=5),
+                        "window_end": cpa_at + timedelta(minutes=6),
+                        "prediction_horizon_s": round(eta_s, 1),
+                        "predicted_closest_km": round(est_cpa_km, 2),
+                        "confidence": "Medium" if hist_cpa is not None else "Low",
+                        "stage": "departing",
+                        "source": "departure",
+                        "source_detail": detail,
+                    })
+                continue
+
+        # Layer C: Far-out airborne regional arrivals / overflights (35–380 km out, 12–60 min ETA)
+        if 35.0 <= dist_obs_km <= 380.0 and gs_kt >= 160.0 and hdg is not None:
+            brg_to_obs = bearing_deg(ac_lat, ac_lon, observer_lat, observer_lon)
+            angle_diff = abs((float(hdg) - brg_to_obs + 180.0) % 360.0 - 180.0)
+            if angle_diff >= 45.0:
+                continue
+            xt_km = dist_obs_km * math.sin(math.radians(angle_diff))
+            along_km = dist_obs_km * math.cos(math.radians(angle_diff))
+            hist_cpa = known_pass_callsigns.get(cs) if cs else None
+            effective_cpa = min(xt_km, hist_cpa) if hist_cpa is not None else xt_km
+            if effective_cpa <= corridor_limit_km and along_km > 15.0:
+                speed_kms = max(0.12, (gs_kt * 0.514444) / 1000.0)
+                eta_s = along_km / speed_kms
+                if 720.0 <= eta_s <= 3600.0:
+                    cpa_at = now + timedelta(seconds=eta_s)
+                    candidates.append({
+                        "callsign": cs or icao.upper(),
+                        "aircraft_icao24": icao,
+                        "aircraft_type": ac_type,
+                        "predicted_cpa_at": cpa_at,
+                        "window_start": cpa_at - timedelta(minutes=4),
+                        "window_end": cpa_at + timedelta(minutes=4),
+                        "prediction_horizon_s": round(eta_s, 1),
+                        "predicted_closest_km": round(effective_cpa, 2),
+                        "confidence": "Medium" if eta_s <= 1800.0 else "Low",
+                        "stage": "inbound",
+                        "source": "arrival",
+                        "source_detail": f"Inbound regional track ({dist_obs_km:.0f} km out)",
+                    })
+
+    candidates.sort(key=lambda d: d["predicted_cpa_at"])
+    return candidates
+
+
+async def build_next60_engine_docs(user_id: int, now: datetime) -> list[dict[str, Any]]:
+    """Run the full v6.1 `/next60` departure + regional arrival + 28-day seasonal pattern engine."""
+    try:
+        db = get_db()
+        loc = await db["locations"].find_one(
+            {"user_id": int(user_id)},
+            {"latitude": 1, "longitude": 1, "radius_km": 1, "_id": 0},
+        )
+        if not loc or loc.get("latitude") is None or loc.get("longitude") is None:
+            return []
+        ulat = float(loc["latitude"])
+        ulon = float(loc["longitude"])
+        radius = float(loc.get("radius_km") or settings.default_radius_km)
+        prefs = await db["preferences"].find_one({"user_id": int(user_id)}) or {}
+    except Exception:
+        return []
+
+    watched_base = set(prefs.get("custom_aircraft", []))
+    disabled = set(prefs.get("disabled_types", []))
+    for cat in prefs.get("selected_categories", []):
+        watched_base.update(t for t in AIRCRAFT_CATEGORIES.get(cat, []) if t not in disabled)
+    watched_prefixes = resolve_match_prefixes(watched_base)
+
+    # Read current wind regime if cached in weather_visibility_v61
+    active_wind = "CALM"
+    try:
+        from .weather_visibility_v61 import _CELL_CACHE
+
+        cell_entry = _CELL_CACHE.get((round(ulat, 1), round(ulon, 1)))
+        if cell_entry and cell_entry[1] is not None:
+            snap = cell_entry[1]
+            active_wind = wind_runway_regime(snap.wind_direction_deg, snap.wind_speed_kmh)
+    except Exception:
+        active_wind = "CALM"
+
+    corridor_km = radius + max(2.5, radius * 0.20)
+    cutoff_date = (now.date() - timedelta(days=min(PASS_LOOKBACK_DAYS, STANDARD_PASS_RETENTION_DAYS))).isoformat()
+    passes = await asyncio.to_thread(
+        _load_spatial_route_passes_sync,
+        ulat,
+        ulon,
+        corridor_km,
+        cutoff_date,
+    )
+    known_pass_map: dict[str, float] = {}
+    for p in passes:
+        cs = str(p.get("callsign") or "")
+        ckm = float(p.get("closest_km") or 99.0)
+        if cs and (cs not in known_pass_map or ckm < known_pass_map[cs]):
+            known_pass_map[cs] = ckm
+
+    seasonal_docs = build_seasonal_learned_docs(
+        [p for p in passes if _matches_user_watch(str(p.get("aircraft_type") or ""), watched_prefixes)],
+        now=now,
+        active_wind_regime=active_wind,
+    )
+    dep_arr_docs = await build_departure_and_arrival_docs(
+        observer_lat=ulat,
+        observer_lon=ulon,
+        radius_km=radius,
+        now=now,
+        known_pass_callsigns=known_pass_map,
+        watched_prefixes=watched_prefixes,
+    )
+
+    merged: dict[str, dict[str, Any]] = {}
+    for doc in seasonal_docs:
+        merged[doc["callsign"]] = doc
+    # Live departures/arrivals override static historical schedule for the same callsign
+    for doc in dep_arr_docs:
+        merged[doc["callsign"]] = doc
+    out = list(merged.values())
+    out.sort(key=lambda d: d["predicted_cpa_at"])
+    return out[:24]

@@ -51,7 +51,7 @@ async def get_upper_air_profile(latitude:float,longitude:float,altitude_m:float|
         if cached and cached.expires_at>now:return list(cached.layers),cached.error
         task=_INFLIGHT.get(key)
         if task is None:
-            if len(_INFLIGHT) >= 8:
+            if len(_INFLIGHT) >= 24:
                 return [], "Upper-air refresh busy"
             task=asyncio.create_task(_fetch(latitude,longitude)); _INFLIGHT[key]=task
             def completed(done):
@@ -70,3 +70,37 @@ async def get_upper_air_profile(latitude:float,longitude:float,altitude_m:float|
         while len(_CACHE) > 256:
             _CACHE.pop(next(iter(_CACHE)))
     return list(entry.layers),entry.error
+
+
+def get_cached_upper_air_layers(latitude: float, longitude: float) -> list[PressureLayer] | None:
+    """Instant non-blocking lookup of already-warmed 0.25° upper-air cell."""
+    key = (round(float(latitude) * 4) / 4, round(float(longitude) * 4) / 4)
+    cached = _CACHE.get(key)
+    if cached and cached.expires_at > time.monotonic() and cached.layers:
+        return list(cached.layers)
+    return None
+
+
+def prefetch_upper_air_cell(latitude: float, longitude: float) -> None:
+    """Warm upper-air cell in background at region poll start to eliminate Contrails Unknown race."""
+    key = (round(float(latitude) * 4) / 4, round(float(longitude) * 4) / 4)
+    cached = _CACHE.get(key)
+    if cached and cached.expires_at > time.monotonic():
+        return
+    if key in _INFLIGHT or len(_INFLIGHT) >= 24:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    task = loop.create_task(_fetch(float(latitude), float(longitude)))
+    _INFLIGHT[key] = task
+
+    def _done(done: asyncio.Task) -> None:
+        _INFLIGHT.pop(key, None)
+        if not done.cancelled() and done.exception() is None:
+            _CACHE[key] = done.result()
+            while len(_CACHE) > 256:
+                _CACHE.pop(next(iter(_CACHE)))
+
+    task.add_done_callback(_done)

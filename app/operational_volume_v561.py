@@ -26,17 +26,18 @@ from app.intelligence import route_intelligence_v46 as route_v46
 from app.intelligence import route_observe_guard_v44 as route_observe_guard
 from app.intelligence.trajectory import haversine_km
 from app import prediction_lab_files_v55 as lab_files
+from app.storage_protocol_v61 import STANDARD_ROUTE_RETENTION_DAYS, compact_route_points
 
 logger = logging.getLogger(__name__)
 
-ROUTE_RETENTION_DAYS = 35
-ROUTE_LOOKBACK_DAYS = 28
+ROUTE_RETENTION_DAYS = STANDARD_ROUTE_RETENTION_DAYS
+ROUTE_LOOKBACK_DAYS = 14
 ROUTE_MAX_PATHS = 28
-ROUTE_MAX_POINTS_PER_DAY = 360
+ROUTE_MAX_POINTS_PER_DAY = 240
 DEFAULT_ROOT = "/data/prediction_lab"
 _DB_RELATIVE = Path("runtime") / "route_history.sqlite3"
 _STATE_RELATIVE = Path("state") / "route_history_mongo_migration_v561.json"
-_PRUNE_INTERVAL_S = 3600.0
+_PRUNE_INTERVAL_S = 1800.0
 _FAILURE_LOG_INTERVAL_S = 60.0
 
 _db_lock = threading.Lock()
@@ -125,6 +126,7 @@ def _append_route_sample_sync(
     aircraft_type: str = "",
 ) -> None:
     expires_at = float(captured_at) + ROUTE_RETENTION_DAYS * 86400.0
+    pruned = False
     with _db_lock:
         conn = _connect()
         try:
@@ -144,7 +146,7 @@ def _append_route_sample_sync(
                 except (ValueError, TypeError):
                     points = []
             points.append(dict(point))
-            points = points[-ROUTE_MAX_POINTS_PER_DAY:]
+            points = compact_route_points(points, max_points=ROUTE_MAX_POINTS_PER_DAY)
             conn.execute(
                 """
                 INSERT INTO route_days(callsign, utc_date, updated_at, expires_at, aircraft_type, points_json)
@@ -164,8 +166,15 @@ def _append_route_sample_sync(
                     json.dumps(points, separators=(",", ":"), ensure_ascii=False),
                 ),
             )
+            before_prune = _last_prune_mono
             _prune_if_due(conn, captured_at)
+            pruned = _last_prune_mono != before_prune
             conn.commit()
+            if pruned:
+                try:
+                    conn.execute("PRAGMA incremental_vacuum(64)")
+                except sqlite3.Error:
+                    pass
         finally:
             conn.close()
 

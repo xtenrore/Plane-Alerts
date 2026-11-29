@@ -196,7 +196,7 @@ async def next60_more_v46(update: Any, context: Any) -> None:
             else:
                 tracker_url = next60._tracker_url(selected)
                 detail_keyboard = (
-                    InlineKeyboardMarkup([[InlineKeyboardButton("Open in Flightradar24", url=tracker_url)]])
+                    InlineKeyboardMarkup([[InlineKeyboardButton("Open in adsb.fi", url=tracker_url)]])
                     if tracker_url
                     else None
                 )

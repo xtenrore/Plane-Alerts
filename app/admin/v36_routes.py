@@ -331,3 +331,79 @@ async def admin_diagnostics_v6(
         "items": matched[:limit],
     }
 
+
+class TriageStatusPatch(BaseModel):
+    status: str = Field(..., pattern="^(open|reviewed|solved|wont_fix)$")
+    note: str = Field(default="", max_length=400)
+    last_seen_at: str = Field(default="", max_length=64)
+
+
+@router.get("/api/v36/prediction-lab/queue")
+async def admin_prediction_lab_queue_v61(
+    request: Request,
+    priority_band: str | None = Query(default=None, max_length=32),
+    include_closed: bool = Query(default=False),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> dict[str, Any]:
+    await get_admin_actor(request)
+    import asyncio
+    from app.prediction_lab_triage_v61 import build_triage_queue
+    from app.storage_protocol_v61 import last_protocol_report
+
+    queue = await asyncio.to_thread(build_triage_queue, include_closed=include_closed)
+    items = list(queue.get("issues") or [])
+    if priority_band:
+        band_norm = priority_band.strip().upper()
+        items = [it for it in items if str(it.get("priority_band") or "").upper() == band_norm]
+    queue["issues"] = items[:limit]
+    queue["storage_protocol"] = last_protocol_report()
+    queue["version"] = VERSION
+    return queue
+
+
+@router.post("/api/v36/prediction-lab/issues/{issue_id}/status")
+async def admin_prediction_lab_issue_status_v61(
+    issue_id: str,
+    patch: TriageStatusPatch,
+    request: Request,
+) -> dict[str, Any]:
+    actor = await get_admin_actor(request)
+    import asyncio
+    from app.prediction_lab_triage_v61 import update_issue_triage_status
+
+    if not re.fullmatch(r"iss-[0-9a-f]{8,32}", issue_id.strip()):
+        raise HTTPException(status_code=400, detail="Invalid Prediction Lab issue_id")
+    updated = await asyncio.to_thread(
+        update_issue_triage_status,
+        issue_id.strip(),
+        patch.status,
+        note=patch.note,
+        last_seen_at=patch.last_seen_at,
+    )
+    await _audit(actor, "prediction_lab_triage_status", None, {"issue_id": issue_id, "status": patch.status})
+    return {"ok": True, "issue_id": issue_id, **updated}
+
+
+@router.get("/api/v36/storage-protocol")
+async def admin_storage_protocol_status_v61(request: Request) -> dict[str, Any]:
+    await get_admin_actor(request)
+    from app.intelligence.contrails_v61 import google_contrails_status
+    from app.storage_protocol_v61 import last_protocol_report
+
+    return {
+        "version": VERSION,
+        "storage_protocol": last_protocol_report(),
+        "google_contrails_api": google_contrails_status(),
+    }
+
+
+@router.post("/api/v36/storage-protocol/run")
+async def admin_storage_protocol_run_v61(request: Request) -> dict[str, Any]:
+    actor = await require_root(request)
+    import asyncio
+    from app.storage_protocol_v61 import enforce_storage_protocol
+
+    report = await asyncio.to_thread(enforce_storage_protocol)
+    await _audit(actor, "run_storage_protocol", None, {"tier": report.get("tier"), "evicted_planes": report.get("evicted_plane_rows")})
+    return {"ok": True, "storage_protocol": report}
+

@@ -7,7 +7,7 @@ from typing import Iterable
 
 from .trajectory import ProjectedPoint, bearing_deg
 
-STANDARD_LEVELS_HPA = (1000, 925, 850, 700, 500, 400, 300, 250, 200, 150, 100)
+STANDARD_LEVELS_HPA = (1000, 925, 850, 700, 500, 400, 300, 250, 225, 200, 175, 150, 100)
 
 @dataclass(slots=True)
 class PressureLayer:
@@ -107,21 +107,10 @@ def interpolate_flight_level(layers: Iterable[PressureLayer],altitude_m: float)-
     return FlightLevelAtmosphere(pressure,temp,rh,rhi,ws,wd,conf,(lower.pressure_hpa,upper.pressure_hpa))
 
 
-def estimate_contrail(atm: FlightLevelAtmosphere,aircraft_type: str="")->ContrailEstimate:
-    """Conservative Schmidt-Appleman-inspired estimate plus ice-supersaturation persistence."""
-    t,rhi,rh=atm.temperature_c,atm.ice_relative_humidity_pct,atm.relative_humidity_pct; reasons=[]
-    if t is None or rh is None:return ContrailEstimate("Unknown","Unknown","Uncertain",None,None,["Flight-level temperature and humidity are required; atmospheric data unavailable"])
-    cold=clamp((-35.0-t)/20.0,0.0,1.0); moisture=0.45 if rh is None else clamp((rh-20.0)/65.0,0.0,1.0); formation_score=int(round(100*(0.72*cold+0.28*moisture)))
-    reasons.append(f"very cold flight-level air ({t:.0f}°C)" if t<=-50 else f"cold flight-level air ({t:.0f}°C)" if t<=-40 else f"marginal flight-level temperature ({t:.0f}°C)")
-    if rhi is not None:
-        if rhi>=100:reasons.append(f"ice-relative humidity near/above saturation (~{rhi:.0f}%)")
-        elif rhi<75:reasons.append(f"flight-level air appears dry with respect to ice (~{rhi:.0f}%)")
-    formation="Very Likely" if formation_score>=82 else "Likely" if formation_score>=66 else "Possible" if formation_score>=42 else "Unlikely" if formation_score>=22 else "Very Unlikely"
-    if rhi is None:
-        persistence_score=35 if t<=-40 else 20; persistence="Moderate persistence" if persistence_score>=35 else "Short-lived"; conf="Low"; reasons.append("upper-air ice humidity unavailable; persistence confidence reduced")
-    else:
-        persistence_score=int(round(clamp((rhi-70.0)/45.0,0.0,1.0)*100)); persistence="Persistent/spreading likely" if persistence_score>=85 else "Persistent" if persistence_score>=68 else "Moderate persistence" if persistence_score>=45 else "Short-lived" if persistence_score>=20 else "Immediate dissipation likely"; conf="High" if atm.confidence=="High" else "Medium" if atm.confidence=="Medium" else "Low"
-    return ContrailEstimate(formation,persistence,conf,formation_score,persistence_score,reasons)
+def estimate_contrail(atm: FlightLevelAtmosphere,aircraft_type: str="",*,altitude_m: float|None=None)->ContrailEstimate:
+    """Thermodynamic Schmidt-Appleman Criterion (SAC) + ice-supersaturation persistence."""
+    from .contrails_v61 import estimate_contrail_sac
+    return estimate_contrail_sac(atm, aircraft_type, altitude_m=altitude_m)
 
 
 def estimate_atmosphere(*,temperature_c: float|None,surface_temperature_c: float|None,humidity_pct: float|None,visibility_m: float|None,wind_kmh: float|None,solar_wm2: float|None,sun_elevation_deg: float|None,distance_km: float,pm25: float|None=None,aerosol_optical_depth: float|None=None,precipitation_mm: float|None=None)->AtmosphereScore:

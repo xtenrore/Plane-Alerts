@@ -1,6 +1,6 @@
 {
-  "name": "Plane Alerts v6.0.1 — Main-Based Diagnostic & Fix Workbench",
-  "description": "Deterministic ADS-B aircraft spotting alert diagnostic console for Plane Alerts v6.0.1: explainable runway-threshold arrival detection, curvature-aware terrain line-of-sight visibility, age-aware ETA/CPA attribution, and denominator-explicit release validation.",
+  "name": "Plane Alerts v6.1.0 — Spotting Intelligence & Triage Workbench",
+  "description": "Deterministic ADS-B aircraft spotting alert diagnostic console for Plane Alerts v6.1.0: manual camera exposure calibration, unfiltered adsb.fi links, 360° terrain horizon masks, METAR/cloud visibility %, Google+SAC contrails, /next60 seasonal departure learning, Prediction Lab triage, and Railway storage optimization.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

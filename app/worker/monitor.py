@@ -33,7 +33,24 @@ from app.intelligence.elevation_v51 import resolve_observer_elevation
 from app.intelligence.environment import detect_crossing, estimate_atmosphere, estimate_contrail, interpolate_flight_level
 from app.intelligence.route_history import route_history_service
 from app.intelligence.trajectory import HistorySample, TrajectoryHistoryStore, predict_trajectory
-from app.intelligence.upper_air import get_upper_air_profile
+from app.intelligence.contrails_v61 import (
+    estimate_contrail_sac,
+    merge_google_and_sac_contrail,
+    query_google_contrails_severity,
+)
+from app.intelligence.terrain_horizon_v61 import (
+    evaluate_low_horizon_building_advisory,
+    schedule_horizon_mask_warmup,
+)
+from app.intelligence.upper_air import (
+    get_cached_upper_air_layers,
+    get_upper_air_profile,
+    prefetch_upper_air_cell,
+)
+from app.intelligence.weather_visibility_v61 import (
+    evaluate_spotting_sky_advisory,
+    get_cell_sky_snapshot,
+)
 from app.photography.conditions import get_current_conditions
 from app.photography.solar import get_solar_context
 from app.intelligence.diagnostics_v6 import is_diagnostics_v6_enabled
@@ -179,9 +196,13 @@ def _sample(ac, now: float) -> HistorySample:
 
 def _spotting_settings(prefs: dict) -> dict:
     raw = prefs.get("spotting") or {}
+    clean_iso = raw.get("clean_iso_ceiling")
     return {
         "mode": str(raw.get("mode") or "Standard aviation"),
-        "max_auto_iso": int(raw.get("max_auto_iso") or 1600),
+        "max_auto_iso": int(clean_iso or raw.get("max_auto_iso") or 3200),
+        "clean_iso_ceiling": int(clean_iso) if clean_iso is not None else None,
+        "shutter_floor": int(raw.get("shutter_floor") or 2000),
+        "ev_bias": float(raw.get("ev_bias") or 0.0),
         "approach_alerts": bool(raw.get("approach_alerts", True)),
         "camera_ready_alerts": bool(raw.get("camera_ready_alerts", True)),
         "photo_now_alerts": bool(raw.get("photo_now_alerts", True)),
@@ -207,8 +228,9 @@ def _watched(prefs: dict) -> set[str]:
 async def _environment(user: dict, ac, pred, spot: dict) -> dict:
     lat = float(user["location"]["latitude"])
     lon = float(user["location"]["longitude"])
-    weather = enrichment.get(("weather", round(lat, 3), round(lon, 3)), lambda: get_current_conditions(lat, lon), ttl=120)
+    weather = enrichment.get(("weather", round(lat, 1), round(lon, 1)), lambda: get_current_conditions(lat, lon), ttl=600)
     weather = weather or WeatherContext(timezone="UTC", source_errors=["Weather refresh pending or unavailable"])
+    sky_snap = enrichment.get(("sky61", round(lat, 1), round(lon, 1)), lambda: get_cell_sky_snapshot(lat, lon), ttl=600)
     solar = get_solar_context(lat, lon, weather.timezone, subject_latitude=ac.latitude, subject_longitude=ac.longitude)
     atm = estimate_atmosphere(
         temperature_c=weather.temperature_c,
@@ -225,12 +247,48 @@ async def _environment(user: dict, ac, pred, spot: dict) -> dict:
     )
     contrail = None
     upper_error = None
-    if ac.altitude is not None:
-        upper = enrichment.get(("upper", round(float(ac.latitude)*4)/4, round(float(ac.longitude)*4)/4),
-            lambda: get_upper_air_profile(float(ac.latitude), float(ac.longitude), float(ac.altitude)), ttl=900)
-        layers, upper_error = upper or ([], "Upper-air refresh pending or unavailable")
-        fl = interpolate_flight_level(layers, float(ac.altitude))
-        contrail = estimate_contrail(fl, ac.aircraft_type)
+    if ac.altitude is not None and ac.latitude is not None and ac.longitude is not None:
+        ac_lat, ac_lon, ac_alt = float(ac.latitude), float(ac.longitude), float(ac.altitude)
+        # Prefer warm in-process upper-air cache first to avoid first-alert pending race
+        warm_layers = get_cached_upper_air_layers(ac_lat, ac_lon)
+        if warm_layers:
+            layers, upper_error = warm_layers, None
+        else:
+            upper = enrichment.get(
+                ("upper", round(ac_lat * 4) / 4, round(ac_lon * 4) / 4),
+                lambda: get_upper_air_profile(ac_lat, ac_lon, ac_alt),
+                ttl=1800,
+            )
+            layers, upper_error = upper or ([], "Upper-air refresh pending")
+        fl = interpolate_flight_level(layers, ac_alt)
+        sac_est = estimate_contrail_sac(fl, ac.aircraft_type or "", altitude_m=ac_alt)
+        google_sev = None
+        if ac_alt >= 6096.0:
+            g_res = enrichment.get(
+                ("gcontrail", int(ac_lat // 5), int(ac_lon // 5), int(round((ac_alt * 3.28084) / 1000.0)) * 10),
+                lambda: query_google_contrails_severity(ac_lat, ac_lon, ac_alt),
+                ttl=1800,
+            )
+            if isinstance(g_res, tuple):
+                google_sev = g_res[0]
+        contrail = merge_google_and_sac_contrail(sac_est, google_sev)
+
+    obs_elev = user["location"].get("altitude_m")
+    _, low_horizon_note = evaluate_low_horizon_building_advisory(
+        observer_lat=lat,
+        observer_lon=lon,
+        observer_elevation_m=float(obs_elev) if obs_elev is not None else None,
+        prediction=pred,
+        aircraft_altitude_m=ac.altitude,
+    )
+    sky_advisory = evaluate_spotting_sky_advisory(
+        sky=sky_snap,
+        aircraft_altitude_m=ac.altitude,
+        prediction=pred,
+        observer_lat=lat,
+        observer_lon=lon,
+        low_horizon_advisory=low_horizon_note,
+    )
     celestial = celestial_positions(lat, lon)
     sun_cross = moon_cross = None
     if spot["solar_crossing_alerts"] and celestial["sun_azimuth_deg"] is not None and celestial["sun_elevation_deg"] is not None:
@@ -239,6 +297,9 @@ async def _environment(user: dict, ac, pred, spot: dict) -> dict:
         moon_cross = detect_crossing(pred.path, lat, lon, celestial["moon_azimuth_deg"], celestial["moon_elevation_deg"], threshold_deg=1.0)
     return {
         "weather": weather,
+        "sky_snapshot": sky_snap,
+        "sky_advisory": sky_advisory,
+        "low_horizon_note": low_horizon_note,
         "solar": solar,
         "atmosphere": atm,
         "contrail": contrail,
@@ -256,7 +317,19 @@ async def _camera(user_id: int, ac, pred, user: dict, spot: dict, env: dict | No
     lens = SimpleNamespace(**doc["lens"]) if doc.get("lens") else None
     solar = env.get("solar") if env else None
     atmosphere = env.get("atmosphere") if env else None
-    return recommend_camera(
+    weather = env.get("weather") if env else None
+    sky_snap = env.get("sky_snapshot") if env else None
+    cloud_pct = getattr(sky_snap, "cloud_cover_total_pct", None) if sky_snap else None
+    if cloud_pct is None and weather is not None:
+        cloud_pct = getattr(weather, "cloud_cover_pct", None)
+    precip_mm = getattr(sky_snap, "precipitation_mm", None) if sky_snap else None
+    if precip_mm is None and weather is not None:
+        precip_mm = getattr(weather, "precipitation_mm", None)
+    vis_m = getattr(sky_snap, "visibility_m", None) if sky_snap else None
+    if vis_m is None and weather is not None:
+        vis_m = getattr(weather, "visibility_m", None)
+
+    rec = recommend_camera(
         camera=cam,
         lens=lens,
         aircraft_type=ac.aircraft_type,
@@ -265,10 +338,21 @@ async def _camera(user_id: int, ac, pred, user: dict, spot: dict, env: dict | No
         observer_lon=float(user["location"]["longitude"]),
         mode=spot["mode"],
         max_auto_iso=spot["max_auto_iso"],
+        clean_iso_ceiling=spot.get("clean_iso_ceiling"),
+        shutter_floor=spot.get("shutter_floor", 2000),
+        ev_bias=spot.get("ev_bias", 0.0),
+        cloud_cover_pct=cloud_pct,
+        precipitation_mm=precip_mm,
+        visibility_m=vis_m,
         light_relationship=getattr(solar, "lighting_relationship", "unknown") if solar else "unknown",
         sun_elevation_deg=getattr(solar, "elevation_deg", None) if solar else None,
         heat_haze_level=getattr(atmosphere, "heat_haze", "Low") if atmosphere else "Low",
     )
+    if env is not None and rec.low_light_advisory:
+        adv = env.get("sky_advisory")
+        if adv is not None and rec.low_light_advisory not in adv.inline_notes:
+            adv.inline_notes.append(rec.low_light_advisory)
+    return rec
 
 
 async def _monitor_cycle() -> None:
@@ -315,6 +399,10 @@ async def _process_region(geohash_key: str, region_users: list[dict]) -> int:
     merged = merge_bounding_boxes(boxes)
     clat = (merged[0] + merged[1]) / 2
     clon = (merged[2] + merged[3]) / 2
+    prefetch_upper_air_cell(clat, clon)
+    if enrichment is _DEFAULT_ENRICHMENT:
+        for u_item in region_users[:12]:
+            schedule_horizon_mask_warmup(float(u_item["location"]["latitude"]), float(u_item["location"]["longitude"]))
     diag = haversine(merged[0], merged[2], merged[1], merged[3])
     radius_nm = min(250, max(70, int(km_to_nautical_miles(diag / 2) + 15)))
     aircraft, by_provider = await _provider_manager.query_providers(latitude=clat, longitude=clon, radius_nm=radius_nm, provider_names=None)
@@ -349,6 +437,40 @@ async def _process_region(geohash_key: str, region_users: list[dict]) -> int:
         failures = sum(isinstance(item, Exception) for item in observations)
         if failures:
             logger.warning("flight_route_observation_failures count=%d", failures)
+        if enrichment is _DEFAULT_ENRICHMENT:
+            from app.intelligence.next60_engine_v61 import record_observed_pass_sync, wind_runway_regime
+            from app.intelligence.weather_visibility_v61 import _CELL_CACHE as _SKY_CELL_CACHE
+
+            cell_snap = _SKY_CELL_CACHE.get((round(clat, 1), round(clon, 1)))
+            reg_wind = (
+                wind_runway_regime(cell_snap[1].wind_direction_deg, cell_snap[1].wind_speed_kmh)
+                if cell_snap and cell_snap[1]
+                else "CALM"
+            )
+            near_passes = [
+                (ac, d_km)
+                for ac in accepted_aircraft
+                if getattr(ac, "callsign", None)
+                and (d_km := haversine(clat, clon, float(ac.latitude), float(ac.longitude))) <= 35.0
+            ]
+            if near_passes:
+                def _persist_passes() -> None:
+                    for p_ac, p_km in near_passes[:40]:
+                        record_observed_pass_sync(
+                            callsign=str(p_ac.callsign),
+                            observer_lat=clat,
+                            observer_lon=clon,
+                            pass_lat=float(p_ac.latitude),
+                            pass_lon=float(p_ac.longitude),
+                            closest_km=p_km,
+                            observed_at=now,
+                            track_deg=getattr(p_ac, "heading", None),
+                            altitude_m=getattr(p_ac, "altitude", None),
+                            aircraft_type=str(getattr(p_ac, "aircraft_type", "") or ""),
+                            wind_regime=reg_wind,
+                        )
+
+                asyncio.create_task(asyncio.to_thread(_persist_passes))
 
     for user in region_users:
         await provider_learner.record_cycle_observation(
