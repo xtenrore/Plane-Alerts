@@ -14,7 +14,7 @@ def notification_actions_keyboard(
     icao24: str | None = None,
     callsign: str | None = None,
 ) -> InlineKeyboardMarkup:
-    """Aircraft alert actions: adsb.fi live globe, camera settings, and feedback."""
+    """Aircraft alert actions: adsb.fi live globe and feedback."""
     rows: list[list[InlineKeyboardButton]] = []
     tracker_url = adsb_fi_url(callsign=callsign, icao24=icao24)
     if tracker_url:
@@ -24,11 +24,8 @@ def notification_actions_keyboard(
                 url=tracker_url,
             )
         ])
-    rows.extend([
-        [InlineKeyboardButton("📷 Best camera settings", callback_data=f"{PHOTO_CALLBACK_PREFIX}{notification_id}")],
-        [
-            InlineKeyboardButton("👍 Helpful", callback_data=f"{CB_FB_LIKE_PREFIX}{notification_id}"),
-            InlineKeyboardButton("👎 Not Helpful / Wrong", callback_data=f"{CB_FB_DISLIKE_PREFIX}{notification_id}"),
-        ],
+    rows.append([
+        InlineKeyboardButton("👍 Helpful", callback_data=f"{CB_FB_LIKE_PREFIX}{notification_id}"),
+        InlineKeyboardButton("👎 Not Helpful / Wrong", callback_data=f"{CB_FB_DISLIKE_PREFIX}{notification_id}"),
     ])
     return InlineKeyboardMarkup(rows)
