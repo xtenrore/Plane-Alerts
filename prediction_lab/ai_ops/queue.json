@@ -2561,6 +2561,38 @@
       "updated_at": "2026-11-29T16:30:48+00:00"
     },
     {
+      "created_at": "2026-11-29T17:38:32+00:00",
+      "false_unhelpful_check": null,
+      "fingerprint": "6471cdef363e",
+      "id": "PL-6471cdef363e",
+      "kind": "trajectory_changed",
+      "occurrences": 121,
+      "priority": "high",
+      "repo_path": "prediction_lab/to_be_reviewed/high/PL-6471cdef363e.json",
+      "root_cause_hypothesis": "Repeated trajectory shifts with ~166.5s ETA error across 121 occurrences suggest stale telemetry updates, unmodeled aircraft speed or heading changes, or linear extrapolation drift in ETA/CPA estimation.",
+      "sample_record": {
+        "case_id": "case-0b6fc1f599e002a853e22444",
+        "eta_error_s": 166.53263561305238,
+        "event_id": "evt-004bbcbc7378503e1cdfdf249a497f1b"
+      },
+      "source_files": [
+        "raw/2026-11-29/evt-004bbcbc7378503e1cdfdf249a497f1b.json",
+        "raw/2026-11-29/evt-01de214b277ce861cb0f09e412037c02.json",
+        "raw/2026-11-29/evt-01f9ea05090672ba37eed63c42c64887.json",
+        "raw/2026-11-29/evt-031d2eb0dfdb39bf8d42a66d94fb064f.json",
+        "raw/2026-11-29/evt-04b5237d4274666017b82ed10e396bcb.json",
+        "raw/2026-11-29/evt-07a75932f07cec27b75e2ac997630901.json",
+        "raw/2026-11-29/evt-09df439a0163c89916d946960b2ead5f.json",
+        "raw/2026-11-29/evt-0aae1084edb3a4982c8ec29b5fda8aed.json",
+        "raw/2026-11-29/evt-0b19ec38f40f9dca1c181c5c796198c0.json",
+        "raw/2026-11-29/evt-0d350abb1316cb9def31b3d6b86913dc.json"
+      ],
+      "status": "waiting",
+      "suspected_files": [],
+      "title": "Trajectory shift (ETA/CPA drift): Aircraft",
+      "updated_at": "2026-11-29T17:38:32+00:00"
+    },
+    {
       "created_at": "2026-11-29T16:30:35+00:00",
       "false_unhelpful_check": null,
       "fingerprint": "a9274b37a23a",
@@ -3676,42 +3708,6 @@
       "updated_at": "2026-11-29T16:31:04+00:00"
     },
     {
-      "created_at": "2026-11-29T16:54:41+00:00",
-      "false_unhelpful_check": null,
-      "fingerprint": "6471cdef363e",
-      "id": "PL-6471cdef363e",
-      "kind": "trajectory_changed",
-      "occurrences": 20,
-      "priority": "high",
-      "repo_path": "prediction_lab/to_be_reviewed/high/PL-6471cdef363e.json",
-      "root_cause_hypothesis": "Recurring ETA/CPA drift (~136.6s error across 20 occurrences) indicates the aircraft trajectory predictor is failing to re-converge promptly after heading, altitude, or groundspeed changes, or is extrapolating from stale ADS-B/telemetry state vectors without sufficient wind/turn-rate compensation.",
-      "sample_record": {
-        "case_id": "case-064a7aeb27443d0ae826bc3c",
-        "eta_error_s": 136.60290598977656,
-        "event_id": "evt-0263ae5f0be360bc8ad954075015a05f"
-      },
-      "source_files": [
-        "raw/2026-11-29/evt-0263ae5f0be360bc8ad954075015a05f.json",
-        "raw/2026-11-29/evt-162e78546cbd4a0b9b88be0eca869d37.json",
-        "raw/2026-11-29/evt-1b1c220deb5fc7700ccdc2973afda3e0.json",
-        "raw/2026-11-29/evt-1c69dd2f0d7596aef3aeff94a57cfe72.json",
-        "raw/2026-11-29/evt-2e242521489c59b946e3b51c591af774.json",
-        "raw/2026-11-29/evt-300b7628351a383d18367125488fb5c3.json",
-        "raw/2026-11-29/evt-32534451ef9e2342a114ea9bcd5b9420.json",
-        "raw/2026-11-29/evt-3c6088de75e1f4a35b55e6966dcce3b1.json",
-        "raw/2026-11-29/evt-5f0559b56180aa0634b5e75e167edbc4.json",
-        "raw/2026-11-29/evt-730dc370a845e05fddca42ec6f62dda5.json"
-      ],
-      "status": "waiting",
-      "suspected_files": [
-        "trajectory/predictor.py",
-        "alerts/eta_cpa_calculator.py",
-        "ingestion/adsb_state_tracker.py"
-      ],
-      "title": "Trajectory shift (ETA/CPA drift): Aircraft",
-      "updated_at": "2026-11-29T16:54:41+00:00"
-    },
-    {
       "created_at": "2026-11-29T16:30:41+00:00",
       "false_unhelpful_check": null,
       "fingerprint": "d343e4810e99",
@@ -4329,11 +4325,11 @@
   "last_triage": {
     "ai_model": "gemini-4-hydrogen",
     "ai_provider": "gemini",
-    "deleted_raw_files": 20,
-    "scanned_files": 20,
-    "scanned_records": 20
+    "deleted_raw_files": 121,
+    "scanned_files": 121,
+    "scanned_records": 121
   },
   "schema": "plane-alerts-private-ai-ops-queue-v2",
-  "updated_at": "2026-11-29T16:54:56+00:00",
+  "updated_at": "2026-11-29T17:38:37+00:00",
   "version": "6.3.0"
 }
