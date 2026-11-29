@@ -58,7 +58,7 @@ def _sample_all_keys_blob() -> str:
 
 
 def test_v63_version_pin_and_all_keys_parsing() -> None:
-    assert VERSION == "6.3.0"
+    assert VERSION == "6.4.0"
     assert PREDICTION_VERSION == "5.3-3d-proximity-age-aware"
 
     pool = MultiProviderKeyPool.from_env(environ={}, all_keys_blob=_sample_all_keys_blob())
@@ -400,4 +400,79 @@ def test_ai_ops_persistent_github_token_and_daily_gmt3_auto_triage_schedule(
     assert s_out["auto_triage_model"] == "mistral-large-4"
     assert s_out["auto_triage_time"] == "01:30"
     assert s_out["github_token_configured"] is False
+
+
+def test_v64_live_triage_100_rating_side_clue_and_railway_fallback(
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.admin import ai_ops_routes_v63 as routes_mod
+    from app.private_ai_ops_v63.replay_simulator import replicate_same_conditions_clue
+
+    # 1. Same-condition replication is explicitly an advisory side clue
+    clue = replicate_same_conditions_clue({
+        "id": "iss-deadbeef01",
+        "sample_record": {"user_feedback": "terrain_blocked", "terrain_los_status": "clear", "altitude_m": 500.0},
+    })
+    assert clue["advisory_only"] is True
+    assert "side clue" in clue["note"].lower()
+
+    # 2. Live Main Admin /100 Prediction Lab issues appear in /ai-ops/api/overview WITHOUT Start Triage
+    monkeypatch.setattr(settings, "admin_password", "super-secret-gh-pass")
+    monkeypatch.setenv("PREDICTION_LAB_ROOT", str(tmp_path))
+    monkeypatch.setenv("ALL_KEYS", _sample_all_keys_blob())
+
+    fake_live_queue = {
+        "issues": [{
+            "issue_id": "iss-aabbccdd1122",
+            "fingerprint": "aabbccdd1122",
+            "problem_class": "TERRAIN_VISIBILITY",
+            "reason_code": "terrain_blocked",
+            "feedback_reason": "terrain_blocked",
+            "priority_score": 88,
+            "priority_band": "P1_HIGH",
+            "priority_label": "High Priority",
+            "status": "open",
+            "occurrence_count": 4,
+            "title": "Terrain blocked pass at 4,200 ft",
+            "priority_reasons": ["Repeating bug (4x)", "Terrain feedback"],
+            "user_notes": ["Hill blocked view"],
+            "sample_case_ids": ["C99"],
+            "latest_snapshot": {"altitude_m": 500.0, "cpa_km": 4.2},
+            "last_seen_at": "2026-11-29T12:00:00Z",
+        }],
+    }
+    monkeypatch.setattr(routes_mod, "build_triage_queue", lambda include_closed=True: fake_live_queue)
+
+    app = FastAPI()
+    app.include_router(ai_ops_router)
+    client = TestClient(app)
+    assert client.post("/ai-ops/api/login", json={"password": "super-secret-gh-pass"}).status_code == 200
+
+    ov = client.get("/ai-ops/api/overview")
+    assert ov.status_code == 200
+    cands = ov.json()["queue"]["candidates"]
+    assert any(c["id"] == "iss-aabbccdd1122" and c["priority_score"] == 88 for c in cands)
+
+    # 3. Assign AI on live iss-* succeeds via Railway background execution even with NO GitHub token
+    monkeypatch.setattr(routes_mod, "_spawn_railway_background_job", lambda key, coro: (coro.close(), {"job_key": key, "status": "running"})[1])
+    assign_resp = client.post(
+        "/ai-ops/api/assign",
+        json={"task_id": "iss-aabbccdd1122", "provider": "openrouter", "model": "anthropic/claude-fable-5.2"},
+    )
+    assert assign_resp.status_code == 200
+    assert assign_resp.json()["dispatch"]["dispatched"] is True
+    assert assign_resp.json()["dispatch"]["mode"] == "railway_background"
+
+    # 4. Trigger triage works via Railway fallback even with NO GitHub token
+    trig_resp = client.post("/ai-ops/api/trigger", json={"action": "triage"})
+    assert trig_resp.status_code == 200
+    assert trig_resp.json()["dispatch"]["dispatched"] is True
+    assert trig_resp.json()["dispatch"]["mode"] == "railway_background"
+
+    # 5. Test GitHub endpoint returns structured message when no token configured
+    test_gh = client.post("/ai-ops/api/test-github")
+    assert test_gh.status_code == 200
+    assert test_gh.json()["ok"] is False
+
 

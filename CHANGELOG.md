@@ -2,6 +2,13 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v6.4.0 — Private AI Ops Bug Fixes Update
+
+- **Live `/100` Prediction Lab Queue Directly Inside `/ai-ops` (`app/admin/ai_ops_routes_v63.py`, `app/admin/static/ai_ops.html`):** Automatically merges Main Admin's live `build_triage_queue()` items (with their `XX / 100` priority rating, occurrence count, and priority reasons) directly into `/ai-ops` on page load — no "Start Triage" click required before clicking **Assign AI**.
+- **Zero-Failure Button Execution & GitHub API Diagnostics (`app/admin/ai_ops_routes_v63.py`, `app/admin/static/ai_ops.html`):** Added `X-GitHub-Api-Version: 2022-11-28`, exact GitHub error surfacing, a **Test** button (`POST /ai-ops/api/test-github`) for instant repo/workflow/branch diagnostics, and automatic Railway background execution (`_spawn_railway_background_job`) using Railway's `ALL_KEYS` whenever GitHub Actions dispatch fails or for live Railway `iss-*` issues.
+- **Filtered Prediction Lab GitHub Sync (`.github/workflows/prediction-lab-sync.yml`) + Data Branch Prune:** Updated `prediction-lab-sync.yml` so routine no-error passes are acknowledged & cleared on Railway without being pushed to GitHub — only `unhelpful` and `trajectory_changed` / error-bearing evidence is committed to `prediction-lab-data`, and pruned existing no-error files from `prediction-lab-data`.
+- **AI Legit-Issue Review + Non-Blocking Same-Condition Side Clue (`app/private_ai_ops_v63/replay_simulator.py`, `app/private_ai_ops_v63/task_runner.py`):** Added `replicate_same_conditions_clue()` (`advisory_only=True`) and a `legit_issue_review` step before fix generation so AI reviews whether each report is a genuine issue vs. false user mark while treating same-condition false-alert replication strictly as a non-blocking side clue.
+
 ## v6.3.0 — Private AI Ops v2
 
 - **Data-Only `prediction-lab-data` Branch:** Stripped all legacy `main` application source files from `prediction-lab-data` so the branch exclusively stores Prediction Lab evidence, `to_be_reviewed/{high,medium,low}/`, `fixed/`, `false_reports/`, `ai_ops/`, and daily portable `backups/`.

@@ -1,6 +1,6 @@
 {
-  "name": "Plane Alerts v6.3.0 — Private AI Ops v2 & Spotting Intelligence Workbench",
-  "description": "Plane Alerts v6.3.0: Private AI Ops v2 (ALL_KEYS multi-provider zero-context-loss router across OpenRouter/Gemini/Mistral/Groq/Cloudflare/Z.ai/Cohere, false-unhelpful investigation, data-only prediction-lab-data branch, Tabler /ai-ops console with HttpOnly cookie auth, exact + true-random multi-location parallel replay verification, auto-resume on rate limits, and daily portable GitHub backups).",
+  "name": "Plane Alerts v6.4.0 — Private AI Ops Bug Fixes Update",
+  "description": "Plane Alerts v6.4.0: Live /100 Prediction Lab queue directly inside /ai-ops (no Start Triage required), zero-failure Railway background execution fallback + GitHub API diagnostics, filtered Prediction Lab GitHub sync (unhelpful & trajectory_changed only), AI legit-issue review + non-blocking same-condition side-clue replication.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

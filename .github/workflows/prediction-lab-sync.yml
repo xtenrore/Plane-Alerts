@@ -219,6 +219,27 @@ jobs:
           }
           forbidden=re.compile(r'(mongodb\+srv://|telegram[_-]?token|authorization\s*[=:]|api[_-]?key\s*[=:]|password\s*[=:])',re.I)
           schema_counts={}
+          unhelpful_vals={'wrong_timing_path','terrain_blocked','poor_visibility','unsure','not_helpful','unhelpful','false_alert','missed'}
+          err_markers=('trajectory_changed','eta_drift','cpa_shift','cancelled','suppressed_','wrong_timing_path','path_shift','course_change','false_alert','missed','error','mismatch','blocked')
+
+          def is_actionable(payload):
+              fb=str(payload.get('user_feedback') or payload.get('feedback') or (payload.get('feedback_payload') or {}).get('category') or '').strip().lower()
+              if fb in unhelpful_vals:
+                  return True
+              if payload.get('trajectory_changed') is True:
+                  return True
+              try:
+                  if payload.get('eta_error_s') is not None and abs(float(payload['eta_error_s']))>=45.0:
+                      return True
+              except Exception:
+                  pass
+              blob=json.dumps({
+                  'event_type':payload.get('event_type'),
+                  'decision':payload.get('decision'),
+                  'reason':payload.get('reason') or payload.get('suppression_reason'),
+                  'triage_class':payload.get('triage_class'),
+              },default=str).lower()
+              return any(m in blob for m in err_markers)
 
           def validate_payload(payload, relative, bundled=False):
               if not isinstance(payload,dict) or payload.get('schema') not in allowed_schemas:
@@ -229,6 +250,7 @@ jobs:
                   raise SystemExit(f'missing evidence identity{where}: {relative}')
               schema=str(payload.get('schema'))
               schema_counts[schema]=schema_counts.get(schema,0)+1
+              return is_actionable(payload)
 
           with zipfile.ZipFile(archive,'r') as bundle:
               infos=bundle.infolist()
@@ -246,7 +268,7 @@ jobs:
               if not isinstance(files,list) or len(files)>max_files:
                   raise SystemExit('invalid or oversized Prediction Lab file manifest')
               expected_names={'manifest.json'}
-              accepted=[]; total=0
+              accepted=[]; total=0; staged_actionable=0; filtered_no_error=0
               by_name={info.filename:info for info in infos}
               for item in files:
                   if not isinstance(item,dict):
@@ -271,33 +293,39 @@ jobs:
                   text=raw.decode('utf-8')
                   if forbidden.search(text):
                       raise SystemExit(f'credential-like material rejected: {relative}')
+                  keep_for_github=False
                   if relative.endswith('.json'):
-                      validate_payload(json.loads(text), relative, bundled=False)
+                      keep_for_github=validate_payload(json.loads(text), relative, bundled=False)
                   elif relative.endswith('.ndjson'):
                       rows=0
                       for line in text.splitlines():
                           if not line.strip():
                               continue
-                          validate_payload(json.loads(line), relative, bundled=True)
+                          if validate_payload(json.loads(line), relative, bundled=True):
+                              keep_for_github=True
                           rows+=1
                       if rows==0:
                           raise SystemExit(f'empty evidence bundle rejected: {relative}')
                   else:
                       raise SystemExit(f'unsupported evidence extension: {relative}')
-                  target=repo_root/pathlib.Path(*posix.parts)
-                  target.parent.mkdir(parents=True,exist_ok=True)
-                  if target.exists():
-                      if hashlib.sha256(target.read_bytes()).hexdigest()!=expected_sha:
-                          raise SystemExit(f'conflicting evidence path: {target}')
+                  if keep_for_github:
+                      target=repo_root/pathlib.Path(*posix.parts)
+                      target.parent.mkdir(parents=True,exist_ok=True)
+                      if target.exists():
+                          if hashlib.sha256(target.read_bytes()).hexdigest()!=expected_sha:
+                              raise SystemExit(f'conflicting evidence path: {target}')
+                      else:
+                          target.write_bytes(raw)
+                      staged_actionable+=1
                   else:
-                      target.write_bytes(raw)
+                      filtered_no_error+=1
                   expected_names.add(relative)
                   accepted.append({'relative':relative,'bytes':expected_bytes,'sha256':expected_sha})
               if set(names)!=expected_names:
                   raise SystemExit('unexpected ZIP members rejected')
 
           pathlib.Path('/tmp/prediction-lab-accepted.json').write_text(json.dumps(accepted,sort_keys=True),encoding='utf-8')
-          print(f"validated files={len(accepted)} bytes={total} schemas={schema_counts} scanned={manifest.get('scanned_files')} rejected={manifest.get('rejected_files')} rejected_by_reason={manifest.get('rejected_by_reason')} deferred={manifest.get('deferred_for_batch_limit')}")
+          print(f"validated files={len(accepted)} staged_actionable={staged_actionable} filtered_no_error={filtered_no_error} bytes={total} schemas={schema_counts} scanned={manifest.get('scanned_files')} rejected={manifest.get('rejected_files')} rejected_by_reason={manifest.get('rejected_by_reason')} deferred={manifest.get('deferred_for_batch_limit')}")
           PY
           git config user.name "plane-alerts-evidence"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

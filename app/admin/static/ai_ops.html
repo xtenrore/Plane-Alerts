@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Plane Alerts v6.3 — Private AI Ops v2</title>
+  <title>Plane Alerts v6.4 — Private AI Ops v2</title>
   <!-- Human-made open-source enterprise UI: Tabler Core + Tabler Icons -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/core@1.0.0-beta20/dist/css/tabler.min.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@latest/dist/tabler-icons.min.css" />
@@ -18,7 +18,7 @@
   <div id="loginView" class="page page-center" style="min-height:100vh; display:none;">
     <div class="container container-tight py-4">
       <div class="text-center mb-4">
-        <span class="badge bg-blue-lt mb-2">Plane Alerts v6.3</span>
+        <span class="badge bg-blue-lt mb-2">Plane Alerts v6.4</span>
         <h1 class="h2 mb-1">Private AI Ops v2</h1>
         <p class="text-secondary">GitHub-backed Prediction Lab Triage, Multi-Key Routing &amp; Replay Verification</p>
       </div>
@@ -152,6 +152,7 @@
                     <label class="form-label" for="githubTokenInput">GitHub API Token (Fine-Grained PAT — Actions: Write &amp; Contents: Write)</label>
                     <div class="input-group">
                       <input id="githubTokenInput" type="password" class="form-control mono" placeholder="Paste github_pat_... or ghp_... (leave blank to keep saved token)" autocomplete="new-password" />
+                      <button type="button" class="btn btn-outline-info" id="testTokenBtn" title="Test GitHub API access">Test</button>
                       <button type="button" class="btn btn-outline-danger" id="clearTokenBtn" title="Remove saved token">Clear</button>
                     </div>
                     <small class="form-hint" id="tokenHint">Saved permanently &amp; encrypted on the server volume. Never stored in your browser.</small>
@@ -530,28 +531,37 @@
       tbody.innerHTML = list.map(item => {
         const fcheck = item.false_unhelpful_check;
         const fnote = fcheck ? `<div class="small text-secondary mt-1">${esc(fcheck.verdict)}: ${esc(fcheck.reason || "")}</div>` : "";
+        const scoreVal = item.priority_score != null ? Number(item.priority_score) : null;
+        const scoreBadge = scoreVal != null
+          ? `<span class="badge ${scoreVal >= 70 ? 'bg-red' : (scoreVal >= 40 ? 'bg-yellow' : 'bg-secondary')} text-white me-1">${scoreVal}/100</span>`
+          : "";
+        const legit = item.legit_review;
+        const legitBadge = legit ? `<div class="small text-azure mt-1">AI Review: <b>${esc(legit.classification || "reviewed")}</b></div>` : "";
+        const clue = item.same_condition_side_clue;
+        const clueLine = clue ? `<div class="small text-muted">Side clue (advisory): ${clue.reproduced_false_alert ? "reproduced false alert" : "did not fire in static replay"}</div>` : "";
         const repoUrl = item.repo_path ? `https://github.com/${STATE.repository}/blob/${STATE.data_branch}/${item.repo_path}` : "#";
         return `
           <tr>
             <td>
               <div class="mono fw-bold">${esc(item.id)}</div>
-              <div class="mt-1">${priorityBadge(item.priority)} <span class="text-secondary small">×${item.occurrences || 1}</span></div>
+              <div class="mt-1">${scoreBadge}${priorityBadge(item.priority)} <span class="text-secondary small">×${item.occurrences || 1}</span></div>
             </td>
             <td>
               <div class="fw-medium">${esc(item.title || item.id)}</div>
               ${item.root_cause_hypothesis ? `<div class="small text-secondary">${esc(item.root_cause_hypothesis)}</div>` : ""}
+              ${(item.priority_reasons && item.priority_reasons.length) ? `<div class="small text-secondary">${esc(item.priority_reasons.slice(0, 2).join(" · "))}</div>` : ""}
               ${item.assigned_model ? `<div class="small text-primary mono mt-1">Assigned: ${esc(item.assigned_provider)} / ${esc(item.assigned_model)}</div>` : ""}
             </td>
             <td>
               <span class="badge bg-blue-lt">${esc(item.kind || "diagnostic")}</span>
-              ${fnote}
+              ${fnote}${legitBadge}${clueLine}
             </td>
             <td>
               ${statusBadge(item.status || "waiting")}
               ${item.resume_after_utc ? `<div class="small text-orange mt-1">Auto-resume: ${esc(item.resume_after_utc)}</div>` : ""}
             </td>
             <td>
-              ${item.repo_path ? `<a href="${esc(repoUrl)}" target="_blank" class="mono small">${esc(item.repo_path)}</a>` : '<span class="text-secondary small">—</span>'}
+              ${item.repo_path ? `<a href="${esc(repoUrl)}" target="_blank" class="mono small">${esc(item.repo_path)}</a>` : '<span class="badge bg-azure-lt">Live Railway</span>'}
             </td>
             <td class="text-end">
               <div class="btn-list flex-nowrap justify-content-end">
@@ -569,6 +579,13 @@
           </tr>`;
       }).join("");
     }
+
+    document.getElementById("testTokenBtn").addEventListener("click", async () => {
+      const res = await fetch("/ai-ops/api/test-github", { method: "POST", credentials: "same-origin" });
+      const data = await res.json().catch(() => ({}));
+      const details = data.checks ? Object.entries(data.checks).map(([k, v]) => `${k}: ${v.ok ? "OK" : "HTTP " + v.status_code + " (" + v.detail + ")"}`).join(" | ") : "";
+      showBanner(`${data.message || "Test complete"}${details ? " — " + details : ""}`, data.ok ? "success" : "warning");
+    });
 
     function openAssignModal(taskId) {
       ACTIVE_TASK_ID = taskId;
@@ -647,8 +664,24 @@
       const item = (STATE.queue.candidates || []).find(c => c.id === taskId);
       const body = document.getElementById("inspectBody");
       const rep = item && item.replay_report;
+      const legit = item && item.legit_review;
+      const clue = item && item.same_condition_side_clue;
+      let html = "";
+      if (legit) {
+        html += `<div class="alert alert-info py-2 mb-3">
+          <b>AI Legit-Issue Review:</b> <span class="badge bg-blue-lt">${esc(legit.classification || "reviewed")}</span>
+          <div class="small mt-1">${esc(legit.reasoning || "")}</div>
+        </div>`;
+      }
+      if (clue) {
+        html += `<div class="alert alert-secondary py-2 mb-3">
+          <b>Same-Condition Replication <span class="badge bg-yellow-lt ms-1">SIDE CLUE ONLY</span></b>
+          <div class="small mt-1">${esc(clue.note || "")}</div>
+          <div class="mono small text-muted mt-1">${esc(clue.detail || "")}</div>
+        </div>`;
+      }
       if (!rep) {
-        body.innerHTML = `<p class="text-secondary">No replay verification recorded yet for <span class="mono">${esc(taskId)}</span>. Assign it to AI Ops to run Exact-Condition (×3) + True-Random Multi-Location Parallel-Geometry (×5) verification.</p>`;
+        html += `<p class="text-secondary">No full replay verification recorded yet for <span class="mono">${esc(taskId)}</span>. Click <b>Assign AI</b> to run AI Legit-Issue Review + Side-Clue Same-Condition Replication + Exact (×3) + True-Random Multi-Location Parallel-Geometry (×5) verification.</p>`;
       } else {
         const trials = (rep.randomized_trials || []).map(t => `
           <tr>
@@ -658,7 +691,7 @@
             <td class="mono">${esc(t.ground_speed_kts)} kt</td>
             <td>${t.passed ? '<span class="badge bg-green-lt">PASS</span>' : '<span class="badge bg-red-lt">FAIL</span>'}</td>
           </tr>`).join("");
-        body.innerHTML = `
+        html += `
           <div class="mb-3">
             <span class="badge ${rep.all_passed ? 'bg-green-lt' : 'bg-red-lt'} me-2">${rep.all_passed ? 'ALL VERIFICATIONS PASSED' : 'FAILED'}</span>
             <span class="text-secondary small">Entropy: <span class="mono">${esc(rep.entropy_source)}</span></span>
@@ -669,6 +702,7 @@
             <tbody>${trials}</tbody>
           </table>`;
       }
+      body.innerHTML = html;
       new tabler.Modal(document.getElementById("inspectModal")).show();
     }
 

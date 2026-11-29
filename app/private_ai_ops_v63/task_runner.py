@@ -32,6 +32,7 @@ from app.private_ai_ops_v63.key_router import (
     MultiProviderKeyPool,
 )
 from app.private_ai_ops_v63.replay_simulator import (
+    replicate_same_conditions_clue,
     run_full_replay_verification,
     scenario_from_candidate,
 )
@@ -59,7 +60,7 @@ def _load_queue(root: pathlib.Path) -> dict[str, Any]:
             pass
     return {
         "schema": "plane-alerts-private-ai-ops-queue-v2",
-        "version": "6.3.0",
+        "version": "6.4.0",
         "updated_at": _utc_now_iso(),
         "counts": {},
         "candidates": [],
@@ -83,15 +84,29 @@ def _save_queue(root: pathlib.Path, queue: dict[str, Any]) -> None:
     qfile.write_text(json.dumps(queue, indent=2, sort_keys=True), encoding="utf-8")
 
 
-def _update_candidate_in_queue(root: pathlib.Path, task_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+def _update_candidate_in_queue(
+    root: pathlib.Path,
+    task_id: str,
+    updates: dict[str, Any],
+    *,
+    seed_candidate: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
     queue = _load_queue(root)
+    cands = queue.setdefault("candidates", [])
     target = None
-    for item in queue.get("candidates") or []:
+    for item in cands:
         if str(item.get("id")) == task_id:
             item.update(updates)
             item["updated_at"] = _utc_now_iso()
             target = item
             break
+    if target is None and seed_candidate is not None:
+        seeded = dict(seed_candidate)
+        seeded["id"] = task_id
+        seeded.update(updates)
+        seeded["updated_at"] = _utc_now_iso()
+        cands.append(seeded)
+        target = seeded
     _save_queue(root, queue)
     return target
 
@@ -122,13 +137,15 @@ def _load_or_init_task(
         "provider": provider,
         "model": model,
         "status": "running",
-        "step": "analyze_and_propose",
+        "step": "legit_issue_review",
         "created_at": _utc_now_iso(),
         "updated_at": _utc_now_iso(),
         "resume_after_epoch": 0.0,
         "resume_after_utc": "",
         "candidate": candidate,
         "checkpoint": ConversationCheckpoint(provider=provider, model=model).to_dict(),
+        "same_condition_side_clue": None,
+        "legit_review": None,
         "proposal": None,
         "double_check": None,
         "replay_report": None,
@@ -174,10 +191,14 @@ async def execute_assigned_task(
     model: str = "",
     repo_root: pathlib.Path | None = None,
     run_pytest: bool = False,
+    candidate_override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run (or auto-resume) a full autonomous fix + double-check + randomized replay cycle."""
+    """Run (or auto-resume) AI legit-issue review + side-clue replay + fix + double-check + randomized replay."""
     queue = _load_queue(prediction_lab_root)
     candidate = next((c for c in (queue.get("candidates") or []) if str(c.get("id")) == task_id), None)
+    if candidate is None and candidate_override is not None:
+        candidate = dict(candidate_override)
+        candidate["id"] = task_id
     if candidate is None:
         raise ValueError(f"Candidate {task_id} not found in Prediction Lab queue")
 
@@ -189,6 +210,7 @@ async def execute_assigned_task(
         prediction_lab_root,
         task_id,
         {"status": "running", "assigned_provider": provider, "assigned_model": chosen_model},
+        seed_candidate=candidate,
     )
 
     router = ContextPreservingAIRouter(pool)
@@ -197,11 +219,49 @@ async def execute_assigned_task(
     ckpt.model = chosen_model
 
     try:
+        # Step 0: Same-Condition Replication (Side Clue Only) + AI Legit-Issue Review
+        if task.get("step") == "legit_issue_review":
+            side_clue = replicate_same_conditions_clue(candidate)
+            task["same_condition_side_clue"] = side_clue
+            prompt_0 = (
+                "You are Plane Alerts Private AI Ops v2 Legit-Issue Reviewer. "
+                "First determine whether this Prediction Lab report is a legitimate software/prediction issue "
+                "or a likely false/mistaken user mark. We also ran a static same-condition replication as a "
+                "SIDE CLUE ONLY (it may not reproduce transient live conditions, so NEVER dismiss a legit issue solely because the side clue didn't fire). "
+                "Return JSON: {is_legit: boolean, classification: 'legit_issue'|'likely_false_mark'|'needs_review', "
+                "confidence: number, reasoning: string}.\n\n"
+                + json.dumps({"candidate": candidate, "same_condition_side_clue": side_clue}, ensure_ascii=False)
+            )
+            reply_0, ckpt = await router.complete_turn(
+                ckpt,
+                prompt_0,
+                system_prompt="Return strictly valid JSON only.",
+                temperature=0.1,
+                max_tokens=1200,
+            )
+            review = _extract_json_object(reply_0) or {
+                "is_legit": True,
+                "classification": "legit_issue",
+                "confidence": 0.75,
+                "reasoning": reply_0[:800],
+            }
+            review["side_clue_advisory_only"] = True
+            task["legit_review"] = review
+            task["checkpoint"] = ckpt.to_dict()
+            task["step"] = "analyze_and_propose"
+            _save_task(prediction_lab_root, task)
+            _update_candidate_in_queue(
+                prediction_lab_root,
+                task_id,
+                {"same_condition_side_clue": side_clue, "legit_review": review},
+                seed_candidate=candidate,
+            )
+
         # Step 1: Root-cause analysis & fix proposal
         if task.get("step") == "analyze_and_propose":
             prompt_1 = (
                 "You are Plane Alerts Private AI Ops v2 Autonomous Fix Engineer. "
-                "Analyze this Prediction Lab candidate and propose a permanent, minimal fix. "
+                "Now that legit-issue review is complete, propose a permanent, minimal fix. "
                 "Return JSON: {root_cause: string, fix_plan: string, target_files: [string], "
                 "expected_outcome: 'notify'|'suppress', unified_diff: string}.\n\n"
                 + json.dumps(candidate, ensure_ascii=False)
@@ -254,6 +314,7 @@ async def execute_assigned_task(
                 "assigned_provider": provider,
                 "assigned_model": chosen_model,
             },
+            seed_candidate=candidate,
         )
         logger.warning(
             "ai_ops_task_paused_rate_limit task=%s provider=%s resume_after=%s",

@@ -1,9 +1,15 @@
-"""Plane Alerts v6.3 — Private AI Ops v2 Web Dashboard & Secure Cookie Auth API.
+"""Plane Alerts v6.4 — Private AI Ops v2 Web Dashboard, Live /100 Triage Merge & Zero-Failure Execution.
 
-Serves `/ai-ops` (Tabler human-made UI) and `/ai-ops/api/*`.
-Admin authentication uses `ADMIN_PASSWORD` (from GitHub Secrets -> Railway env)
-strictly on the backend via `hmac.compare_digest` and issues an `HttpOnly; SameSite=Strict`
-HMAC-signed session cookie. The password is NEVER stored in or exposed to the frontend.
+- Serves `/ai-ops` (Tabler human-made UI) and `/ai-ops/api/*`.
+- Automatically merges Main Admin's live Prediction Lab `/100` priority queue
+  (`app.prediction_lab_triage_v61.build_triage_queue`) with GitHub `prediction-lab-data`
+  so all issues with their `XX / 100` rating appear immediately without clicking Start Triage.
+- Admin auth uses `ADMIN_PASSWORD` strictly on the backend via `hmac.compare_digest`
+  and issues an `HttpOnly; SameSite=Strict` HMAC-signed cookie (never stored in frontend).
+- Fixes GitHub API calls (`X-GitHub-Api-Version: 2022-11-28`, exact error messages,
+  `/ai-ops/api/test-github` diagnostics) AND automatically runs tasks/triage/backups in a
+  persistent Railway background `asyncio.Task` using Railway's `ALL_KEYS` whenever GitHub
+  Actions dispatch is unavailable or for live Railway `iss-...` issues.
 """
 from __future__ import annotations
 
@@ -25,6 +31,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from app.config import settings
+from app.prediction_lab_triage_v61 import build_triage_queue
 from app.private_ai_ops_v63 import DATA_BRANCH_NAME, PRIVATE_AI_OPS_VERSION
 from app.private_ai_ops_v63.key_router import (
     DEFAULT_PROVIDER_ORDER,
@@ -39,6 +46,12 @@ from app.private_ai_ops_v63.settings_store import (
     should_trigger_auto_triage,
     sync_schedule_to_github,
 )
+from app.private_ai_ops_v63.task_runner import (
+    create_daily_github_backup,
+    execute_assigned_task,
+    find_resumable_tasks,
+)
+from app.private_ai_ops_v63.triage_engine import run_triage_and_optimize
 from app.version import VERSION
 
 logger = logging.getLogger(__name__)
@@ -48,6 +61,8 @@ SESSION_COOKIE_NAME = "plane_ai_ops_session"
 SESSION_TTL_SECONDS = 86400  # 24 hours
 _AI_OPS_HTML_PATH = pathlib.Path(__file__).resolve().parent / "static" / "ai_ops.html"
 _DEFAULT_REPO = os.environ.get("GITHUB_REPOSITORY", "xtenrore/Plane-Alerts").strip() or "xtenrore/Plane-Alerts"
+_GITHUB_API_VERSION = "2022-11-28"
+_BG_TASKS: dict[str, dict[str, Any]] = {}
 
 
 def _session_secret() -> str:
@@ -96,7 +111,6 @@ def _is_request_authenticated(request: Request) -> bool:
     cookie_val = request.cookies.get(SESSION_COOKIE_NAME, "")
     if verify_ai_ops_session_cookie(cookie_val):
         return True
-    # Also allow root Basic auth for programmatic clients
     auth = request.headers.get("authorization", "")
     if auth.lower().startswith("basic "):
         try:
@@ -126,48 +140,185 @@ def _github_token() -> str:
     return tok
 
 
-async def _fetch_queue_from_github_or_local() -> tuple[dict[str, Any], str]:
-    """Read `prediction_lab/ai_ops/queue.json` from GitHub `prediction-lab-data` first, falling back locally."""
-    headers = {"Accept": "application/vnd.github.raw+json", "User-Agent": "PlaneAlerts-AIOps/6.3"}
-    tok = _github_token()
-    if tok:
-        headers["Authorization"] = f"Bearer {tok}"
+def _gh_headers(token: str, *, accept: str = "application/vnd.github+json") -> dict[str, str]:
+    headers = {
+        "Accept": accept,
+        "User-Agent": f"PlaneAlerts-AIOps/{VERSION}",
+        "X-GitHub-Api-Version": _GITHUB_API_VERSION,
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
 
-    url = f"https://api.github.com/repos/{_DEFAULT_REPO}/contents/prediction_lab/ai_ops/queue.json?ref={DATA_BRANCH_NAME}"
+
+def _extract_gh_error(resp: httpx.Response) -> str:
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(10.0)) as client:
-            resp = await client.get(url, headers=headers)
-            if resp.status_code == 200:
-                data = resp.json()
-                if isinstance(data, dict):
-                    return data, f"github:{_DEFAULT_REPO}@{DATA_BRANCH_NAME}"
-    except Exception as exc:
-        logger.debug("ai_ops_github_queue_fetch_fallback err=%s", type(exc).__name__)
+        data = resp.json()
+        if isinstance(data, dict) and data.get("message"):
+            return str(data["message"])
+    except Exception:
+        pass
+    return (resp.text or "")[:200] or f"HTTP {resp.status_code}"
 
-    local_q = _local_lab_root() / "ai_ops" / "queue.json"
-    if local_q.exists():
+
+def _triage_band_to_priority(band: str, score: int) -> str:
+    b = (band or "").upper()
+    if b in ("P0_CRITICAL", "P1_HIGH") or score >= 70:
+        return "high"
+    if b == "P2_MEDIUM" or score >= 40:
+        return "medium"
+    return "low"
+
+
+def _live_issue_to_candidate(issue: dict[str, Any]) -> dict[str, Any]:
+    """Convert a live Main Admin `build_triage_queue` issue (with /100 score) to an AI Ops candidate."""
+    score = int(issue.get("priority_score") or 0)
+    band = str(issue.get("priority_band") or "P2_MEDIUM")
+    raw_status = str(issue.get("status") or "open").lower()
+    mapped_status = "fixed" if raw_status == "solved" else ("false_unhelpful" if raw_status == "wont_fix" else "waiting")
+    fb = str(issue.get("feedback_reason") or "").strip().lower()
+    kind = "user_unhelpful" if fb else "trajectory_changed"
+    snap = dict(issue.get("latest_snapshot") or {})
+    if fb and "user_feedback" not in snap:
+        snap["user_feedback"] = fb
+    if issue.get("reason_code") and "reason" not in snap:
+        snap["reason"] = issue.get("reason_code")
+    notes = list(issue.get("user_notes") or [])
+    if notes and "feedback_note" not in snap:
+        snap["feedback_note"] = notes[0]
+
+    return {
+        "id": str(issue.get("issue_id") or ""),
+        "fingerprint": str(issue.get("fingerprint") or ""),
+        "kind": kind,
+        "priority": _triage_band_to_priority(band, score),
+        "priority_score": score,
+        "priority_band": band,
+        "priority_label": str(issue.get("priority_label") or ""),
+        "priority_reasons": list(issue.get("priority_reasons") or []),
+        "occurrences": int(issue.get("occurrence_count") or 1),
+        "status": mapped_status,
+        "title": str(issue.get("title") or issue.get("issue_id") or "Prediction Lab Issue"),
+        "problem_class": str(issue.get("problem_class") or ""),
+        "reason_code": str(issue.get("reason_code") or ""),
+        "user_notes": notes,
+        "sample_case_ids": list(issue.get("sample_case_ids") or []),
+        "sample_record": snap,
+        "source": "live_prediction_lab",
+        "updated_at": str(issue.get("last_seen_at") or ""),
+        "repo_path": "",
+    }
+
+
+def _load_local_ai_ops_tasks(root: pathlib.Path) -> dict[str, dict[str, Any]]:
+    tasks_dir = root / "ai_ops" / "tasks"
+    out: dict[str, dict[str, Any]] = {}
+    if not tasks_dir.exists():
+        return out
+    for p in tasks_dir.glob("*.json"):
         try:
-            data = json.loads(local_q.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                return data, f"local:{local_q}"
+            d = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(d, dict) and d.get("task_id"):
+                out[str(d["task_id"])] = d
+        except Exception:
+            continue
+    return out
+
+
+async def _fetch_merged_queue() -> tuple[dict[str, Any], str]:
+    """Merge live Main Admin `/100` Prediction Lab triage queue + local AI Ops state + GitHub queue."""
+    sources: list[str] = []
+    by_id: dict[str, dict[str, Any]] = {}
+
+    # 1. Live Main Admin /100 Prediction Lab triage queue (immediately available, no Start Triage needed!)
+    try:
+        live_q = await asyncio.to_thread(build_triage_queue, include_closed=True)
+        for issue in live_q.get("issues") or []:
+            if isinstance(issue, dict) and issue.get("issue_id"):
+                cand = _live_issue_to_candidate(issue)
+                by_id[cand["id"]] = cand
+        if live_q.get("issues"):
+            sources.append(f"live_triage({len(live_q['issues'])})")
+    except Exception as exc:
+        logger.debug("ai_ops_live_triage_merge_skipped err=%s", type(exc).__name__)
+
+    # 2. Local `/data/prediction_lab/ai_ops/queue.json` & task checkpoints
+    local_root = _local_lab_root()
+    local_q_file = local_root / "ai_ops" / "queue.json"
+    if local_q_file.exists():
+        try:
+            local_q = json.loads(local_q_file.read_text(encoding="utf-8"))
+            for item in local_q.get("candidates") or []:
+                if isinstance(item, dict) and item.get("id"):
+                    cid = str(item["id"])
+                    if cid in by_id:
+                        by_id[cid].update({k: v for k, v in item.items() if v not in (None, "")})
+                    else:
+                        by_id[cid] = dict(item)
+            sources.append("local_ai_ops")
         except Exception:
             pass
 
+    for tid, task in _load_local_ai_ops_tasks(local_root).items():
+        if tid in by_id:
+            by_id[tid].update({
+                "status": task.get("status") or by_id[tid].get("status"),
+                "assigned_provider": task.get("provider"),
+                "assigned_model": task.get("model"),
+                "same_condition_side_clue": task.get("same_condition_side_clue"),
+                "legit_review": task.get("legit_review"),
+                "double_check": task.get("double_check"),
+                "replay_report": task.get("replay_report"),
+                "resume_after_utc": task.get("resume_after_utc"),
+            })
+
+    # 3. GitHub `prediction-lab-data` `queue.json`
+    tok = _github_token()
+    url = f"https://api.github.com/repos/{_DEFAULT_REPO}/contents/prediction_lab/ai_ops/queue.json?ref={DATA_BRANCH_NAME}"
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(8.0)) as client:
+            resp = await client.get(url, headers=_gh_headers(tok, accept="application/vnd.github.raw+json"))
+            if resp.status_code == 200:
+                gh_q = resp.json()
+                if isinstance(gh_q, dict):
+                    for item in gh_q.get("candidates") or []:
+                        if isinstance(item, dict) and item.get("id"):
+                            cid = str(item["id"])
+                            if cid not in by_id:
+                                by_id[cid] = dict(item)
+                            else:
+                                if not by_id[cid].get("repo_path") and item.get("repo_path"):
+                                    by_id[cid]["repo_path"] = item["repo_path"]
+                    sources.append(f"github:{DATA_BRANCH_NAME}")
+    except Exception as exc:
+        logger.debug("ai_ops_github_queue_fetch_fallback err=%s", type(exc).__name__)
+
+    # Sort highest /100 rating first, then priority band, then occurrences
+    merged = sorted(
+        by_id.values(),
+        key=lambda x: (
+            -int(x.get("priority_score") or (85 if x.get("priority") == "high" else (55 if x.get("priority") == "medium" else 25))),
+            -int(x.get("occurrences") or 1),
+            str(x.get("id") or ""),
+        ),
+    )
+
+    counts = {
+        "total_candidates": len(merged),
+        "waiting_to_be_fixed": sum(1 for x in merged if x.get("status") == "waiting"),
+        "in_progress": sum(1 for x in merged if x.get("status") in ("assigned", "running", "verifying_replay")),
+        "paused_rate_limit": sum(1 for x in merged if x.get("status") == "paused_rate_limit"),
+        "fixed": sum(1 for x in merged if x.get("status") == "fixed"),
+        "false_unhelpful": sum(1 for x in merged if x.get("status") == "false_unhelpful"),
+        "manual": sum(1 for x in merged if x.get("status") == "manual"),
+    }
     return {
         "schema": "plane-alerts-private-ai-ops-queue-v2",
         "version": VERSION,
-        "updated_at": "",
-        "counts": {
-            "total_candidates": 0,
-            "waiting_to_be_fixed": 0,
-            "in_progress": 0,
-            "paused_rate_limit": 0,
-            "fixed": 0,
-            "false_unhelpful": 0,
-            "manual": 0,
-        },
-        "candidates": [],
-    }, "empty"
+        "updated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        "counts": counts,
+        "candidates": merged,
+    }, (" + ".join(sources) if sources else "empty")
 
 
 async def _dispatch_github_workflow(inputs: dict[str, str]) -> dict[str, Any]:
@@ -175,37 +326,63 @@ async def _dispatch_github_workflow(inputs: dict[str, str]) -> dict[str, Any]:
     if not tok:
         return {
             "dispatched": False,
-            "mode": "token_required",
-            "message": (
-                "No GitHub API Token saved yet. Paste a fine-grained GitHub PAT (with Actions: Write + Contents: Write) "
-                "in the 'GitHub API & Auto-Triage Schedule' box below and click Save Permanently."
-            ),
+            "mode": "token_missing",
+            "message": "No GitHub API token configured.",
         }
     url = f"https://api.github.com/repos/{_DEFAULT_REPO}/actions/workflows/private-ai-ops-v2.yml/dispatches"
-    headers = {
-        "Authorization": f"Bearer {tok}",
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "PlaneAlerts-AIOps/6.3",
-    }
-    async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as client:
-        resp = await client.post(url, headers=headers, json={"ref": "main", "inputs": inputs})
-    if resp.status_code in (201, 204):
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(15.0)) as client:
+            resp = await client.post(url, headers=_gh_headers(tok), json={"ref": "main", "inputs": inputs})
+        if resp.status_code in (201, 204):
+            return {
+                "dispatched": True,
+                "mode": "github_actions",
+                "message": "Dispatched to GitHub Actions (runs autonomously — you can close your phone).",
+                "actions_url": f"https://github.com/{_DEFAULT_REPO}/actions/workflows/private-ai-ops-v2.yml",
+            }
+        err_msg = _extract_gh_error(resp)
         return {
-            "dispatched": True,
-            "mode": "github_actions",
-            "message": "Dispatched to GitHub Actions (runs autonomously — you can close your phone).",
-            "actions_url": f"https://github.com/{_DEFAULT_REPO}/actions/workflows/private-ai-ops-v2.yml",
+            "dispatched": False,
+            "mode": "dispatch_error",
+            "status_code": resp.status_code,
+            "message": f"GitHub Actions HTTP {resp.status_code}: {err_msg}",
         }
-    return {
-        "dispatched": False,
-        "mode": "dispatch_error",
-        "status_code": resp.status_code,
-        "message": f"GitHub Actions dispatch returned HTTP {resp.status_code}. Check that your token has Actions: Write permission.",
+    except Exception as exc:
+        return {
+            "dispatched": False,
+            "mode": "dispatch_exception",
+            "message": f"GitHub request failed ({type(exc).__name__})",
+        }
+
+
+def _spawn_railway_background_job(job_key: str, coro) -> dict[str, Any]:
+    """Run an AI Ops job asynchronously inside Railway so buttons ALWAYS work even if GitHub dispatch fails."""
+    _BG_TASKS[job_key] = {
+        "job_key": job_key,
+        "status": "running",
+        "started_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+        "finished_at": "",
+        "detail": "",
     }
+
+    async def _runner() -> None:
+        try:
+            detail = await coro
+            _BG_TASKS[job_key]["status"] = "completed"
+            _BG_TASKS[job_key]["detail"] = str(detail or "Completed")
+        except Exception as exc:
+            logger.exception("ai_ops_railway_bg_job_failed job=%s", job_key)
+            _BG_TASKS[job_key]["status"] = "failed"
+            _BG_TASKS[job_key]["detail"] = f"{type(exc).__name__}: {exc}"
+        finally:
+            _BG_TASKS[job_key]["finished_at"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+    asyncio.create_task(_runner())
+    return _BG_TASKS[job_key]
 
 
 async def run_auto_triage_scheduler_tick(lab_root: pathlib.Path | None = None) -> bool:
-    """Single tick for daily auto-triage (default 00:00 GMT+3); returns True if dispatched."""
+    """Single tick for daily auto-triage (default 00:00 GMT+3); uses GitHub Actions or Railway fallback."""
     root = lab_root or _local_lab_root()
     cfg = load_ai_ops_settings(root)
     due, local_date = should_trigger_auto_triage(cfg)
@@ -216,13 +393,21 @@ async def run_auto_triage_scheduler_tick(lab_root: pathlib.Path | None = None) -
     res = await _dispatch_github_workflow(
         {"mode": "triage", "task_id": "", "provider": provider, "model": model}
     )
-    status_msg = f"dispatched ({provider}/{model})" if res.get("dispatched") else str(res.get("message") or "skipped")
+    if not res.get("dispatched"):
+        pool = MultiProviderKeyPool.from_env()
+        _spawn_railway_background_job(
+            f"auto-triage-{local_date}",
+            run_triage_and_optimize(root, pool=pool, provider=provider, model=model, use_ai=True),
+        )
+        status_msg = f"running_on_railway ({provider}/{model})"
+    else:
+        status_msg = f"dispatched_github ({provider}/{model})"
     save_ai_ops_settings(
         {"last_auto_triage_date": local_date, "last_auto_triage_status": status_msg},
         lab_root=root,
     )
-    logger.info("ai_ops_daily_auto_triage date=%s dispatched=%s provider=%s model=%s", local_date, res.get("dispatched"), provider, model)
-    return bool(res.get("dispatched"))
+    logger.info("ai_ops_daily_auto_triage date=%s status=%s", local_date, status_msg)
+    return True
 
 
 async def ai_ops_scheduler_loop() -> None:
@@ -319,7 +504,7 @@ async def ai_ops_logout(response: Response) -> dict[str, Any]:
 
 @router.get("/ai-ops/api/overview", dependencies=[Depends(require_ai_ops_admin)])
 async def ai_ops_overview() -> dict[str, Any]:
-    queue, source = await _fetch_queue_from_github_or_local()
+    queue, source = await _fetch_merged_queue()
     pool = MultiProviderKeyPool.from_env()
     pub_settings = public_ai_ops_settings(_local_lab_root())
     return {
@@ -330,10 +515,46 @@ async def ai_ops_overview() -> dict[str, Any]:
         "queue_source": source,
         "github_dispatch_ready": bool(pub_settings["github_token_configured"]),
         "settings": pub_settings,
+        "background_jobs": list(_BG_TASKS.values())[-10:],
         "queue": queue,
         "provider_pool": pool.health_summary(),
         "provider_order": list(DEFAULT_PROVIDER_ORDER),
         "recommended_models": RECOMMENDED_MODELS_BY_PROVIDER,
+    }
+
+
+@router.post("/ai-ops/api/test-github", dependencies=[Depends(require_ai_ops_admin)])
+async def ai_ops_test_github() -> dict[str, Any]:
+    """Diagnose exact GitHub token permissions for repo, workflow, and prediction-lab-data branch."""
+    tok = _github_token()
+    if not tok:
+        return {"ok": False, "message": "No GitHub API token saved. Paste a token and click Save Permanently first."}
+    checks: dict[str, Any] = {}
+    async with httpx.AsyncClient(timeout=httpx.Timeout(12.0)) as client:
+        for name, url in (
+            ("repo", f"https://api.github.com/repos/{_DEFAULT_REPO}"),
+            ("workflow", f"https://api.github.com/repos/{_DEFAULT_REPO}/actions/workflows/private-ai-ops-v2.yml"),
+            ("data_branch", f"https://api.github.com/repos/{_DEFAULT_REPO}/branches/{DATA_BRANCH_NAME}"),
+        ):
+            try:
+                r = await client.get(url, headers=_gh_headers(tok))
+                checks[name] = {
+                    "ok": r.status_code == 200,
+                    "status_code": r.status_code,
+                    "detail": "OK" if r.status_code == 200 else _extract_gh_error(r),
+                }
+            except Exception as exc:
+                checks[name] = {"ok": False, "status_code": 0, "detail": type(exc).__name__}
+    all_ok = all(c["ok"] for c in checks.values())
+    return {
+        "ok": all_ok,
+        "repository": _DEFAULT_REPO,
+        "checks": checks,
+        "message": (
+            "GitHub API connection verified (repo + workflow + prediction-lab-data all accessible)."
+            if all_ok
+            else "One or more GitHub checks failed — see details (note: Railway background execution still works automatically!)."
+        ),
     }
 
 
@@ -365,17 +586,47 @@ async def ai_ops_assign_task(payload: AssignTaskPayload) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"Unsupported provider: {provider}")
     pool = MultiProviderKeyPool.from_env()
     model = payload.model.strip() or pool.default_model(provider)
-    dispatch = await _dispatch_github_workflow(
-        {
-            "mode": "run-task",
-            "task_id": payload.task_id.strip(),
-            "provider": provider,
-            "model": model,
+    task_id = payload.task_id.strip()
+
+    queue, _ = await _fetch_merged_queue()
+    candidate = next((c for c in (queue.get("candidates") or []) if str(c.get("id")) == task_id), None)
+
+    # For GitHub-branch PL-* tasks, try GitHub Actions first; for live Railway iss-* or if GH dispatch fails,
+    # execute directly in a persistent Railway background task using ALL_KEYS (zero failures!).
+    dispatch: dict[str, Any] = {"dispatched": False, "mode": "railway_background"}
+    if not task_id.startswith("iss-"):
+        dispatch = await _dispatch_github_workflow(
+            {"mode": "run-task", "task_id": task_id, "provider": provider, "model": model}
+        )
+
+    if not dispatch.get("dispatched"):
+        root = _local_lab_root()
+        job = _spawn_railway_background_job(
+            f"assign-{task_id}",
+            execute_assigned_task(
+                root,
+                task_id=task_id,
+                pool=pool,
+                provider=provider,
+                model=model,
+                candidate_override=candidate or {"id": task_id, "title": task_id, "kind": "trajectory_changed"},
+            ),
+        )
+        gh_note = f" (GitHub Actions fallback: {dispatch.get('message')})" if dispatch.get("message") else ""
+        dispatch = {
+            "dispatched": True,
+            "mode": "railway_background",
+            "job": job,
+            "message": (
+                f"Started autonomous AI Legit-Issue Review + Side-Clue Replay + Fix + Double-Check + "
+                f"5x Randomized Replay on Railway using {provider}/{model} ({pool.count(provider)} keys). "
+                f"You can close your phone — refresh later to see the result.{gh_note}"
+            ),
         }
-    )
+
     return {
         "ok": True,
-        "task_id": payload.task_id.strip(),
+        "task_id": task_id,
         "provider": provider,
         "model": model,
         "provider_key_count": pool.count(provider),
@@ -406,6 +657,28 @@ async def ai_ops_trigger_action(payload: OpsActionPayload) -> dict[str, Any]:
             "model": model,
         }
     )
+    if not dispatch.get("dispatched"):
+        root = _local_lab_root()
+        pool = MultiProviderKeyPool.from_env()
+        if payload.action == "triage":
+            coro = run_triage_and_optimize(root, pool=pool, provider=provider, model=model, use_ai=True)
+        elif payload.action == "resume":
+            async def _resume_all():
+                ready = find_resumable_tasks(root)
+                for t in ready:
+                    await execute_assigned_task(root, task_id=str(t["task_id"]), pool=pool, provider=str(t.get("provider") or provider), model=str(t.get("model") or model))
+                return f"resumed={len(ready)}"
+            coro = _resume_all()
+        else:
+            coro = asyncio.to_thread(create_daily_github_backup, root, pool=pool)
+        job = _spawn_railway_background_job(f"ops-{payload.action}-{int(time.time())}", coro)
+        gh_note = f" (GitHub fallback: {dispatch.get('message')})" if dispatch.get("message") else ""
+        dispatch = {
+            "dispatched": True,
+            "mode": "railway_background",
+            "job": job,
+            "message": f"Running '{payload.action}' autonomously on Railway ({provider}/{model}).{gh_note}",
+        }
     return {"ok": True, "action": payload.action, "provider": provider, "model": model, "dispatch": dispatch}
 
 
@@ -413,7 +686,7 @@ async def ai_ops_trigger_action(payload: OpsActionPayload) -> dict[str, Any]:
 async def ai_ops_transfer_manifest() -> dict[str, Any]:
     """Secret-free portable manifest for migrating Plane Alerts to a new Railway account."""
     pool = MultiProviderKeyPool.from_env()
-    queue, source = await _fetch_queue_from_github_or_local()
+    queue, source = await _fetch_merged_queue()
     return {
         "schema": "plane-alerts-account-transfer-manifest-v2",
         "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
