@@ -945,6 +945,7 @@ def register_profile_handlers(app: Application) -> None:
     group = -30
     app.add_handler(CommandHandler("profiles", cmd_profiles), group=group)
     app.add_handler(CommandHandler("preferences", cmd_preferences), group=group)
+    app.add_handler(CommandHandler("settings", cmd_preferences), group=group)
     app.add_handler(CallbackQueryHandler(profile_callback, pattern=r"^pf:"), group=group)
     app.add_handler(MessageHandler(filters.LOCATION, profile_location), group=group)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, profile_text), group=group)

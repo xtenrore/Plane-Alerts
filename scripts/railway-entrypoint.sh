@@ -7,18 +7,20 @@ set -eu
 if [ -n "${RAILWAY_ENVIRONMENT:-}" ]; then
   missing=""
   [ -n "${TELEGRAM_BOT_TOKEN:-}" ] || missing="$missing TELEGRAM_BOT_TOKEN"
-  [ -n "${MONGO_URI:-}" ] || missing="$missing MONGO_URI"
+  if [ "${DATABASE_BACKEND:-mongodb}" != "sqlite" ] && [ "${DATABASE_BACKEND:-mongodb}" != "local" ]; then
+    [ -n "${MONGO_URI:-}" ] || missing="$missing MONGO_URI"
+  fi
 
   if [ -n "$missing" ]; then
     echo "FATAL: Railway runtime configuration is incomplete. Missing:$missing" >&2
-    echo "Refusing to start so the deployment cannot look healthy while Telegram or MongoDB are disabled." >&2
+    echo "Refusing to start so the deployment cannot look healthy while Telegram or storage are disabled." >&2
     exit 78
   fi
 
   if [ -n "${GEMINI_API_KEY:-}" ]; then
-    echo "Railway runtime configuration check passed: Telegram and MongoDB are configured; optional Gemini advisor is enabled."
+    echo "Railway runtime configuration check passed: Telegram and storage (${DATABASE_BACKEND:-mongodb}) are configured; optional Gemini advisor is enabled."
   else
-    echo "Railway runtime configuration check passed: Telegram and MongoDB are configured; Gemini advisor is disabled and the deterministic fallback remains active."
+    echo "Railway runtime configuration check passed: Telegram and storage (${DATABASE_BACKEND:-mongodb}) are configured; Gemini advisor is disabled and the deterministic fallback remains active."
   fi
 fi
 

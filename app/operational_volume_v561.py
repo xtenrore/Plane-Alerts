@@ -280,6 +280,8 @@ def _import_batch_sync(rows: list[dict[str, Any]]) -> int:
 
 async def migrate_route_history_mongo(db: Any) -> dict[str, Any]:
     """Best-effort copy of useful route history, then permanently retire its Mongo collection."""
+    if getattr(db, "is_plane_alerts_sqlite", False) is True:
+        return {"legacy_collection_dropped": True, "sqlite_native": True}
     previous = await asyncio.to_thread(_read_state)
     if previous.get("legacy_collection_dropped"):
         return previous

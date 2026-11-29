@@ -167,6 +167,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                         BotCommand("forecast", "Alias for the Next 60 Minutes forecast"),
                         BotCommand("location", "Set monitoring / shooting location"),
                         BotCommand("preferences", "Edit the active alert profile"),
+                        BotCommand("settings", "Edit alert settings"),
                         BotCommand("camera", "Set your camera body"),
                         BotCommand("lens", "Set the aircraft lens"),
                         BotCommand("photo", "Get live best-shot camera settings"),
