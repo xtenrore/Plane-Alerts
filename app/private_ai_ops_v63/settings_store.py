@@ -26,7 +26,11 @@ import httpx
 
 from app.config import settings as app_settings
 from app.private_ai_ops_v63 import DATA_BRANCH_NAME
-from app.private_ai_ops_v63.key_router import DEFAULT_PROVIDER_ORDER, RECOMMENDED_MODELS_BY_PROVIDER
+from app.private_ai_ops_v63.key_router import (
+    AUTO_FREE_PROVIDER,
+    DEFAULT_PROVIDER_ORDER,
+    RECOMMENDED_MODELS_BY_PROVIDER,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +45,12 @@ DEFAULT_SCHEDULE_CONFIG: dict[str, Any] = {
     "auto_triage_model": RECOMMENDED_MODELS_BY_PROVIDER["openrouter"][0]["id"],
     "last_auto_triage_date": "",
     "last_auto_triage_status": "",
+    # Auto-Route Free-Tier Pool: when ON, waiting tasks are dispatched automatically
+    # across whichever API keys/providers are currently available (free-tier models).
+    "auto_route_enabled": False,
+    "auto_route_max_concurrency": 3,
+    "auto_route_last_tick": "",
+    "auto_route_last_status": "",
 }
 
 
@@ -161,6 +171,10 @@ def public_ai_ops_settings(lab_root: pathlib.Path | None = None) -> dict[str, An
         "auto_triage_model": str(stored.get("auto_triage_model") or RECOMMENDED_MODELS_BY_PROVIDER["openrouter"][0]["id"]),
         "last_auto_triage_date": str(stored.get("last_auto_triage_date") or ""),
         "last_auto_triage_status": str(stored.get("last_auto_triage_status") or ""),
+        "auto_route_enabled": bool(stored.get("auto_route_enabled", False)),
+        "auto_route_max_concurrency": int(stored.get("auto_route_max_concurrency") or 3),
+        "auto_route_last_tick": str(stored.get("auto_route_last_tick") or ""),
+        "auto_route_last_status": str(stored.get("auto_route_last_status") or ""),
         "github_token_configured": bool(tok),
         "github_token_source": source,
         "github_token_masked": mask_token_preview(tok) if tok else "",
@@ -191,7 +205,7 @@ def save_ai_ops_settings(
         current["auto_triage_tz_offset"] = tz
     if "auto_triage_provider" in updates:
         prov = str(updates["auto_triage_provider"]).lower().strip()
-        if prov not in DEFAULT_PROVIDER_ORDER:
+        if prov not in DEFAULT_PROVIDER_ORDER and prov != AUTO_FREE_PROVIDER:
             raise ValueError(f"Unsupported provider: {prov}")
         current["auto_triage_provider"] = prov
     if "auto_triage_model" in updates:
@@ -200,6 +214,18 @@ def save_ai_ops_settings(
         current["last_auto_triage_date"] = str(updates["last_auto_triage_date"]).strip()
     if "last_auto_triage_status" in updates:
         current["last_auto_triage_status"] = str(updates["last_auto_triage_status"]).strip()[:200]
+    if "auto_route_enabled" in updates:
+        current["auto_route_enabled"] = bool(updates["auto_route_enabled"])
+    if "auto_route_max_concurrency" in updates:
+        try:
+            conc = int(updates["auto_route_max_concurrency"])
+        except (TypeError, ValueError):
+            raise ValueError("auto_route_max_concurrency must be an integer 1-6")
+        current["auto_route_max_concurrency"] = max(1, min(6, conc))
+    if "auto_route_last_tick" in updates:
+        current["auto_route_last_tick"] = str(updates["auto_route_last_tick"]).strip()[:40]
+    if "auto_route_last_status" in updates:
+        current["auto_route_last_status"] = str(updates["auto_route_last_status"]).strip()[:240]
 
     if clear_github_token:
         current["_github_token_enc"] = ""
@@ -260,6 +286,8 @@ async def sync_schedule_to_github(
         "auto_triage_tz_offset": pub_cfg["auto_triage_tz_offset"],
         "auto_triage_provider": pub_cfg["auto_triage_provider"],
         "auto_triage_model": pub_cfg["auto_triage_model"],
+        "auto_route_enabled": pub_cfg.get("auto_route_enabled", False),
+        "auto_route_max_concurrency": pub_cfg.get("auto_route_max_concurrency", 3),
         "updated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
     }
     url = f"https://api.github.com/repos/{repo}/contents/prediction_lab/ai_ops/schedule.json"

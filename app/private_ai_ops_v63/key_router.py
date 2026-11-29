@@ -222,6 +222,53 @@ DEFAULT_PROVIDER_ORDER: tuple[str, ...] = (
     "cohere",
 )
 
+# ---------------------------------------------------------------------------
+# Free-tier Auto-Route (all keys are on provider free tiers)
+# ---------------------------------------------------------------------------
+AUTO_FREE_PROVIDER = "auto_free"
+AUTO_FREE_MODEL = "auto"
+
+# Smartest *free-tier-eligible* models per provider, best first. Paid-only
+# models (gemini-4-neon/carbon, claude-*, gpt-6.x, glm-5.3 ...) are never used
+# by the Auto-Route pool so free keys never hit HTTP 402 Payment Required.
+FREE_TIER_MODELS_BY_PROVIDER: dict[str, list[str]] = {
+    "gemini": ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
+    "openrouter": [
+        "nvidia/nemotron-3-ultra-550b-a55b:free",
+        "google/gemma-4-31b-it:free",
+        "baidu/ernie-5.5-flash-preview:free",
+        "nvidia/nemotron-3.5-super-vl:free",
+        "openrouter/free",
+    ],
+    "groq": ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"],
+    "mistral": ["mistral-large-latest", "mistral-medium-latest", "mistral-small-latest"],
+    "zai": ["glm-4.7-flash"],
+    "cloudflare": ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/qwen/qwq-32b"],
+    "cohere": ["command-a-reasoning-08-2025", "command-a-03-2025"],
+}
+
+# Providers ranked by the intelligence of their best free-tier model.
+FREE_TIER_PROVIDER_PRIORITY: tuple[str, ...] = (
+    "gemini",
+    "openrouter",
+    "groq",
+    "mistral",
+    "zai",
+    "cloudflare",
+    "cohere",
+)
+
+# Model-level failures (model retired / not on free tier) -> try next model, keep key healthy.
+_MODEL_UNAVAILABLE_STATUSES = frozenset({400, 404, 410, 422})
+
+
+def is_auto_free_provider(provider: str | None) -> bool:
+    return str(provider or "").lower().strip() in (AUTO_FREE_PROVIDER, "auto", "auto-free")
+
+
+class _ModelUnavailableError(RuntimeError):
+    """Raised internally when a specific model id is rejected (not a key/rate problem)."""
+
 
 def parse_all_keys_blob(blob: str) -> dict[str, str]:
     """Parse multiline dotenv-formatted `ALL_KEYS` text into {KEY: VALUE}."""
@@ -283,6 +330,10 @@ class ConversationCheckpoint:
     last_key_label: str = ""
     key_rotations: int = 0
     key_cooldowns: dict[str, float] = field(default_factory=dict)
+    # Auto-Route: the concrete provider/model that served the latest turn.
+    routed_provider: str = ""
+    routed_model: str = ""
+    route_history: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -293,6 +344,9 @@ class ConversationCheckpoint:
             "last_key_label": self.last_key_label,
             "key_rotations": self.key_rotations,
             "key_cooldowns": dict(self.key_cooldowns),
+            "routed_provider": self.routed_provider,
+            "routed_model": self.routed_model,
+            "route_history": list(self.route_history[-50:]),
         }
 
     @classmethod
@@ -312,6 +366,9 @@ class ConversationCheckpoint:
                 str(k): float(v)
                 for k, v in (data.get("key_cooldowns") or {}).items()
             },
+            routed_provider=str(data.get("routed_provider") or ""),
+            routed_model=str(data.get("routed_model") or ""),
+            route_history=[str(x) for x in (data.get("route_history") or [])][-50:],
         )
 
 
@@ -410,14 +467,59 @@ class MultiProviderKeyPool:
         return list(self._creds.get(provider.lower().strip(), []))
 
     def count(self, provider: str) -> int:
+        if is_auto_free_provider(provider):
+            return self.total_keys()
         return len(self._creds.get(provider.lower().strip(), []))
 
     def total_keys(self) -> int:
         return sum(len(v) for v in self._creds.values())
 
     def default_model(self, provider: str) -> str:
+        if is_auto_free_provider(provider):
+            return AUTO_FREE_MODEL
         models = RECOMMENDED_MODELS_BY_PROVIDER.get(provider.lower().strip()) or []
         return models[0]["id"] if models else ""
+
+    def free_tier_model(self, provider: str) -> str:
+        models = FREE_TIER_MODELS_BY_PROVIDER.get(provider.lower().strip()) or []
+        return models[0] if models else ""
+
+    def active_count(self, provider: str, now: float | None = None) -> int:
+        now = time.time() if now is None else now
+        return sum(1 for c in self._creds.get(provider.lower().strip(), []) if now >= c.cooldown_until)
+
+    def free_tier_route_plan(self, now: float | None = None) -> list[dict[str, Any]]:
+        """Providers in Auto-Route order with live key availability (secret-free).
+
+        Order = providers that currently have at least one non-cooling key, ranked by
+        free-tier model intelligence; providers with zero keys are omitted; fully
+        cooling providers are appended last (ordered by earliest reset).
+        """
+        now = time.time() if now is None else now
+        ready: list[dict[str, Any]] = []
+        cooling: list[dict[str, Any]] = []
+        for rank, provider in enumerate(FREE_TIER_PROVIDER_PRIORITY):
+            items = self._creds.get(provider, [])
+            if not items:
+                continue
+            active = sum(1 for c in items if now >= c.cooldown_until)
+            next_reset = min((c.cooldown_until for c in items if c.cooldown_until > now), default=0.0)
+            entry = {
+                "provider": provider,
+                "rank": rank,
+                "models": list(FREE_TIER_MODELS_BY_PROVIDER.get(provider, [])),
+                "total_keys": len(items),
+                "active_keys": active,
+                "next_reset_epoch": int(next_reset) if next_reset > now else None,
+            }
+            (ready if active > 0 else cooling).append(entry)
+        cooling.sort(key=lambda e: e["next_reset_epoch"] or 0)
+        return ready + cooling
+
+    def earliest_reset_epoch(self, now: float | None = None) -> float:
+        now = time.time() if now is None else now
+        resets = [c.cooldown_until for items in self._creds.values() for c in items if c.cooldown_until > now]
+        return min(resets) if resets else now + 120.0
 
     def health_summary(self) -> dict[str, Any]:
         """Safe, secret-free summary for dashboard display & backups."""
@@ -435,10 +537,18 @@ class MultiProviderKeyPool:
                 "next_reset_epoch": int(next_reset) if next_reset > now else None,
                 "recommended_models": RECOMMENDED_MODELS_BY_PROVIDER.get(provider, []),
                 "default_model": self.default_model(provider),
+                "free_tier_model": self.free_tier_model(provider),
+                "free_tier_models": list(FREE_TIER_MODELS_BY_PROVIDER.get(provider, [])),
             }
+        total_active = sum(p["active_keys"] for p in providers_out.values())
         return {
             "total_keys": self.total_keys(),
+            "total_active_keys": total_active,
             "providers": providers_out,
+            "auto_free_route": [
+                {k: v for k, v in e.items() if k != "models"} | {"model": (e["models"] or [""])[0]}
+                for e in self.free_tier_route_plan(now)
+            ],
         }
 
 
@@ -460,6 +570,7 @@ class ContextPreservingAIRouter:
     def __init__(self, pool: MultiProviderKeyPool, *, timeout_seconds: float = 90.0) -> None:
         self.pool = pool
         self.timeout_seconds = timeout_seconds
+        self._rr_offsets: dict[str, int] = {}
 
     async def complete_turn(
         self,
@@ -476,16 +587,129 @@ class ContextPreservingAIRouter:
         On key failure (429/402/403/5xx), rotates to the next key for the SAME provider
         and replays the exact `checkpoint.messages` so zero context is lost.
         """
+        if is_auto_free_provider(checkpoint.provider):
+            return await self.complete_turn_auto_free(
+                checkpoint,
+                user_message,
+                system_prompt=system_prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+
         provider = checkpoint.provider.lower().strip()
         model = (checkpoint.model or self.pool.default_model(provider)).strip()
         checkpoint.provider = provider
         checkpoint.model = model
+        self._append_inputs(checkpoint, user_message, system_prompt)
+        reply = await self._run_provider_keys(
+            checkpoint, provider, model, temperature=temperature, max_tokens=max_tokens
+        )
+        self._record_reply(checkpoint, provider, model, reply)
+        return reply, checkpoint
 
+    async def complete_turn_auto_free(
+        self,
+        checkpoint: ConversationCheckpoint,
+        user_message: str | None = None,
+        *,
+        system_prompt: str | None = None,
+        temperature: float = 0.2,
+        max_tokens: int = 4096,
+    ) -> tuple[str, ConversationCheckpoint]:
+        """Free-tier Auto-Route: pick whichever provider/key is available right now.
+
+        Walks providers in `free_tier_route_plan()` order (smartest free-tier model
+        first, skipping providers whose keys are all cooling down), rotates through
+        every key of each provider, and falls back model-by-model within the
+        provider's free-tier list. The canonical `checkpoint.messages` are replayed
+        verbatim on every hop so zero context is lost across keys AND providers.
+        Raises `AllProviderKeysExhaustedError(provider="auto_free")` with the
+        earliest reset epoch across ALL providers only when nothing is available.
+        """
+        checkpoint.provider = AUTO_FREE_PROVIDER
+        checkpoint.model = AUTO_FREE_MODEL
+        self._append_inputs(checkpoint, user_message, system_prompt)
+
+        # Hydrate persisted cooldowns for every provider so resumed tasks respect limits.
+        for items in self.pool._creds.values():
+            for c in items:
+                persisted = checkpoint.key_cooldowns.get(c.label, 0.0)
+                if persisted > c.cooldown_until:
+                    c.cooldown_until = persisted
+
+        if self.pool.total_keys() == 0:
+            raise AllProviderKeysExhaustedError(
+                AUTO_FREE_PROVIDER,
+                time.time() + 300.0,
+                checkpoint,
+                detail="No API keys configured in ALL_KEYS for any provider",
+            )
+
+        tried: list[str] = []
+        for entry in self.pool.free_tier_route_plan():
+            provider = entry["provider"]
+            if entry["active_keys"] <= 0:
+                continue
+            for model in entry["models"]:
+                try:
+                    reply = await self._run_provider_keys(
+                        checkpoint,
+                        provider,
+                        model,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        model_fallthrough=True,
+                    )
+                except _ModelUnavailableError:
+                    tried.append(f"{provider}:{model}=model_unavailable")
+                    continue
+                except AllProviderKeysExhaustedError:
+                    tried.append(f"{provider}=keys_exhausted")
+                    break  # every key of this provider is cooling -> next provider
+                self._record_reply(checkpoint, provider, model, reply)
+                if tried:
+                    logger.info("ai_ops_auto_free_failover served_by=%s/%s after=%s", provider, model, tried)
+                return reply, checkpoint
+
+        raise AllProviderKeysExhaustedError(
+            AUTO_FREE_PROVIDER,
+            self.pool.earliest_reset_epoch(),
+            checkpoint,
+            detail=(
+                f"Auto-Route: all {self.pool.total_keys()} free-tier keys across every provider are "
+                f"rate-limited or unavailable ({', '.join(tried[-6:]) or 'cooling down'})"
+            ),
+        )
+
+    @staticmethod
+    def _append_inputs(
+        checkpoint: ConversationCheckpoint, user_message: str | None, system_prompt: str | None
+    ) -> None:
         if system_prompt and not any(m.get("role") == "system" for m in checkpoint.messages):
             checkpoint.messages.insert(0, {"role": "system", "content": system_prompt})
         if user_message is not None:
             checkpoint.messages.append({"role": "user", "content": user_message})
 
+    @staticmethod
+    def _record_reply(checkpoint: ConversationCheckpoint, provider: str, model: str, reply: str) -> None:
+        checkpoint.turn_index += 1
+        checkpoint.routed_provider = provider
+        checkpoint.routed_model = model
+        checkpoint.route_history.append(f"{checkpoint.turn_index}:{provider}/{model}")
+        checkpoint.route_history = checkpoint.route_history[-50:]
+        checkpoint.messages.append({"role": "assistant", "content": reply})
+
+    async def _run_provider_keys(
+        self,
+        checkpoint: ConversationCheckpoint,
+        provider: str,
+        model: str,
+        *,
+        temperature: float,
+        max_tokens: int,
+        model_fallthrough: bool = False,
+    ) -> str:
+        """Try every available key of `provider` with the exact checkpoint messages."""
         creds = self.pool.credentials(provider)
         if not creds:
             raise AllProviderKeysExhaustedError(
@@ -507,6 +731,11 @@ class ContextPreservingAIRouter:
             earliest = min(c.cooldown_until for c in creds)
             raise AllProviderKeysExhaustedError(provider, earliest, checkpoint)
 
+        # Spread concurrent tasks across keys: start each call at a rotating offset.
+        offset = self._rr_offsets.get(provider, 0) % len(available)
+        self._rr_offsets[provider] = offset + 1
+        available = available[offset:] + available[:offset]
+
         last_err: Exception | None = None
         for idx, cred in enumerate(available):
             cred.calls += 1
@@ -522,14 +751,15 @@ class ContextPreservingAIRouter:
                 if checkpoint.last_key_label and checkpoint.last_key_label != cred.label:
                     checkpoint.key_rotations += 1
                 checkpoint.last_key_label = cred.label
-                checkpoint.turn_index += 1
-                checkpoint.messages.append({"role": "assistant", "content": reply})
-                return reply, checkpoint
+                return reply
             except httpx.HTTPStatusError as exc:
                 last_err = exc
                 status = exc.response.status_code
                 cred.errors += 1
                 cred.last_status = status
+                if model_fallthrough and status in _MODEL_UNAVAILABLE_STATUSES:
+                    # Model rejected (retired / not free) - not the key's fault.
+                    raise _ModelUnavailableError(f"{provider}:{model} HTTP {status}") from exc
                 if status in (401, 402, 403):
                     cooldown = 1800.0
                 elif status == 429:
@@ -711,3 +941,37 @@ class ContextPreservingAIRouter:
         if not text:
             raise ValueError("Cohere returned empty response")
         return text
+
+
+# ---------------------------------------------------------------------------
+# Process-wide shared pool so live key cooldowns are shared by every concurrent
+# Auto-Route task (true "route by availability"), rebuilt only if keys change.
+# ---------------------------------------------------------------------------
+_SHARED_POOL: MultiProviderKeyPool | None = None
+_SHARED_POOL_FINGERPRINT: str = ""
+
+
+def _key_env_fingerprint(environ: Mapping[str, str] | None = None) -> str:
+    import hashlib
+
+    merged = load_merged_key_env(environ=environ)
+    relevant = sorted(
+        f"{k}={v}" for k, v in merged.items()
+        if k.endswith(("_KEY", "_TOKEN", "_API")) or "_API_KEY" in k or "_ACCOUNT_ID" in k or "_KEY_" in k
+    )
+    return hashlib.sha256("\n".join(relevant).encode("utf-8")).hexdigest()
+
+
+def get_shared_key_pool(environ: Mapping[str, str] | None = None) -> MultiProviderKeyPool:
+    global _SHARED_POOL, _SHARED_POOL_FINGERPRINT
+    fp = _key_env_fingerprint(environ)
+    if _SHARED_POOL is None or fp != _SHARED_POOL_FINGERPRINT:
+        _SHARED_POOL = MultiProviderKeyPool.from_env(environ=environ)
+        _SHARED_POOL_FINGERPRINT = fp
+    return _SHARED_POOL
+
+
+def reset_shared_key_pool() -> None:
+    global _SHARED_POOL, _SHARED_POOL_FINGERPRINT
+    _SHARED_POOL = None
+    _SHARED_POOL_FINGERPRINT = ""

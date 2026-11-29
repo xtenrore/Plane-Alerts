@@ -379,8 +379,10 @@ async def run_triage_and_optimize(
             parsed = _extract_json_object(reply)
             triaged_map = (parsed or {}).get("triaged") if isinstance(parsed, dict) else None
             if isinstance(triaged_map, dict):
-                summary.ai_provider_used = provider
-                summary.ai_model_used = chosen_model
+                summary.ai_provider_used = (
+                    f"{provider}:{ckpt.routed_provider}" if ckpt.routed_provider and ckpt.routed_provider != provider else provider
+                )
+                summary.ai_model_used = ckpt.routed_model or chosen_model
                 for c in candidates:
                     ai_item = triaged_map.get(c["id"])
                     if not isinstance(ai_item, dict):

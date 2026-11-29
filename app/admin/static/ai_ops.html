@@ -75,6 +75,9 @@
             </div>
             <div class="col-auto ms-auto d-print-none">
               <div class="btn-list">
+                <button id="autoRouteBtn" type="button" class="btn btn-outline-secondary" onclick="toggleAutoRoute()" title="Automatically route waiting tasks to whichever free-tier API keys are available">
+                  <i class="ti ti-route me-1"></i> <span id="autoRouteBtnLabel">Auto-Route Free Tier: OFF</span>
+                </button>
                 <button class="btn btn-outline-primary" onclick="triggerOps('triage')">
                   <i class="ti ti-sparkles me-1"></i> Run Triage &amp; Optimize
                 </button>
@@ -131,9 +134,43 @@
             </div>
             <div class="col-sm-6 col-lg-2">
               <div class="card"><div class="card-body">
-                <div class="subheader text-primary">API Keys Loaded</div>
+                <div class="subheader text-primary">API Keys Ready / Loaded</div>
                 <div class="h1 mb-0 text-primary" id="kpiKeys">0</div>
               </div></div>
+            </div>
+          </div>
+
+          <!-- Auto-Route Free-Tier Pool Card -->
+          <div class="card mb-3" id="autoRouteCard">
+            <div class="card-status-top bg-secondary" id="autoRouteStatusBar"></div>
+            <div class="card-body">
+              <div class="row g-3 align-items-center">
+                <div class="col-lg-8">
+                  <h3 class="card-title mb-1"><i class="ti ti-route me-2"></i>Auto-Route Free-Tier Pool
+                    <span id="autoRouteBadge" class="badge bg-secondary-lt ms-2">OFF</span>
+                  </h3>
+                  <div class="text-secondary small">
+                    When ON, waiting tasks are dispatched automatically to whichever providers still have free-tier quota left,
+                    using each provider's smartest <b>free-tier</b> model. If a key or a whole provider hits its limit mid-task, the conversation moves to the next
+                    available one without losing context. When every key is rate-limited, tasks pause and pick up again on their own once limits reset.
+                  </div>
+                  <div class="mt-2 d-flex flex-wrap gap-1" id="autoRoutePlan"></div>
+                  <div class="small text-muted mt-2 mono" id="autoRouteLastStatus"></div>
+                </div>
+                <div class="col-lg-4 text-lg-end">
+                  <div class="mb-2">
+                    <label class="form-label d-inline me-2 small" for="autoRouteConcurrency">Parallel tasks</label>
+                    <select id="autoRouteConcurrency" class="form-select form-select-sm d-inline-block" style="width:auto;">
+                      <option value="1">1</option><option value="2">2</option><option value="3" selected>3</option>
+                      <option value="4">4</option><option value="5">5</option><option value="6">6</option>
+                    </select>
+                  </div>
+                  <button id="autoRouteBigBtn" type="button" class="btn btn-lg btn-success w-100" onclick="toggleAutoRoute()">
+                    <i class="ti ti-player-play me-1"></i> <span id="autoRouteBigLabel">Turn On Auto-Route</span>
+                  </button>
+                  <div class="small text-secondary mt-1" id="autoRouteRunning"></div>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -383,11 +420,105 @@
       document.getElementById("kpiActive").textContent = (c.in_progress || 0) + (c.paused_rate_limit || 0);
       document.getElementById("kpiFixed").textContent = c.fixed || 0;
       document.getElementById("kpiFalse").textContent = c.false_unhelpful || 0;
-      document.getElementById("kpiKeys").textContent = (STATE.provider_pool && STATE.provider_pool.total_keys) || 0;
+      const pp = STATE.provider_pool || {};
+      document.getElementById("kpiKeys").textContent = pp.total_active_keys != null ? `${pp.total_active_keys}/${pp.total_keys || 0}` : (pp.total_keys || 0);
+      renderAutoRoute();
       renderSettingsForm();
       renderProviderPool();
       renderQueue();
     }
+
+    const AUTO_FREE = "auto_free";
+
+    function providerOptionsHtml() {
+      const providers = (STATE.provider_pool && STATE.provider_pool.providers) || {};
+      const pp = STATE.provider_pool || {};
+      const autoOpt = `<option value="${AUTO_FREE}">AUTO — Free-Tier Availability Router (${pp.total_active_keys != null ? pp.total_active_keys : (pp.total_keys || 0)}/${pp.total_keys || 0} keys ready)</option>`;
+      return autoOpt + STATE.provider_order.map(p => {
+        const cnt = (providers[p] && providers[p].total_keys) || 0;
+        return `<option value="${esc(p)}">${p.toUpperCase()} (${cnt} keys)</option>`;
+      }).join("");
+    }
+
+    function autoFreeModelCards() {
+      const route = ((STATE.provider_pool && STATE.provider_pool.auto_free_route) || []);
+      return route.map(r => ({
+        id: r.model,
+        label: r.provider.toUpperCase(),
+        tier: r.active_keys > 0 ? `${r.active_keys}/${r.total_keys} keys ready` : "cooling down",
+        note: r.active_keys > 0 ? "Free-tier model used when this provider is picked" : (r.next_reset_epoch ? `Resets ${new Date(r.next_reset_epoch * 1000).toLocaleTimeString()}` : "All keys cooling"),
+      }));
+    }
+
+    function renderAutoRoute() {
+      const ar = STATE.auto_route || {};
+      const on = !!ar.enabled;
+      const running = ar.running_tasks || [];
+      const btn = document.getElementById("autoRouteBtn");
+      btn.className = on ? "btn btn-success" : "btn btn-outline-secondary";
+      document.getElementById("autoRouteBtnLabel").textContent = on ? `Auto-Route Free Tier: ON${running.length ? " (" + running.length + " running)" : ""}` : "Auto-Route Free Tier: OFF";
+      const big = document.getElementById("autoRouteBigBtn");
+      big.className = on ? "btn btn-lg btn-outline-danger w-100" : "btn btn-lg btn-success w-100";
+      big.querySelector("i").className = on ? "ti ti-player-stop me-1" : "ti ti-player-play me-1";
+      document.getElementById("autoRouteBigLabel").textContent = on ? "Turn Off Auto-Route" : "Turn On Auto-Route";
+      const badge = document.getElementById("autoRouteBadge");
+      badge.className = on ? "badge bg-green ms-2 text-white" : "badge bg-secondary-lt ms-2";
+      badge.textContent = on ? "ON" : "OFF";
+      document.getElementById("autoRouteStatusBar").className = on ? "card-status-top bg-green" : "card-status-top bg-secondary";
+      const conc = (STATE.settings && STATE.settings.auto_route_max_concurrency) || 3;
+      document.getElementById("autoRouteConcurrency").value = String(conc);
+      const route = (STATE.provider_pool && STATE.provider_pool.auto_free_route) || [];
+      document.getElementById("autoRoutePlan").innerHTML = route.length
+        ? route.map((r, i) => `<span class="badge ${r.active_keys > 0 ? 'bg-green-lt' : 'bg-orange-lt'}" title="${esc(r.model)}">${i + 1}. ${esc(r.provider.toUpperCase())} · <span class="mono">${esc(r.model)}</span> · ${r.active_keys}/${r.total_keys}</span>`).join("")
+        : '<span class="badge bg-red-lt">No API keys found in ALL_KEYS</span>';
+      document.getElementById("autoRouteLastStatus").textContent = ar.last_status ? `Last check ${ar.last_tick || ""}: ${ar.last_status}` : "";
+      document.getElementById("autoRouteRunning").textContent = running.length ? `Running now: ${running.join(", ")}` : (on ? "Checks for waiting tasks every 60s" : "");
+    }
+
+    async function toggleAutoRoute() {
+      const currentlyOn = !!(STATE && STATE.auto_route && STATE.auto_route.enabled);
+      const btns = [document.getElementById("autoRouteBtn"), document.getElementById("autoRouteBigBtn")];
+      btns.forEach(b => { if (b) b.disabled = true; });
+      try {
+        const res = await fetch("/ai-ops/api/auto-route", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            enabled: !currentlyOn,
+            max_concurrency: Number(document.getElementById("autoRouteConcurrency").value) || 3,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          showBanner(data.message || (data.enabled ? "Auto-Route ON" : "Auto-Route OFF"), data.enabled ? "success" : "info");
+        } else {
+          showBanner(data.detail || `Auto-Route toggle failed (HTTP ${res.status})`, "danger");
+        }
+        await loadOverview();
+      } catch (err) {
+        showBanner(`Auto-Route request error: ${err && err.message ? err.message : err}`, "danger");
+      } finally {
+        btns.forEach(b => { if (b) b.disabled = false; });
+      }
+    }
+
+    document.getElementById("autoRouteConcurrency").addEventListener("change", async (e) => {
+      await fetch("/ai-ops/api/settings", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ auto_route_max_concurrency: Number(e.target.value) || 3 }),
+      });
+      await loadOverview();
+    });
+
+    // Live refresh while Auto-Route is ON so progress shows without reloading.
+    setInterval(() => {
+      if (STATE && STATE.auto_route && STATE.auto_route.enabled && document.getElementById("appView").style.display !== "none") {
+        loadOverview().catch(() => {});
+      }
+    }, 30000);
 
     function renderSettingsForm() {
       const s = STATE.settings || {};
@@ -406,11 +537,7 @@
       lastMeta.textContent = s.last_auto_triage_date ? `Last run: ${s.last_auto_triage_date}` : "Runs daily at scheduled time";
 
       const provSel = document.getElementById("schedProviderSelect");
-      const providers = (STATE.provider_pool && STATE.provider_pool.providers) || {};
-      provSel.innerHTML = STATE.provider_order.map(p => {
-        const cnt = (providers[p] && providers[p].total_keys) || 0;
-        return `<option value="${esc(p)}">${p.toUpperCase()} (${cnt} keys)</option>`;
-      }).join("");
+      provSel.innerHTML = providerOptionsHtml();
       const chosenProv = s.auto_triage_provider || "openrouter";
       provSel.value = chosenProv;
       renderSchedModelChips(chosenProv, s.auto_triage_model || "");
@@ -418,8 +545,15 @@
     }
 
     function renderSchedModelChips(provider, currentModel) {
-      const models = (STATE.recommended_models && STATE.recommended_models[provider]) || [];
       const input = document.getElementById("schedModelInput");
+      if (provider === AUTO_FREE) {
+        input.value = "auto";
+        input.readOnly = true;
+        document.getElementById("schedModelChips").innerHTML = autoFreeModelCards().map(m => `<span class="badge bg-green-lt" title="${esc(m.note)}">${esc(m.label)} · <span class="mono">${esc(m.id)}</span></span>`).join("");
+        return;
+      }
+      input.readOnly = false;
+      const models = (STATE.recommended_models && STATE.recommended_models[provider]) || [];
       input.value = currentModel || (models[0] ? models[0].id : "");
       const chips = document.getElementById("schedModelChips");
       chips.innerHTML = models.map(m => `
@@ -488,7 +622,8 @@
                   <span class="badge ${badge}">${info.total_keys} keys</span>
                 </div>
                 <div class="text-secondary small">Active: ${info.active_keys} · Cooling: ${info.cooling_down}</div>
-                <div class="mono text-truncate mt-1 text-muted" title="${esc(info.default_model)}">${esc(info.default_model)}</div>
+                <div class="mono text-truncate mt-1 text-muted" title="Smartest (paid OK): ${esc(info.default_model)}">${esc(info.default_model)}</div>
+                ${info.free_tier_model ? `<div class="mono text-truncate small text-green" title="Used by Auto-Route (free tier)"><i class="ti ti-route"></i> ${esc(info.free_tier_model)}</div>` : ""}
               </div>
             </div>
           </div>`;
@@ -631,12 +766,9 @@
       document.getElementById("assignTaskId").textContent = taskId;
       document.getElementById("assignTaskTitle").textContent = item ? item.title : taskId;
       const select = document.getElementById("assignProviderSelect");
-      const providers = STATE.provider_pool.providers || {};
-      select.innerHTML = STATE.provider_order.map(p => {
-        const cnt = (providers[p] && providers[p].total_keys) || 0;
-        return `<option value="${esc(p)}">${p.toUpperCase()} (${cnt} keys)</option>`;
-      }).join("");
-      const defaultProv = (STATE.settings && STATE.settings.auto_triage_provider) || "openrouter";
+      select.innerHTML = providerOptionsHtml();
+      const autoOn = !!(STATE.auto_route && STATE.auto_route.enabled);
+      const defaultProv = autoOn ? AUTO_FREE : ((STATE.settings && STATE.settings.auto_triage_provider) || "openrouter");
       select.value = defaultProv;
       renderRecommendedModels(defaultProv);
       select.onchange = () => renderRecommendedModels(select.value);
@@ -646,9 +778,29 @@
     }
 
     function renderRecommendedModels(provider) {
-      const models = (STATE.recommended_models && STATE.recommended_models[provider]) || [];
+      const isAuto = provider === AUTO_FREE;
+      const models = isAuto ? autoFreeModelCards() : ((STATE.recommended_models && STATE.recommended_models[provider]) || []);
       const grid = document.getElementById("recommendedModelsGrid");
       const input = document.getElementById("customModelInput");
+      input.readOnly = isAuto;
+      if (isAuto) {
+        input.value = "auto";
+        grid.innerHTML = `<div class="col-12"><div class="small text-secondary mb-1">Route order right now (picks the first provider with a free key, moves down the list on limits):</div></div>` +
+          models.map(m => `
+          <div class="col-md-6">
+            <div class="card card-sm">
+              <div class="card-body py-2 px-3">
+                <div class="d-flex justify-content-between align-items-center">
+                  <span class="fw-bold">${esc(m.label)}</span>
+                  <span class="badge ${m.tier === 'cooling down' ? 'bg-orange-lt' : 'bg-green-lt'}">${esc(m.tier)}</span>
+                </div>
+                <div class="mono text-secondary small">${esc(m.id)}</div>
+                <div class="small text-muted mt-1">${esc(m.note)}</div>
+              </div>
+            </div>
+          </div>`).join("");
+        return;
+      }
       if (models.length) input.value = models[0].id;
       grid.innerHTML = models.map((m, idx) => `
         <div class="col-md-6">
