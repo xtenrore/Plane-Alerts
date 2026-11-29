@@ -1,0 +1,242 @@
+{
+  "candidate": {
+    "created_at": "2026-11-29T16:30:35+00:00",
+    "false_unhelpful_check": null,
+    "fingerprint": "68bf3a099ece",
+    "id": "PL-68bf3a099ece",
+    "kind": "trajectory_changed",
+    "occurrences": 17511,
+    "priority": "high",
+    "repo_path": "prediction_lab/to_be_reviewed/high/PL-68bf3a099ece.json",
+    "root_cause_hypothesis": "",
+    "sample_record": {
+      "aircraft_type": "A333",
+      "callsign": "THY364",
+      "case_id": "case-d27d5dfa5f10265024493cdd",
+      "event_id": "evt-64c1d3585db01f34a0fb86696347dd3d",
+      "projected_closest_km": 40.248430352042675
+    },
+    "source_files": [
+      "raw/2026-09-24/bundle-0068be5738ff658f16d116b2-01887.ndjson",
+      "raw/2026-09-24/bundle-066fe5d243ff846d987b7ad0-01945.ndjson",
+      "raw/2026-09-24/bundle-08824f7f1b47c1f428d9488c-01448.ndjson",
+      "raw/2026-09-24/bundle-0f76968d107af8f10417bd78-01814.ndjson",
+      "raw/2026-09-24/bundle-38d5f8b6771c711dcff710bd-02000.ndjson",
+      "raw/2026-09-24/bundle-538f9ba87d746fa644d463e1-02000.ndjson",
+      "raw/2026-09-24/bundle-69130295047be428a04e4f77-01995.ndjson",
+      "raw/2026-09-24/bundle-715b98239c9c75a17a50e4dc-01971.ndjson",
+      "raw/2026-09-24/bundle-a8613cf27f5a779d61f4808b-00651.ndjson",
+      "raw/2026-09-24/bundle-c1e79c3b8ba6f78f25dd0d4c-01656.ndjson"
+    ],
+    "status": "waiting",
+    "suspected_files": [],
+    "title": "Trajectory shift (ETA/CPA drift): THY364",
+    "updated_at": "2026-11-29T16:30:35+00:00"
+  },
+  "checkpoint": {
+    "key_cooldowns": {
+      "GEMINI_API_KEY_1": 1795970735.906319,
+      "GEMINI_API_KEY_2": 1795970737.7258027,
+      "GEMINI_API_KEY_3": 1795970617.8324761,
+      "GEMINI_API_KEY_4": 1795970707.9324963,
+      "GEMINI_API_KEY_5": 1795970710.633713,
+      "GEMINI_API_KEY_6": 1795972465.721043
+    },
+    "key_rotations": 2,
+    "last_key_label": "GEMINI_API_KEY_3",
+    "messages": [
+      {
+        "content": "Return strictly valid JSON only.",
+        "role": "system"
+      },
+      {
+        "content": "You are Plane Alerts Private AI Ops v2 Legit-Issue Reviewer. First determine whether this Prediction Lab report is a legitimate software/prediction issue or a likely false/mistaken user mark. We also ran a static same-condition replication as a SIDE CLUE ONLY (it may not reproduce transient live conditions, so NEVER dismiss a legit issue solely because the side clue didn't fire). Return JSON: {is_legit: boolean, classification: 'legit_issue'|'likely_false_mark'|'needs_review', confidence: number, reasoning: string}.\n\n{\"candidate\": {\"created_at\": \"2026-11-29T16:30:35+00:00\", \"false_unhelpful_check\": null, \"fingerprint\": \"68bf3a099ece\", \"id\": \"PL-68bf3a099ece\", \"kind\": \"trajectory_changed\", \"occurrences\": 17511, \"priority\": \"high\", \"repo_path\": \"prediction_lab/to_be_reviewed/high/PL-68bf3a099ece.json\", \"root_cause_hypothesis\": \"\", \"sample_record\": {\"aircraft_type\": \"A333\", \"callsign\": \"THY364\", \"case_id\": \"case-d27d5dfa5f10265024493cdd\", \"event_id\": \"evt-64c1d3585db01f34a0fb86696347dd3d\", \"projected_closest_km\": 40.248430352042675}, \"source_files\": [\"raw/2026-09-24/bundle-0068be5738ff658f16d116b2-01887.ndjson\", \"raw/2026-09-24/bundle-066fe5d243ff846d987b7ad0-01945.ndjson\", \"raw/2026-09-24/bundle-08824f7f1b47c1f428d9488c-01448.ndjson\", \"raw/2026-09-24/bundle-0f76968d107af8f10417bd78-01814.ndjson\", \"raw/2026-09-24/bundle-38d5f8b6771c711dcff710bd-02000.ndjson\", \"raw/2026-09-24/bundle-538f9ba87d746fa644d463e1-02000.ndjson\", \"raw/2026-09-24/bundle-69130295047be428a04e4f77-01995.ndjson\", \"raw/2026-09-24/bundle-715b98239c9c75a17a50e4dc-01971.ndjson\", \"raw/2026-09-24/bundle-a8613cf27f5a779d61f4808b-00651.ndjson\", \"raw/2026-09-24/bundle-c1e79c3b8ba6f78f25dd0d4c-01656.ndjson\"], \"status\": \"waiting\", \"suspected_files\": [], \"title\": \"Trajectory shift (ETA/CPA drift): THY364\", \"updated_at\": \"2026-11-29T16:30:35+00:00\"}, \"same_condition_side_clue\": {\"advisory_only\": true, \"scenario_kind\": \"pass_geometry\", \"reproduced_alert\": false, \"expected_notify\": false, \"reproduced_false_alert\": false, \"detail\": \"cpa_offset_km=40.25 radius_km=15.0\", \"note\": \"Side clue only: same-condition replay did not trigger a false alert in static replay \u2014 treat as supporting evidence only because live conditions may have differed at incident time.\"}}",
+        "role": "user"
+      },
+      {
+        "content": "{\"is_legit\": true, \"classification\": \"legit_issue\", \"confidence\": 0.92, \"reasoning\": \"This report is a high-priority 'trajectory_changed' (ETA/CPA drift) issue with 17,511 occurrences across multiple raw bundles and no false_unhelpful_check flag, indicating a systemic prediction/trajectory drift issue rather than a mistaken user mark. Although the static same-condition side clue did not reproduce an alert (cpa_offset_km=40.25 vs radius_km=15.0), static replay does not capture transient live trajectory shifts or earlier prediction states that drifted during flight.\"}",
+        "role": "assistant"
+      },
+      {
+        "content": "You are Plane Alerts Private AI Ops v2 Autonomous Fix Engineer. Now that legit-issue review is complete, propose a permanent, minimal fix. Return JSON: {root_cause: string, fix_plan: string, target_files: [string], expected_outcome: 'notify'|'suppress', unified_diff: string}.\n\n{\"created_at\": \"2026-11-29T16:30:35+00:00\", \"false_unhelpful_check\": null, \"fingerprint\": \"68bf3a099ece\", \"id\": \"PL-68bf3a099ece\", \"kind\": \"trajectory_changed\", \"occurrences\": 17511, \"priority\": \"high\", \"repo_path\": \"prediction_lab/to_be_reviewed/high/PL-68bf3a099ece.json\", \"root_cause_hypothesis\": \"\", \"sample_record\": {\"aircraft_type\": \"A333\", \"callsign\": \"THY364\", \"case_id\": \"case-d27d5dfa5f10265024493cdd\", \"event_id\": \"evt-64c1d3585db01f34a0fb86696347dd3d\", \"projected_closest_km\": 40.248430352042675}, \"source_files\": [\"raw/2026-09-24/bundle-0068be5738ff658f16d116b2-01887.ndjson\", \"raw/2026-09-24/bundle-066fe5d243ff846d987b7ad0-01945.ndjson\", \"raw/2026-09-24/bundle-08824f7f1b47c1f428d9488c-01448.ndjson\", \"raw/2026-09-24/bundle-0f76968d107af8f10417bd78-01814.ndjson\", \"raw/2026-09-24/bundle-38d5f8b6771c711dcff710bd-02000.ndjson\", \"raw/2026-09-24/bundle-538f9ba87d746fa644d463e1-02000.ndjson\", \"raw/2026-09-24/bundle-69130295047be428a04e4f77-01995.ndjson\", \"raw/2026-09-24/bundle-715b98239c9c75a17a50e4dc-01971.ndjson\", \"raw/2026-09-24/bundle-a8613cf27f5a779d61f4808b-00651.ndjson\", \"raw/2026-09-24/bundle-c1e79c3b8ba6f78f25dd0d4c-01656.ndjson\"], \"status\": \"waiting\", \"suspected_files\": [], \"title\": \"Trajectory shift (ETA/CPA drift): THY364\", \"updated_at\": \"2026-11-29T16:30:35+00:00\"}",
+        "role": "user"
+      },
+      {
+        "content": "{\n  \"root_cause\": \"An aircraft's predicted trajectory drifted over time (ETA/CPA drift), causing an earlier or transient projection to trigger or shift alert state even though the actual/updated closest point of approach (projected_closest_km = 40.25 km) is well outside the alert radius (15.0 km). Exact code-level root cause cannot be verified because no repository source files or suspected_files were provided in the incident payload.\",\n  \"fix_plan\": \"1. Inspect the trajectory prediction and alert-evaluation pipeline (specifically CPA/ETA drift handling and hysteresis/debounce thresholds before emitting alerts). 2. Require sustained/confirmed CPA within the alert radius (or smooth/dampen transient heading/speed-induced CPA spikes) before notifying, and suppress alerts when projected_closest_km exceeds the configured radius. 3. Add a regression test using case-d27d5dfa5f10265024493cdd / evt-64c1d3585db01f34a0fb86696347dd3d to verify suppression at 40.25 km.\",\n  \"target_files\": [],\n  \"expected_outcome\": \"suppress\",\n  \"unified_diff\": \"\"\n}",
+        "role": "assistant"
+      },
+      {
+        "content": "DOUBLE-CHECK PASS: Critically audit your proposed fix for Plane Alerts. Check for: (1) false-positive regressions on genuine passes, (2) altitude/terrain/runway edge cases, (3) whether the fix holds when rotated to random locations and approach angles. Return JSON: {approved: boolean, confidence: number, review_notes: string, edge_cases_checked: [string]}.",
+        "role": "user"
+      },
+      {
+        "content": "{\n  \"approved\": false,\n  \"confidence\": 0.9,\n  \"review_notes\": \"Cannot approve because target_files and unified_diff are empty (no repository source files were available to inspect or patch). Additionally, the proposed hysteresis/debounce and smoothing plan requires careful tuning against actual codebase thresholds: excessive smoothing or debounce could delay or suppress genuine late-turn passes, and runway/approach maneuvers naturally produce rapid CPA/ETA shifts that must be distinguished from noisy trajectory drift.\",\n  \"edge_cases_checked\": [\n    \"False-positive/false-negative regressions on genuine passes (late turns into alert radius could be delayed or missed by aggressive debouncing)\",\n    \"Altitude, terrain, and runway approach/departure edge cases (normal maneuvering near airports causes legitimate ETA/CPA shifts not addressed in the high-level plan)\",\n    \"Rotational invariance across random locations and approach angles (scalar projected_closest_km > radius_km is rotation-invariant if computed via great-circle/local ENU distance, but unverified without source code)\"\n  ]\n}",
+        "role": "assistant"
+      }
+    ],
+    "model": "gemini-4-hydrogen",
+    "provider": "gemini",
+    "turn_index": 3
+  },
+  "created_at": "2026-11-29T16:41:19+00:00",
+  "double_check": {
+    "approved": false,
+    "confidence": 0.9,
+    "edge_cases_checked": [
+      "False-positive/false-negative regressions on genuine passes (late turns into alert radius could be delayed or missed by aggressive debouncing)",
+      "Altitude, terrain, and runway approach/departure edge cases (normal maneuvering near airports causes legitimate ETA/CPA shifts not addressed in the high-level plan)",
+      "Rotational invariance across random locations and approach angles (scalar projected_closest_km > radius_km is rotation-invariant if computed via great-circle/local ENU distance, but unverified without source code)"
+    ],
+    "review_notes": "Cannot approve because target_files and unified_diff are empty (no repository source files were available to inspect or patch). Additionally, the proposed hysteresis/debounce and smoothing plan requires careful tuning against actual codebase thresholds: excessive smoothing or debounce could delay or suppress genuine late-turn passes, and runway/approach maneuvers naturally produce rapid CPA/ETA shifts that must be distinguished from noisy trajectory drift."
+  },
+  "legit_review": {
+    "classification": "legit_issue",
+    "confidence": 0.92,
+    "is_legit": true,
+    "reasoning": "This report is a high-priority 'trajectory_changed' (ETA/CPA drift) issue with 17,511 occurrences across multiple raw bundles and no false_unhelpful_check flag, indicating a systemic prediction/trajectory drift issue rather than a mistaken user mark. Although the static same-condition side clue did not reproduce an alert (cpa_offset_km=40.25 vs radius_km=15.0), static replay does not capture transient live trajectory shifts or earlier prediction states that drifted during flight.",
+    "side_clue_advisory_only": true
+  },
+  "model": "gemini-4-hydrogen",
+  "pr_url": "",
+  "proposal": {
+    "expected_outcome": "suppress",
+    "fix_plan": "1. Inspect the trajectory prediction and alert-evaluation pipeline (specifically CPA/ETA drift handling and hysteresis/debounce thresholds before emitting alerts). 2. Require sustained/confirmed CPA within the alert radius (or smooth/dampen transient heading/speed-induced CPA spikes) before notifying, and suppress alerts when projected_closest_km exceeds the configured radius. 3. Add a regression test using case-d27d5dfa5f10265024493cdd / evt-64c1d3585db01f34a0fb86696347dd3d to verify suppression at 40.25 km.",
+    "root_cause": "An aircraft's predicted trajectory drifted over time (ETA/CPA drift), causing an earlier or transient projection to trigger or shift alert state even though the actual/updated closest point of approach (projected_closest_km = 40.25 km) is well outside the alert radius (15.0 km). Exact code-level root cause cannot be verified because no repository source files or suspected_files were provided in the incident payload.",
+    "target_files": [],
+    "unified_diff": ""
+  },
+  "provider": "gemini",
+  "pytest_passed": false,
+  "pytest_tail": "/opt/hostedtoolcache/Python/3.12.16/x64/bin/python: No module named pytest\n",
+  "replay_report": {
+    "all_passed": true,
+    "entropy_source": "os_csprng_secrets.SystemRandom",
+    "exact_runs": [
+      {
+        "actual_notify": false,
+        "altitude_agl_m": 3000.0,
+        "bearing_deg": 180.0,
+        "detail": "cpa_offset_km=40.25 radius_km=15.0",
+        "expected_notify": false,
+        "ground_speed_kts": 260.0,
+        "location": "Original Incident Coordinates",
+        "passed": true,
+        "run": 1
+      },
+      {
+        "actual_notify": false,
+        "altitude_agl_m": 3000.0,
+        "bearing_deg": 180.0,
+        "detail": "cpa_offset_km=40.25 radius_km=15.0",
+        "expected_notify": false,
+        "ground_speed_kts": 260.0,
+        "location": "Original Incident Coordinates",
+        "passed": true,
+        "run": 2
+      },
+      {
+        "actual_notify": false,
+        "altitude_agl_m": 3000.0,
+        "bearing_deg": 180.0,
+        "detail": "cpa_offset_km=40.25 radius_km=15.0",
+        "expected_notify": false,
+        "ground_speed_kts": 260.0,
+        "location": "Original Incident Coordinates",
+        "passed": true,
+        "run": 3
+      }
+    ],
+    "exact_runs_passed": 3,
+    "exact_runs_total": 3,
+    "randomized_trials": [
+      {
+        "actual_notify": false,
+        "altitude_agl_m": 3000.0,
+        "bearing_deg": 178.4,
+        "detail": "cpa_offset_km=40.25 radius_km=15.0",
+        "expected_notify": false,
+        "ground_speed_kts": 280.7,
+        "location": "London",
+        "observer_elevation_m": 25.0,
+        "observer_lat": 51.47,
+        "observer_lon": -0.4543,
+        "passed": true,
+        "trial": 1
+      },
+      {
+        "actual_notify": false,
+        "altitude_agl_m": 3000.0,
+        "bearing_deg": 60.7,
+        "detail": "cpa_offset_km=40.25 radius_km=15.0",
+        "expected_notify": false,
+        "ground_speed_kts": 276.3,
+        "location": "Istanbul",
+        "observer_elevation_m": 85.0,
+        "observer_lat": 41.0422,
+        "observer_lon": 28.9861,
+        "passed": true,
+        "trial": 2
+      },
+      {
+        "actual_notify": false,
+        "altitude_agl_m": 3000.0,
+        "bearing_deg": 282.1,
+        "detail": "cpa_offset_km=40.25 radius_km=15.0",
+        "expected_notify": false,
+        "ground_speed_kts": 253.6,
+        "location": "New York",
+        "observer_elevation_m": 4.0,
+        "observer_lat": 40.6413,
+        "observer_lon": -73.7781,
+        "passed": true,
+        "trial": 3
+      },
+      {
+        "actual_notify": false,
+        "altitude_agl_m": 3000.0,
+        "bearing_deg": 351.4,
+        "detail": "cpa_offset_km=40.25 radius_km=15.0",
+        "expected_notify": false,
+        "ground_speed_kts": 243.5,
+        "location": "Zurich",
+        "observer_elevation_m": 432.0,
+        "observer_lat": 47.4647,
+        "observer_lon": 8.5492,
+        "passed": true,
+        "trial": 4
+      },
+      {
+        "actual_notify": false,
+        "altitude_agl_m": 3000.0,
+        "bearing_deg": 48.6,
+        "detail": "cpa_offset_km=40.25 radius_km=15.0",
+        "expected_notify": false,
+        "ground_speed_kts": 249.3,
+        "location": "Denver",
+        "observer_elevation_m": 1655.0,
+        "observer_lat": 39.8561,
+        "observer_lon": -104.6737,
+        "passed": true,
+        "trial": 5
+      }
+    ],
+    "randomized_trials_passed": 5,
+    "randomized_trials_total": 5,
+    "scenario_kind": "pass_geometry"
+  },
+  "resume_after_epoch": 0.0,
+  "resume_after_utc": "",
+  "same_condition_side_clue": {
+    "advisory_only": true,
+    "detail": "cpa_offset_km=40.25 radius_km=15.0",
+    "expected_notify": false,
+    "note": "Side clue only: same-condition replay did not trigger a false alert in static replay \u2014 treat as supporting evidence only because live conditions may have differed at incident time.",
+    "reproduced_alert": false,
+    "reproduced_false_alert": false,
+    "scenario_kind": "pass_geometry"
+  },
+  "status": "needs_attention",
+  "step": "verification_failed",
+  "task_id": "PL-68bf3a099ece",
+  "updated_at": "2026-11-29T16:45:01+00:00"
+}
