@@ -2,6 +2,14 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v6.2.0 — Bug Fixes Update
+
+- Fixed `/conditions` and live weather reporting `n/a` / `weather HTTP 429` on shared cloud egress IPs by adding a process-wide Open-Meteo 429 circuit breaker (`app/intelligence/open_meteo_guard_v62.py`) with exponential backoff (`300s`–`1800s`, honoring `Retry-After`) and a keyless global fallback combining **MET Norway Locationforecast 2.0** and nearest **NOAA AviationWeather.gov METAR** (`app/photography/conditions.py`, `app/intelligence/weather_visibility_v61.py`).
+- Deduplicated Open-Meteo weather/cloud requests: `get_current_conditions()` now fetches `weather_code` and `cloud_cover_low`/`mid`/`high` in the same call and seeds `weather_visibility_v61` via `seed_cell_sky_cache()`, eliminating duplicate per-cell calls and raising healthy cell cache TTL to `15 min` (`900s`) across `conditions.py`, `weather_visibility_v61.py`, and `app/worker/monitor.py`.
+- Cut upper-air Open-Meteo weighted quota usage by >75% (`app/intelligence/upper_air.py`, `app/worker/monitor.py`): reduced hourly pressure levels from 13 levels × 5 variables (65 vars) to the 6 contrail-relevant levels (`400`–`150 hPa`) × 3 variables (18 vars) with `forecast_hours=2, past_hours=0`, coarsened the grid to `0.5°`, raised TTL to `3600s`, and wired both `upper_air.py` and `elevation_v51.py` into the shared 429 circuit breaker.
+- Includes the v6.1 post-release fixes for `/next60` (`asyncio` import & exception-safe gathering) and removal of the `Best camera settings` inline button row from alerts.
+- Zero new API keys or GitHub Secrets required.
+
 ## v6.1.0 — Spotting Intelligence, Seasonal `/next60`, Triage & Railway Storage Update
 
 - Recalibrated deterministic camera exposure (`app/intelligence/camera.py`, `app/photography/service.py`) to eliminate `Auto ISO` sky blowouts: models scene `EV100` + `+0.8 EV` backlit-belly compensation around a `1/2000s` baseline shutter floor (Canon EOS R7 + RF 200–800mm reference) and solves explicit manual 1/3-stop ISO with per-user `shutter_floor`, `clean_iso_ceiling`, and `ev_bias`.

@@ -36,6 +36,14 @@ async def resolve_observer_elevation(user_id: int, latitude: float, longitude: f
     coordinates that initiated the lookup so a late result cannot overwrite a
     user's newer location.
     """
+    from app.intelligence.open_meteo_guard_v62 import (
+        is_open_meteo_rate_limited,
+        record_open_meteo_429,
+        record_open_meteo_ok,
+    )
+
+    if is_open_meteo_rate_limited():
+        return None
     timeout_s = max(0.5, min(3.0, float(settings.photography_http_timeout_seconds)))
     expected_lat = float(latitude)
     expected_lon = float(longitude)
@@ -49,8 +57,12 @@ async def resolve_observer_elevation(user_id: int, latitude: float, longitude: f
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_s)) as client:
             response = await client.get(settings.open_meteo_forecast_url, params=params)
+        if response.status_code == 429:
+            record_open_meteo_429(response.headers.get("Retry-After"))
+            return None
         if response.status_code != 200:
             return None
+        record_open_meteo_ok()
         elevation = _valid((response.json() or {}).get("elevation"))
         if elevation is None:
             return None

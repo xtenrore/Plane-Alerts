@@ -1,6 +1,6 @@
 {
-  "name": "Plane Alerts v6.1.0 — Spotting Intelligence & Triage Workbench",
-  "description": "Deterministic ADS-B aircraft spotting alert diagnostic console for Plane Alerts v6.1.0: manual camera exposure calibration, unfiltered adsb.fi links, 360° terrain horizon masks, METAR/cloud visibility %, Google+SAC contrails, /next60 seasonal departure learning, Prediction Lab triage, and Railway storage optimization.",
+  "name": "Plane Alerts v6.2.0 — Bug Fixes Update & Spotting Intelligence Workbench",
+  "description": "Deterministic ADS-B aircraft spotting alert diagnostic console for Plane Alerts v6.2.0: Open-Meteo 429 rate-limit circuit breaker with keyless MET Norway + NOAA METAR weather fallback, deduplicated weather/sky caching, compact upper-air quota optimization, manual camera exposure, unfiltered adsb.fi links, /next60 seasonal learning, Prediction Lab triage, and Railway storage optimization.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

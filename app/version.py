@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-VERSION = "6.1.0"
+VERSION = "6.2.0"
 OPERATIONAL_ROLLBACK_SHA = "1a7a88a733952cb30940503d7aa20672887b3c38"
 ROLLBACK_TARGET_RELEASE = "v5.5.3"
 COMMUNITY_ROLLBACK_RELEASE = "v5.5.3"
@@ -103,6 +103,11 @@ PINNED_MAIN_SHA = "d53535d95b910538341b724d0b1860d2eb049eef"
 # alert snapshots, standalone /next60 departure/arrival/seasonal route learning,
 # deterministic Prediction Lab bug triage, and Railway Storage Optimization +
 # Tiered Low-Storage Plane-Data Eviction Protocol.
+# v6.2.0 Bug Fixes Update adds a process-wide Open-Meteo HTTP 429 circuit breaker
+# with keyless MET Norway + NOAA METAR live weather fallback, shares weather/sky
+# cell caches across /conditions and alert monitoring, and trims upper-air Open-Meteo
+# requests by >75% so /conditions and weather advisories stay populated under shared-IP
+# rate limits.
 PREDICTION_VERSION = "5.3-3d-proximity-age-aware"
 
 
