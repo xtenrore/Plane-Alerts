@@ -339,6 +339,8 @@
       "updated_at": "2026-11-29T16:30:35+00:00"
     },
     {
+      "assigned_model": "@cf/qwen/qwq-32b",
+      "assigned_provider": "cloudflare",
       "created_at": "2026-11-29T16:30:35+00:00",
       "false_unhelpful_check": null,
       "fingerprint": "e0838aa49312",
@@ -347,6 +349,7 @@
       "occurrences": 14004,
       "priority": "high",
       "repo_path": "prediction_lab/to_be_reviewed/high/PL-e0838aa49312.json",
+      "resume_after_utc": "2026-11-29T16:41:47+00:00",
       "root_cause_hypothesis": "",
       "sample_record": {
         "aircraft_type": "B789",
@@ -367,10 +370,10 @@
         "raw/2026-09-24/bundle-715b98239c9c75a17a50e4dc-01971.ndjson",
         "raw/2026-09-24/bundle-a8613cf27f5a779d61f4808b-00651.ndjson"
       ],
-      "status": "waiting",
+      "status": "paused_rate_limit",
       "suspected_files": [],
       "title": "Trajectory shift (ETA/CPA drift): RAM230",
-      "updated_at": "2026-11-29T16:30:35+00:00"
+      "updated_at": "2026-11-29T16:40:47+00:00"
     },
     {
       "created_at": "2026-11-29T16:30:35+00:00",
@@ -4171,9 +4174,9 @@
     "fixed": 0,
     "in_progress": 0,
     "manual": 0,
-    "paused_rate_limit": 0,
+    "paused_rate_limit": 1,
     "total_candidates": 129,
-    "waiting_to_be_fixed": 129
+    "waiting_to_be_fixed": 128
   },
   "last_triage": {
     "ai_model": "",
@@ -4183,6 +4186,6 @@
     "scanned_records": 549648
   },
   "schema": "plane-alerts-private-ai-ops-queue-v2",
-  "updated_at": "2026-11-29T16:32:15+00:00",
+  "updated_at": "2026-11-29T16:40:47+00:00",
   "version": "6.3.0"
 }
