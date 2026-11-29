@@ -1780,6 +1780,42 @@
       "updated_at": "2026-11-29T16:30:35+00:00"
     },
     {
+      "created_at": "2026-11-29T21:00:55+00:00",
+      "false_unhelpful_check": null,
+      "fingerprint": "6471cdef363e",
+      "id": "PL-6471cdef363e",
+      "kind": "trajectory_changed",
+      "occurrences": 421,
+      "priority": "high",
+      "repo_path": "prediction_lab/to_be_reviewed/high/PL-6471cdef363e.json",
+      "root_cause_hypothesis": "High-frequency ETA/CPA drift (421 occurrences; sample eta_error_s ~74.7s) suggests the trajectory predictor is using stale state vectors or linear extrapolation during aircraft speed, heading, or altitude changes, or failing to account for ADS-B reporting jitter and upper-level wind effects.",
+      "sample_record": {
+        "case_id": "case-ba94f8b81ba73b67e6dfa01c",
+        "eta_error_s": 74.70380107980344,
+        "event_id": "evt-00a5a695bae7a90eb759e3d7f2d62bd6"
+      },
+      "source_files": [
+        "raw/2026-11-29/evt-00a5a695bae7a90eb759e3d7f2d62bd6.json",
+        "raw/2026-11-29/evt-0154a0249881f6b45f09fa51a0aa2625.json",
+        "raw/2026-11-29/evt-015e83c9e03e06585b0696f9bf8f1834.json",
+        "raw/2026-11-29/evt-0195bd3361619104ed9d3b870d073fed.json",
+        "raw/2026-11-29/evt-01e68e6a9609efc8de30ab9c9cf4eff1.json",
+        "raw/2026-11-29/evt-0254fa440d53a3f351a208d06cd74561.json",
+        "raw/2026-11-29/evt-0263ce021999fc6740d55edcfc68a3c1.json",
+        "raw/2026-11-29/evt-053a07409a7cca287873251970fdf689.json",
+        "raw/2026-11-29/evt-05553efcf917cd37a46f02cfce3fe4eb.json",
+        "raw/2026-11-29/evt-0572b20dfc748af06e3b9e33e7b4997f.json"
+      ],
+      "status": "waiting",
+      "suspected_files": [
+        "trajectory/predictor.py",
+        "alerts/eta_cpa_calculator.py",
+        "ingestion/adsb_state_tracker.py"
+      ],
+      "title": "Trajectory shift (ETA/CPA drift): Aircraft",
+      "updated_at": "2026-11-29T21:00:55+00:00"
+    },
+    {
       "created_at": "2026-11-29T16:30:38+00:00",
       "false_unhelpful_check": null,
       "fingerprint": "fa0f83cf167b",
@@ -2695,42 +2731,6 @@
       "suspected_files": [],
       "title": "Trajectory shift (ETA/CPA drift): JFA02F",
       "updated_at": "2026-11-29T16:30:44+00:00"
-    },
-    {
-      "created_at": "2026-11-29T18:19:09+00:00",
-      "false_unhelpful_check": null,
-      "fingerprint": "6471cdef363e",
-      "id": "PL-6471cdef363e",
-      "kind": "trajectory_changed",
-      "occurrences": 90,
-      "priority": "high",
-      "repo_path": "prediction_lab/to_be_reviewed/high/PL-6471cdef363e.json",
-      "root_cause_hypothesis": "Repeated ETA/CPA prediction drift (90 occurrences, ~233.2s ETA error in sample) caused by stale kinematic state extrapolation or unmodeled aircraft maneuvers/speed changes between ADS-B position updates.",
-      "sample_record": {
-        "case_id": "case-11f1f3d101d3c55001bfd58f",
-        "eta_error_s": 233.172,
-        "event_id": "evt-0175bd112b3deb8e7b517f01ff59315c"
-      },
-      "source_files": [
-        "raw/2026-11-29/evt-0175bd112b3deb8e7b517f01ff59315c.json",
-        "raw/2026-11-29/evt-0a3e699a64e4e6de106ad3cf3bdd9ed4.json",
-        "raw/2026-11-29/evt-12679fd3da493ae7d124de0d3c3f8322.json",
-        "raw/2026-11-29/evt-16e2ce1769f682f1a0bb2e7ae027fb92.json",
-        "raw/2026-11-29/evt-1ae1a34c9d7c00702d1e072c448749e3.json",
-        "raw/2026-11-29/evt-24e3bacc55c4efaed4e8035ee36ec402.json",
-        "raw/2026-11-29/evt-2696507012764d40003aed6997a9860c.json",
-        "raw/2026-11-29/evt-27b96bd46b019eb72bc6786eeee4687f.json",
-        "raw/2026-11-29/evt-286a39d8c2d4acdfdb99fdea23ffc49e.json",
-        "raw/2026-11-29/evt-328bdcae119e956819499fdfbeed4c7a.json"
-      ],
-      "status": "waiting",
-      "suspected_files": [
-        "trajectory/predictor.py",
-        "alerts/cpa_eta.py",
-        "tracking/state_estimator.py"
-      ],
-      "title": "Trajectory shift (ETA/CPA drift): Aircraft",
-      "updated_at": "2026-11-29T18:19:09+00:00"
     },
     {
       "created_at": "2026-11-29T16:30:38+00:00",
@@ -4329,11 +4329,11 @@
   "last_triage": {
     "ai_model": "gemini-4-hydrogen",
     "ai_provider": "gemini",
-    "deleted_raw_files": 90,
-    "scanned_files": 90,
-    "scanned_records": 90
+    "deleted_raw_files": 421,
+    "scanned_files": 421,
+    "scanned_records": 421
   },
   "schema": "plane-alerts-private-ai-ops-queue-v2",
-  "updated_at": "2026-11-29T18:19:30+00:00",
+  "updated_at": "2026-11-29T21:01:00+00:00",
   "version": "6.3.0"
 }
