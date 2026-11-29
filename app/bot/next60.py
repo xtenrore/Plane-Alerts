@@ -6,6 +6,7 @@ shadow-only. No Prediction Lab Mongo collection is required.
 """
 from __future__ import annotations
 
+import asyncio
 import html
 import math
 import re
@@ -321,11 +322,15 @@ async def _engine_v61_docs(user_id: int, now: datetime) -> list[dict[str, Any]]:
 
 
 async def build_next60_docs(user_id: int, now: datetime) -> list[dict[str, Any]]:
-    history, engine_v61, live = await asyncio.gather(
+    raw_history, raw_engine_v61, raw_live = await asyncio.gather(
         _history_docs(user_id, now),
         _engine_v61_docs(user_id, now),
         _live_docs(user_id, now),
+        return_exceptions=True,
     )
+    history = raw_history if isinstance(raw_history, list) else []
+    engine_v61 = raw_engine_v61 if isinstance(raw_engine_v61, list) else []
+    live = raw_live if isinstance(raw_live, list) else []
     merged: dict[str, dict[str, Any]] = {}
     anonymous = 0
     for doc in history:

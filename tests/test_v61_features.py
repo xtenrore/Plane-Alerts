@@ -598,3 +598,48 @@ async def test_advanced_settings_entry_tab_and_unsure_feedback_flow(monkeypatch:
     assert handled is True
     assert saved_fb["user_note"] == "Hidden private jet on FR24"
     assert saved_fb["priority"] == "high"
+
+
+@pytest.mark.asyncio
+async def test_build_next60_docs_combines_layers_and_survives_partial_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.bot import next60
+
+    now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+
+    async def fake_history(_uid: int, _now: datetime):
+        raise RuntimeError("transient history error")
+
+    async def fake_engine(_uid: int, _now: datetime):
+        return [{
+            "callsign": "THY700",
+            "aircraft_icao24": "4bb700",
+            "aircraft_type": "A359",
+            "predicted_cpa_at": now + timedelta(minutes=22),
+            "predicted_closest_km": 4.5,
+            "confidence": "Medium",
+            "source": "seasonal_pattern",
+        }]
+
+    async def fake_live(_uid: int, _now: datetime):
+        return [{
+            "callsign": "BKI301",
+            "aircraft_icao24": "4bb301",
+            "aircraft_type": "GLEX",
+            "predicted_cpa_at": now + timedelta(minutes=5),
+            "predicted_closest_km": 6.4,
+            "confidence": "High",
+            "stage": "camera_ready",
+            "source": "live",
+        }]
+
+    monkeypatch.setattr(next60, "_history_docs", fake_history)
+    monkeypatch.setattr(next60, "_engine_v61_docs", fake_engine)
+    monkeypatch.setattr(next60, "_live_docs", fake_live)
+    monkeypatch.setattr(next60, "_record_next60_evidence", lambda *_a, **_kw: None)
+
+    docs = await next60.build_next60_docs(42, now)
+    assert [d["callsign"] for d in docs] == ["BKI301", "THY700"]
+    text, kb = next60.render_next60_native(now, docs)
+    assert "BKI301" in text and "THY700" in text
+    assert kb is not None
+
