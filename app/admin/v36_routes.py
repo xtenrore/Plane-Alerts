@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from app.admin.auth import get_admin_actor, make_delegated_admin_token, require_root
 from app.config import settings
 from app.database import get_db, locations_col, preferences_col, users_col
+from app.intelligence.diagnostics_v6 import DEFAULT_DIAGNOSTIC_COLLECTOR_V6
 from app.version import VERSION
 
 router = APIRouter(tags=["admin-v3.6"])
@@ -286,3 +287,47 @@ async def admin_audit(
             "created_at": str(doc.get("created_at", "")),
         })
     return results
+
+
+@router.get("/api/v36/diagnostics-v6")
+async def admin_diagnostics_v6(
+    request: Request,
+    limit: int = Query(default=50, ge=1, le=200),
+    final_decision: str = Query(default="", max_length=40),
+    terrain_los_status: str = Query(default="", max_length=24),
+    airport_classification: str = Query(default="", max_length=32),
+    stable_reason_code: str = Query(default="", max_length=80),
+    has_feedback: bool | None = Query(default=None),
+) -> dict[str, Any]:
+    """Read-only privacy-redacted Phase 1-4 runtime decision diagnostics snapshot."""
+    await get_admin_actor(request)
+    collector = DEFAULT_DIAGNOSTIC_COLLECTOR_V6
+    dec_filter = final_decision.strip().lower()
+    terrain_filter = terrain_los_status.strip().lower()
+    airport_filter = airport_classification.strip().upper()
+    code_filter = stable_reason_code.strip().upper()
+
+    matched: list[dict[str, Any]] = []
+    for rec in reversed(collector.list_records()):
+        if dec_filter and rec.final_decision.lower() != dec_filter:
+            continue
+        if terrain_filter and rec.terrain_los_status.lower() != terrain_filter:
+            continue
+        if airport_filter and rec.airport_classification.upper() != airport_filter:
+            continue
+        if code_filter and rec.stable_reason_code.upper() != code_filter:
+            continue
+        if has_feedback is True and not rec.user_feedback:
+            continue
+        if has_feedback is False and rec.user_feedback:
+            continue
+        matched.append(rec.to_dict())
+
+    return {
+        "version": VERSION,
+        "summary": collector.summary_snapshot(),
+        "matched_total": len(matched),
+        "limit": limit,
+        "items": matched[:limit],
+    }
+

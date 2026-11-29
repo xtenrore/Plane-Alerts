@@ -37,11 +37,11 @@ const sampleLtfmAirport: AirportGeometryInput = {
   ],
 };
 
-describe("Plane Alerts v6.0.0 — Main-Based Diagnostic and Fix Plan Engine", () => {
-  it("Phase 0 & 1: pins v6.0.0 release identity, redacts secrets/coordinates, and classifies missing coverage as unknown", () => {
-    assert.equal(VERSION, "6.0.0");
+describe("Plane Alerts v6.0.1 — Main-Based Diagnostic and Fix Plan Engine", () => {
+  it("Phase 0 & 1: pins v6.0.1 release identity, redacts secrets/coordinates, and classifies missing coverage as unknown", () => {
+    assert.equal(VERSION, "6.0.1");
     assert.equal(PREDICTION_VERSION, "5.3-3d-proximity-age-aware");
-    assert.equal(ROLLBACK_TARGET_RELEASE, "v5.8.8");
+    assert.equal(ROLLBACK_TARGET_RELEASE, "v5.5.3");
     assert.equal(COMMUNITY_ROLLBACK_RELEASE, "v5.5.3");
 
     const ref = anonymizeObserverRef(41.0422, 28.9861, "user_42");
@@ -267,4 +267,78 @@ describe("Plane Alerts v6.0.0 — Main-Based Diagnostic and Fix Plan Engine", ()
     });
     assert.equal(turnDiag.primaryDriver, "CHANGING_TRAJECTORY");
   });
+
+  it("Phase 4 live parity: classifies BAW239 runway takeoff roll as DEPARTURE and preserves high-AGL unassisted passes", () => {
+    const sampleEgll: AirportGeometryInput = {
+      icao: "EGLL",
+      iata: "LHR",
+      name: "London Heathrow Airport",
+      latitude: 51.4706,
+      longitude: -0.4619,
+      elevationM: 25.0,
+      runways: [
+        {
+          runwayId: "27L",
+          thresholdLat: 51.4649,
+          thresholdLon: -0.4341,
+          headingDeg: 270.0,
+          oppositeLat: 51.4649,
+          oppositeLon: -0.4868,
+        },
+      ],
+    };
+
+    const baw239TakeoffRoll = evaluateAirportArrivalV6({
+      aircraft: {
+        icao24: "406A9E",
+        callsign: "BAW239",
+        latitude: 51.4649,
+        longitude: -0.4638,
+        altitudeM: 25.0,
+        groundSpeedKts: 154.0,
+        headingDeg: 270.0,
+        verticalRateMps: 0.33,
+        positionAgeS: 0.5,
+        source: "adsb.lol",
+      },
+      airport: sampleEgll,
+      observerLat: 51.468,
+      observerLon: -0.56,
+      alertRadiusKm: 12.0,
+      predictedCpaKm: 0.35,
+      timeToCpaS: 84.0,
+      radiusEntryS: 0.0,
+    });
+    assert.equal(baw239TakeoffRoll.classification, "DEPARTURE");
+    assert.equal(baw239TakeoffRoll.matchedAirportIcao, "EGLL");
+    assert.equal(baw239TakeoffRoll.matchedRunwayId, "27L");
+    assert.equal(baw239TakeoffRoll.suppressAlert, false);
+    assert.ok(baw239TakeoffRoll.trackEvidence.includes("runway_takeoff_roll_departure"));
+
+    const highUnassistedPass = evaluateAirportArrivalV6({
+      aircraft: {
+        icao24: "4CA999",
+        callsign: "RYR999",
+        latitude: 41.39,
+        longitude: 28.741,
+        altitudeM: 2950.0,
+        groundSpeedKts: 260.0,
+        headingDeg: 180.0,
+        verticalRateMps: -2.2,
+        positionAgeS: 1.0,
+        source: "adsb.lol",
+      },
+      airport: sampleLtfmAirport,
+      observerLat: 41.18,
+      observerLon: 28.741,
+      alertRadiusKm: 6.0,
+      predictedCpaKm: 1.8,
+      timeToCpaS: 170.0,
+      radiusEntryS: 145.0,
+    });
+    assert.equal(highUnassistedPass.classification, "AIRPORT_NEARBY");
+    assert.equal(highUnassistedPass.suppressAlert, false);
+    assert.equal(highUnassistedPass.reasonCode, "AIRPORT_ALLOW_INSUFFICIENT_ARRIVAL_EVIDENCE");
+  });
 });
+

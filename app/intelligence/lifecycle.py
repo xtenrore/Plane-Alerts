@@ -130,11 +130,18 @@ def resolve_initial_alert_confirmation(
     except (TypeError, ValueError):
         new_eta = None
 
-    if fresh_observation and not bool(getattr(prediction, "stale", False)) and current <= radius:
-        return True, required, new_cpa, new_eta
-
     if not qualifies or bool(getattr(prediction, "stale", False)):
         return False, 0, None, None
+
+    pred_state = str(getattr(prediction, "state", "") or "")
+    receding_or_excluded = bool(getattr(prediction, "already_passed", False)) or pred_state in {
+        "Moving away",
+        "Passed",
+        "Turning away",
+        "Will not approach",
+    }
+    if fresh_observation and current <= radius and not receding_or_excluded:
+        return True, required, new_cpa, new_eta
 
     if not fresh_observation:
         return False, count, previous_cpa_km, previous_time_to_cpa_s

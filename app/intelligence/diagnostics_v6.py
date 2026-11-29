@@ -33,10 +33,11 @@ from app.intelligence.eta_cpa_v6 import EtaCpaDiagnosis, EtaOutcomeEvaluation
 from app.intelligence.terrain_visibility_v6 import TerrainLineOfSightResult
 
 
-DEFAULT_PINNED_MAIN_SHA = "e856aa3449d7f509af0b2f853b5c814ab28d0eb5"
-DEFAULT_BASELINE_VERSION = "5.8.8"
-DEFAULT_TARGET_VERSION = "6.0.0"
-DEFAULT_ROLLBACK_TARGET_RELEASE = "v5.8.8"
+DEFAULT_PINNED_MAIN_SHA = "d53535d95b910538341b724d0b1860d2eb049eef"
+DEFAULT_BASELINE_VERSION = "6.0.0"
+DEFAULT_TARGET_VERSION = "6.0.1"
+DEFAULT_ROLLBACK_TARGET_RELEASE = "v5.5.3"
+DEFAULT_OPERATIONAL_ROLLBACK_SHA = "1a7a88a733952cb30940503d7aa20672887b3c38"
 DEFAULT_COMMUNITY_ROLLBACK_RELEASE = "v5.5.3"
 DEFAULT_DIAGNOSTIC_RETENTION_LIMIT = 2048
 
@@ -315,9 +316,51 @@ class DecisionDiagnosticRecord:
     user_feedback: Optional[str] = None
     user_feedback_note: Optional[str] = None
     user_feedback_timestamp_s: Optional[float] = None
+    notification_id: Optional[str] = None
+    predicted_radius_entry_s: Optional[float] = None
+    confidence_label: Optional[str] = None
+    eta_uncertainty_s: Optional[float] = None
+    live_route_suppressed: bool = False
+    live_route_reason: str = ""
+    track_history_summary: Tuple[Dict[str, Any], ...] = ()
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+
+def is_diagnostics_v6_enabled() -> bool:
+    """Return whether runtime Phase 1 diagnostic capture is currently enabled."""
+    raw = os.getenv("PLANE_DIAGNOSTICS_V6_ENABLED")
+    if raw is not None and raw.strip():
+        return raw.strip().lower() not in {"0", "false", "no", "off"}
+    try:
+        from app.config import settings
+
+        return bool(getattr(settings, "plane_diagnostics_v6_enabled", True))
+    except Exception:
+        return True
+
+
+def _resolved_runtime_main_sha() -> str:
+    try:
+        from app.version import COMMIT, PINNED_MAIN_SHA
+
+        commit = str(COMMIT or "").strip()
+        if commit and commit != "unknown":
+            return commit
+        return str(PINNED_MAIN_SHA or DEFAULT_PINNED_MAIN_SHA)
+    except Exception:
+        return DEFAULT_PINNED_MAIN_SHA
+
+
+def _sanitize_feedback_note(note: Optional[str]) -> Optional[str]:
+    if not note:
+        return None
+    text = str(note).strip()[:240]
+    lower = text.lower()
+    if any(tok in lower for tok in ("token", "secret", "password", "api_key", "apikey", "mongodb+srv://", "authorization")):
+        return "<REDACTED>"
+    return text
 
 
 def classify_observation_freshness(
@@ -326,6 +369,8 @@ def classify_observation_freshness(
     has_position: bool = True,
     stale_threshold_s: float = 65.0,
     aging_threshold_s: float = 25.0,
+    prediction_stale: bool = False,
+    live_freshness_limit_s: Optional[float] = None,
 ) -> Tuple[str, str]:
     """Return `(freshness_status, coverage_status)`.
 
@@ -334,9 +379,15 @@ def classify_observation_freshness(
     if not has_position or observation_age_s is None:
         return ("missing_unknown", "unknown")
     age = max(0.0, float(observation_age_s))
-    if age > stale_threshold_s:
+    effective_stale_limit = (
+        min(float(stale_threshold_s), float(live_freshness_limit_s))
+        if live_freshness_limit_s is not None and float(live_freshness_limit_s) > 0.0
+        else float(stale_threshold_s)
+    )
+    if prediction_stale or age > effective_stale_limit:
         return ("stale", "unknown")
-    if age > aging_threshold_s:
+    effective_aging_limit = min(float(aging_threshold_s), effective_stale_limit * 0.70) if live_freshness_limit_s is not None else float(aging_threshold_s)
+    if age > effective_aging_limit:
         return ("aging", "confirmed")
     return ("fresh", "confirmed")
 
@@ -350,14 +401,36 @@ class DiagnosticCollectorV6:
         enabled: bool = True,
         max_records: int = DEFAULT_DIAGNOSTIC_RETENTION_LIMIT,
         main_sha: str = DEFAULT_PINNED_MAIN_SHA,
+        follow_runtime_toggle: bool = False,
     ) -> None:
         self.enabled = bool(enabled)
         self.max_records = max(16, int(max_records))
         self.main_sha = str(main_sha)
+        self._follow_runtime_toggle = bool(follow_runtime_toggle)
+        self._sequence: int = 0
         self._records: "OrderedDict[str, DecisionDiagnosticRecord]" = OrderedDict()
+        self._by_notification_id: "OrderedDict[str, str]" = OrderedDict()
+
+    def is_active(self) -> bool:
+        if not self.enabled:
+            return False
+        if self._follow_runtime_toggle:
+            return is_diagnostics_v6_enabled()
+        return True
+
+    def _effective_max_records(self) -> int:
+        if self._follow_runtime_toggle:
+            try:
+                from app.config import settings
+
+                return max(16, int(getattr(settings, "plane_diagnostics_v6_max_records", self.max_records)))
+            except Exception:
+                pass
+        return self.max_records
 
     def clear(self) -> None:
         self._records.clear()
+        self._by_notification_id.clear()
 
     def __len__(self) -> int:
         return len(self._records)
@@ -368,6 +441,13 @@ class DiagnosticCollectorV6:
     def get_record(self, record_id: str) -> Optional[DecisionDiagnosticRecord]:
         return self._records.get(record_id)
 
+    def get_by_notification_id(self, notification_id: str) -> Optional[DecisionDiagnosticRecord]:
+        key = str(notification_id or "").strip()
+        if not key:
+            return None
+        record_id = self._by_notification_id.get(key)
+        return self._records.get(record_id) if record_id else None
+
     def capture(
         self,
         *,
@@ -376,10 +456,13 @@ class DiagnosticCollectorV6:
         observer_lat: Optional[float] = None,
         observer_lon: Optional[float] = None,
         observer_id: Optional[str] = None,
+        observer_ref_override: Optional[str] = None,
         observation_timestamp_s: Optional[float] = None,
         observation_source: str = "airplanes.live",
         observation_age_s: Optional[float] = 0.0,
         has_position: bool = True,
+        prediction_stale: bool = False,
+        live_freshness_limit_s: Optional[float] = None,
         relative_distance_km: Optional[float] = None,
         relative_bearing_deg: Optional[float] = None,
         altitude_ft: Optional[float] = None,
@@ -387,27 +470,36 @@ class DiagnosticCollectorV6:
         ground_speed_kt: Optional[float] = None,
         heading_deg: Optional[float] = None,
         track_history_points: int = 1,
+        track_history_summary: Sequence[Mapping[str, Any]] = (),
         track_evidence_used: str = "kinematic_age_aware_v53",
         predicted_cpa_km: Optional[float] = None,
         predicted_cpa_3d_km: Optional[float] = None,
         predicted_eta_s: Optional[float] = None,
+        predicted_radius_entry_s: Optional[float] = None,
         confidence: Optional[float] = None,
+        confidence_label: Optional[str] = None,
         uncertainty_km: Optional[float] = None,
+        eta_uncertainty_s: Optional[float] = None,
         airport_eval: Optional[AirportArrivalExplanation] = None,
+        live_route_suppressed: bool = False,
+        live_route_reason: str = "",
         terrain_eval: Optional[TerrainLineOfSightResult] = None,
         eta_cpa_eval: Optional[EtaCpaDiagnosis] = None,
         final_decision: str = "alert",
         stable_reason_code: str = "QUALIFIED_IN_RADIUS_PASS",
+        notification_id: Optional[str] = None,
         now_epoch_s: Optional[float] = None,
     ) -> Optional[DecisionDiagnosticRecord]:
         """Record the decision path without mutating any prediction or notification input."""
-        if not self.enabled:
+        if not self.is_active():
             return None
 
         now_s = float(now_epoch_s if now_epoch_s is not None else time.time())
         freshness_status, coverage_status = classify_observation_freshness(
             observation_age_s=observation_age_s,
             has_position=has_position,
+            prediction_stale=prediction_stale,
+            live_freshness_limit_s=live_freshness_limit_s,
         )
         decision = str(final_decision).lower().strip()
         if coverage_status == "unknown" and decision not in ("suppress", "cancel", "delivery_failure"):
@@ -415,14 +507,28 @@ class DiagnosticCollectorV6:
         if decision not in FINAL_DECISION_VALUES_V6:
             decision = "suppress"
 
-        obs_ref = anonymize_observer_reference(observer_lat, observer_lon, observer_id)
-        record_id = f"diag_{icao.upper()}_{int(now_s * 1000)}_{len(self._records) + 1}"
+        obs_ref = str(observer_ref_override).strip() if observer_ref_override else anonymize_observer_reference(observer_lat, observer_lon, observer_id)
+        self._sequence += 1
+        icao_clean = str(icao or "UNKNOWN").upper().strip() or "UNKNOWN"
+        record_id = f"diag_{icao_clean}_{int(now_s * 1000)}_{self._sequence}"
+        active_sha = _resolved_runtime_main_sha() if self._follow_runtime_toggle else self.main_sha
+        notif_key = str(notification_id).strip() if notification_id else None
+
+        sanitized_history = tuple(
+            {
+                str(k): v
+                for k, v in item.items()
+                if str(k).lower() not in {"lat", "lon", "latitude", "longitude", "observer_lat", "observer_lon", "user_id"}
+            }
+            for item in list(track_history_summary)[:8]
+            if isinstance(item, Mapping)
+        )
 
         record = DecisionDiagnosticRecord(
             record_id=record_id,
-            main_sha=self.main_sha,
+            main_sha=active_sha,
             captured_at_epoch_s=now_s,
-            icao=str(icao).upper().strip(),
+            icao=icao_clean,
             callsign=str(callsign).strip() if callsign else None,
             observer_ref=obs_ref,
             observation_timestamp_s=observation_timestamp_s,
@@ -475,11 +581,32 @@ class DiagnosticCollectorV6:
             ),
             final_decision=decision,
             stable_reason_code=str(stable_reason_code),
+            notification_id=notif_key,
+            predicted_radius_entry_s=(
+                round(float(predicted_radius_entry_s), 2) if predicted_radius_entry_s is not None else None
+            ),
+            confidence_label=str(confidence_label) if confidence_label else None,
+            eta_uncertainty_s=(
+                round(float(eta_uncertainty_s), 2)
+                if eta_uncertainty_s is not None
+                else (eta_cpa_eval.eta_uncertainty_s if eta_cpa_eval is not None else None)
+            ),
+            live_route_suppressed=bool(live_route_suppressed),
+            live_route_reason=str(live_route_reason or "")[:300],
+            track_history_summary=sanitized_history,
         )
 
+        limit = self._effective_max_records()
         self._records[record_id] = record
-        while len(self._records) > self.max_records:
-            self._records.popitem(last=False)
+        if notif_key:
+            self._by_notification_id[notif_key] = record_id
+            self._by_notification_id.move_to_end(notif_key)
+        while len(self._records) > limit:
+            evicted_id, evicted = self._records.popitem(last=False)
+            if evicted.notification_id and self._by_notification_id.get(evicted.notification_id) == evicted_id:
+                self._by_notification_id.pop(evicted.notification_id, None)
+        while len(self._by_notification_id) > limit:
+            self._by_notification_id.popitem(last=False)
         return record
 
     def record_feedback(
@@ -491,23 +618,59 @@ class DiagnosticCollectorV6:
         now_epoch_s: Optional[float] = None,
     ) -> DecisionDiagnosticRecord:
         """Attach structured Phase 1 user feedback to an existing diagnostic record."""
-        normalized = str(feedback_category).strip().lower()
-        if normalized not in USER_FEEDBACK_CATEGORIES_V6:
-            raise ValueError(
-                f"Invalid v6 user feedback category '{feedback_category}'. "
-                f"Expected one of {USER_FEEDBACK_CATEGORIES_V6}."
-            )
+        normalized = normalize_v6_feedback_reason(feedback_category)
         record = self._records.get(record_id)
         if record is None:
             raise KeyError(f"Diagnostic record '{record_id}' not found.")
         record.user_feedback = normalized
-        record.user_feedback_note = str(note).strip() if note else None
+        record.user_feedback_note = _sanitize_feedback_note(note)
         record.user_feedback_timestamp_s = float(now_epoch_s if now_epoch_s is not None else time.time())
         return record
 
+    def record_feedback_by_notification(
+        self,
+        notification_id: str,
+        feedback_category: str,
+        *,
+        note: Optional[str] = None,
+        now_epoch_s: Optional[float] = None,
+    ) -> Optional[DecisionDiagnosticRecord]:
+        """Attach structured Phase 1 user feedback to the latest diagnostic record for `notification_id`."""
+        normalized = normalize_v6_feedback_reason(feedback_category)
+        record = self.get_by_notification_id(notification_id)
+        if record is None:
+            return None
+        record.user_feedback = normalized
+        record.user_feedback_note = _sanitize_feedback_note(note)
+        record.user_feedback_timestamp_s = float(now_epoch_s if now_epoch_s is not None else time.time())
+        return record
+
+    def summary_snapshot(self) -> Dict[str, Any]:
+        """Return a compact, secret-safe summary of buffered Phase 1 diagnostics."""
+        by_decision: Dict[str, int] = {}
+        by_coverage: Dict[str, int] = {}
+        by_terrain: Dict[str, int] = {}
+        by_feedback: Dict[str, int] = {}
+        for rec in self._records.values():
+            by_decision[rec.final_decision] = by_decision.get(rec.final_decision, 0) + 1
+            by_coverage[rec.coverage_status] = by_coverage.get(rec.coverage_status, 0) + 1
+            by_terrain[rec.terrain_los_status] = by_terrain.get(rec.terrain_los_status, 0) + 1
+            if rec.user_feedback:
+                by_feedback[rec.user_feedback] = by_feedback.get(rec.user_feedback, 0) + 1
+        return {
+            "enabled": self.is_active(),
+            "buffered_records": len(self._records),
+            "max_records": self._effective_max_records(),
+            "by_decision": by_decision,
+            "by_coverage": by_coverage,
+            "by_terrain_status": by_terrain,
+            "by_feedback": by_feedback,
+        }
+
 
 DEFAULT_DIAGNOSTIC_COLLECTOR_V6 = DiagnosticCollectorV6(
-    enabled=os.getenv("PLANE_DIAGNOSTICS_V6_ENABLED", "1").strip() not in ("0", "false", "False"),
+    enabled=True,
+    follow_runtime_toggle=True,
 )
 
 

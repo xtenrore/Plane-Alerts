@@ -242,3 +242,37 @@ def test_solve_refuses_unreviewed_case(tmp_path: Path):
     assert result.returncode != 0
     assert unchecked.exists()
     assert not list((lab / "solved").rglob("case-unsafe.json"))
+
+
+def test_pipeline_collect_reads_compacted_ndjson_diagnostic_v6_bundles(tmp_path: Path):
+    raw = tmp_path / "prediction_lab" / "raw" / "2026-11-28"
+    raw.mkdir(parents=True)
+    rows = [
+        {
+            "schema": "plane-alerts-prediction-evidence-v1",
+            "kind": "diagnostic_v6",
+            "case_id": "case-v6-diag1",
+            "event_id": "evt-diag-1",
+            "captured_at": "2026-11-28T16:00:00Z",
+        },
+        {
+            "schema": "plane-alerts-prediction-evidence-v1",
+            "kind": "diagnostic_feedback_v6",
+            "case_id": "case-v6-diag1",
+            "event_id": "evt-diag-fb-1",
+            "captured_at": "2026-11-28T16:02:00Z",
+        },
+    ]
+    (raw / "bundle-001.ndjson").write_text(
+        "\n".join(json.dumps(r) for r in rows) + "\n",
+        encoding="utf-8",
+    )
+    script = ROOT / "scripts" / "prediction_lab_pipeline.py"
+    cmd = [sys.executable, str(script), "--root", str(tmp_path / "prediction_lab"), "collect", "--limit", "10"]
+    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True)  # idempotent on rerun
+    unchecked = next((tmp_path / "prediction_lab" / "unchecked").rglob("case-v6-diag1.json"))
+    payload = json.loads(unchecked.read_text(encoding="utf-8"))
+    assert payload["first_event_kind"] == "diagnostic_v6"
+    assert payload["event_ids"] == ["evt-diag-1", "evt-diag-fb-1"]
+

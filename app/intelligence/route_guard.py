@@ -784,6 +784,87 @@ def _path_geometry(
     return cpa_destination, min(landing) if landing else None
 
 
+def _committed_runway_threshold_veto(
+    ac: Any,
+    pred: Any,
+    *,
+    key: str,
+    user_lat: float,
+    user_lon: float,
+    alert_radius_km: float,
+    current_samples: Iterable[Any],
+    notification_sent: bool,
+) -> route_mod.RouteGateResult | None:
+    """Suppress a brand-new alert ONLY when local runway-threshold geometry, realistic
+    glidepath, low AGL, and sustained descent prove a committed final approach that
+    lands and terminates outside the observer's alert radius before reaching the observer.
+    """
+    if notification_sent or bool(getattr(pred, "stale", False)):
+        return None
+    explanation = evaluate_airport_arrival_v6(
+        aircraft=ac,
+        prediction=pred,
+        samples=list(current_samples or ()),
+        user_lat=float(user_lat),
+        user_lon=float(user_lon),
+        alert_radius_km=float(alert_radius_km),
+        destination_airport=None,
+        route_plausible=False,
+    )
+    if (
+        explanation.suppress_alert
+        and explanation.classification == "ARRIVAL"
+        and explanation.matched_geometry == "runway_threshold"
+        and explanation.matched_runway_id
+        and not explanation.observer_before_airport
+        and not explanation.landing_path_enters_observer_radius
+    ):
+        ap_info = route_mod.AirportInfo(
+            icao=explanation.matched_airport_icao,
+            iata=explanation.matched_airport_iata,
+            name=explanation.matched_airport_name,
+        )
+        return _result(
+            key,
+            True,
+            (
+                f"runway-threshold ({explanation.matched_airport_icao or explanation.matched_airport_iata} "
+                f"RWY {explanation.matched_runway_id}): {explanation.explanation}"
+            ),
+            ap_info,
+            explanation.airport_distance_km,
+        )
+    return None
+
+
+def _runway_context_suffix(
+    ac: Any,
+    pred: Any,
+    *,
+    user_lat: float,
+    user_lon: float,
+    alert_radius_km: float,
+    current_samples: Iterable[Any],
+    destination: route_mod.AirportInfo,
+) -> str:
+    try:
+        exp = evaluate_airport_arrival_v6(
+            aircraft=ac,
+            prediction=pred,
+            samples=list(current_samples or ()),
+            user_lat=float(user_lat),
+            user_lon=float(user_lon),
+            alert_radius_km=float(alert_radius_km),
+            destination_airport=destination,
+            route_plausible=True,
+        )
+        if exp.matched_runway_id and exp.matched_geometry in {"runway_threshold", "extended_centerline"}:
+            return f" [{exp.matched_airport_icao or destination.code} RWY {exp.matched_runway_id} {exp.matched_geometry}]"
+    except Exception:
+        pass
+    return ""
+
+
 async def evaluate_destination_path(
     self: route_mod.RouteHistoryService,
     ac: Any,
@@ -797,13 +878,6 @@ async def evaluate_destination_path(
 ) -> route_mod.RouteGateResult:
     """One deterministic destination/path decision; performs no network await."""
     key = route_mod.normalize_flight_key(getattr(ac, "callsign", ""))
-    if not key:
-        return _result(
-            "",
-            False,
-            "no route callsign; live trajectory authoritative",
-        )
-
     latitude = getattr(ac, "latitude", None)
     longitude = getattr(ac, "longitude", None)
 
@@ -830,6 +904,25 @@ async def evaluate_destination_path(
             "fresh physical presence inside alert radius overrides destination metadata",
         )
 
+    if not key:
+        rw_veto = _committed_runway_threshold_veto(
+            ac,
+            pred,
+            key="",
+            user_lat=user_lat,
+            user_lon=user_lon,
+            alert_radius_km=alert_radius_km,
+            current_samples=current_samples,
+            notification_sent=notification_sent,
+        )
+        if rw_veto is not None:
+            return rw_veto
+        return _result(
+            "",
+            False,
+            "no route callsign; live trajectory authoritative",
+        )
+
     entry, pending = destination_resolver.lookup(ac)
     if entry is None:
         # A brand-new candidate can wait one monitor cycle for bounded
@@ -848,6 +941,19 @@ async def evaluate_destination_path(
         )
 
     if entry.resolution is None:
+        if entry.state != "conflict":
+            rw_veto = _committed_runway_threshold_veto(
+                ac,
+                pred,
+                key=key,
+                user_lat=user_lat,
+                user_lon=user_lon,
+                alert_radius_km=alert_radius_km,
+                current_samples=current_samples,
+                notification_sent=notification_sent,
+            )
+            if rw_veto is not None:
+                return rw_veto
         return _result(
             key,
             False,
@@ -956,6 +1062,16 @@ async def evaluate_destination_path(
             destination_distance,
         )
 
+    rw_suffix = _runway_context_suffix(
+        ac,
+        pred,
+        user_lat=user_lat,
+        user_lon=user_lon,
+        alert_radius_km=alert_radius_km,
+        current_samples=current_samples,
+        destination=destination,
+    )
+
     if (
         landing_time is not None
         and candidate_time is not None
@@ -966,7 +1082,7 @@ async def evaluate_destination_path(
             True,
             (
                 f"{resolution.source}: projected path reaches destination "
-                "landing area before observer pass"
+                f"landing area before observer pass{rw_suffix}"
             ),
             destination,
             destination_distance,
@@ -983,7 +1099,7 @@ async def evaluate_destination_path(
             True,
             (
                 f"{resolution.source}: destination airport is physically "
-                "reached before projected observer pass"
+                f"reached before projected observer pass{rw_suffix}"
             ),
             destination,
             destination_distance,
@@ -1000,7 +1116,7 @@ async def evaluate_destination_path(
                 True,
                 (
                     f"{resolution.source}: observer CPA would move aircraft "
-                    "significantly away from known destination"
+                    f"significantly away from known destination{rw_suffix}"
                 ),
                 destination,
                 destination_distance,
@@ -1011,7 +1127,7 @@ async def evaluate_destination_path(
         False,
         (
             f"{resolution.source}: destination path remains compatible with "
-            "a genuine observer pass before landing"
+            f"a genuine observer pass before landing{rw_suffix}"
         ),
         destination,
         destination_distance,

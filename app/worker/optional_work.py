@@ -68,3 +68,10 @@ class OptionalCache:
 
 
 enrichment = OptionalCache()
+terrain_dem_cache = OptionalCache(
+    max_entries=512,
+    max_pending=32,
+    concurrency=4,
+    timeout=4.0,
+)
+

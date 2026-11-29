@@ -1,6 +1,6 @@
 # Self-hosting Plane Alerts
 
-Plane Alerts v6.0.0 supports guided and manual self-hosting on Linux x86-64, Linux ARM64, Raspberry Pi 4/5 with a 64-bit OS, Windows x64 and Windows ARM64. The alert-critical prediction path remains the same deterministic/statistical code used in production.
+Plane Alerts v6.0.1 supports guided and manual self-hosting on Linux x86-64, Linux ARM64, Raspberry Pi 4/5 with a 64-bit OS, Windows x64 and Windows ARM64. The alert-critical prediction path remains the same deterministic/statistical code used in production.
 
 ## Recommended: guided stable-release installer
 
@@ -162,7 +162,7 @@ Do not interpret missing ADS-B coverage as proof that a route did or did not occ
 
 Before a version upgrade, back up normal application storage and persistent local data. Keep `.env` and local receiver configuration separately; do not put secrets into backups intended for sharing.
 
-For upgrades from the previous published community stable v5.5.3 to the v6.0.0 community candidate, keep the verified pre-upgrade MongoDB backup until the cumulative operational-storage migrations report verified export counts and the application is production-healthy. The file archive is additive evidence; normal application data remains in MongoDB.
+For upgrades from the previous published community stable v5.5.3 to the v6.0.1 release, keep the verified pre-upgrade MongoDB backup until the cumulative operational-storage migrations report verified export counts and the application is production-healthy. The file archive is additive evidence; normal application data remains in MongoDB.
 
 The guided updater discovers only the newest stable semantic GitHub release, refuses dirty tracked source changes, and validates the target with offline and live doctor checks. Before changing code it backs up `.env`, installation metadata, setup checkpoint and (when SQLite is selected) the SQLite database. If validation or final state recording fails, it restores the previous code commit and those backed-up local files. It never follows `main` as the installed stable version.
 
@@ -178,7 +178,7 @@ docker compose run --rm plane-alerts planealerts doctor --offline
 docker compose up -d
 ```
 
-The previous published community stable before the v6.0.0 candidate is v5.5.3. The v5.8.8 identifier is an application rollback reference, not a published community stable tag. The guided updater must restore the previously installed verified commit rather than assuming an unpublished tag exists. Do not assume that checking out older code reverses a completed data migration. If rolling back across the v5.6.x operational-storage migrations, restore the matching pre-upgrade Mongo backup and preserve the persistent-volume route, notification and Prediction Lab data. Never overwrite newer normal user/configuration data casually.
+The previous published immutable community stable tag before `v6.0.1` is `v5.5.3` (`9634344aaa81ec65fababe6c42842a55eafbed5b`), and the last confirmed operational Railway deployment SHA before `v6.0.1` is `1a7a88a733952cb30940503d7aa20672887b3c38`. The guided updater restores the previously installed verified commit rather than assuming an unpublished tag exists. Do not assume that checking out older code reverses a completed data migration. If rolling back across the v5.6.x operational-storage migrations, restore the matching pre-upgrade Mongo backup and preserve the persistent-volume route, notification and Prediction Lab data. Never overwrite newer normal user/configuration data casually.
 
 ## Reporting a problem
 

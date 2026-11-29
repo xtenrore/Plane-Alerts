@@ -41,6 +41,7 @@ from app.bot.keyboards import (
     CB_DONE,
     CB_FB_DISLIKE_PREFIX,
     CB_FB_LIKE_PREFIX,
+    CB_FB_V6_PREFIX,
     CB_REMOVE_CUSTOM_PREFIX,
     CB_SKIP_LOCATION,
     CB_TOGGLE_TYPE_PREFIX,
@@ -292,7 +293,11 @@ async def cb_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         await _on_add_custom(update, user.id)
     elif data == CB_SKIP_LOCATION:
         await _on_skip_location(update, user.id)
-    elif data.startswith(CB_FB_LIKE_PREFIX) or data.startswith(CB_FB_DISLIKE_PREFIX):
+    elif (
+        data.startswith(CB_FB_LIKE_PREFIX)
+        or data.startswith(CB_FB_DISLIKE_PREFIX)
+        or data.startswith(CB_FB_V6_PREFIX)
+    ):
         await handle_feedback_callback(update)
 
 

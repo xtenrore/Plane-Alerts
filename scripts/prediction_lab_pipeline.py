@@ -73,49 +73,67 @@ def _require_stage(path: Path, stage: str) -> None:
         raise ValueError(f"Expected case under {stage}: {path}")
 
 
+def _iter_raw_events(source: Path) -> Iterable[dict[str, Any]]:
+    if source.suffix == ".ndjson":
+        for line in source.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            item = json.loads(stripped)
+            if isinstance(item, dict):
+                yield item
+        return
+    yield _load(source)
+
+
 def collect(limit: int) -> int:
-    raw_files = sorted((ROOT / "raw").glob("*/*.json"))
+    raw_files = sorted(
+        [*((ROOT / "raw").glob("*/*.json")), *((ROOT / "raw").glob("*/*.ndjson"))]
+    )
     processed = 0
     last_case = last_event = ""
     for source in raw_files:
         if processed >= limit:
             break
-        event = _load(source)
-        case_id = str(event.get("case_id") or "")
-        event_id = str(event.get("event_id") or "")
-        if not case_id or not event_id:
-            continue
-        day = str(event.get("captured_at") or source.parent.name)[:10]
-        existing = _existing_case(case_id)
-        if existing is not None:
-            case = _load(existing)
-            event_ids = list(case.get("event_ids") or [])
-            if event_id in event_ids:
+        source_digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        for event in _iter_raw_events(source):
+            if processed >= limit:
+                break
+            case_id = str(event.get("case_id") or "")
+            event_id = str(event.get("event_id") or "")
+            if not case_id or not event_id:
                 continue
-            stage = str(case.get("pipeline_stage") or existing.parent.parent.name)
-            if stage != "unchecked":
-                # Reviewed and solved cases are durable history. New raw files
-                # with the same case_id must not silently reopen/recreate them.
-                # A genuine regression needs a distinct case_id.
-                continue
-            event_ids.append(event_id)
-            case["event_ids"] = sorted(event_ids)
-            case["updated_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-            _write(existing, case)
-        else:
-            target = ROOT / "unchecked" / day / f"{case_id}.json"
-            _write(target, {
-                "schema": "plane-alerts-case-v1",
-                "pipeline_stage": "unchecked",
-                "case_id": case_id,
-                "event_ids": [event_id],
-                "first_event_kind": event.get("kind"),
-                "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-                "source_digest": hashlib.sha256(source.read_bytes()).hexdigest(),
-                "review": None,
-            })
-        processed += 1
-        last_case, last_event = case_id, event_id
+            day = str(event.get("captured_at") or source.parent.name)[:10]
+            existing = _existing_case(case_id)
+            if existing is not None:
+                case = _load(existing)
+                event_ids = list(case.get("event_ids") or [])
+                if event_id in event_ids:
+                    continue
+                stage = str(case.get("pipeline_stage") or existing.parent.parent.name)
+                if stage != "unchecked":
+                    # Reviewed and solved cases are durable history. New raw files
+                    # with the same case_id must not silently reopen/recreate them.
+                    # A genuine regression needs a distinct case_id.
+                    continue
+                event_ids.append(event_id)
+                case["event_ids"] = sorted(event_ids)
+                case["updated_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+                _write(existing, case)
+            else:
+                target = ROOT / "unchecked" / day / f"{case_id}.json"
+                _write(target, {
+                    "schema": "plane-alerts-case-v1",
+                    "pipeline_stage": "unchecked",
+                    "case_id": case_id,
+                    "event_ids": [event_id],
+                    "first_event_kind": event.get("kind"),
+                    "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                    "source_digest": source_digest,
+                    "review": None,
+                })
+            processed += 1
+            last_case, last_event = case_id, event_id
     if processed:
         _checkpoint("collector", last_case, last_event, processed)
     return processed

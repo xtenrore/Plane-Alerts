@@ -164,9 +164,19 @@ def predict_trajectory_v43(
     # provider samples (retired external agent seq 140).
     age = max(float(latest.position_age_s or 0.0), max(0.0, effective_now - latest.timestamp))
     cpa_t = max(0.0, cpa_t - age)
+    shifted_all = [replace(point, seconds=point.seconds - age) for point in path]
     if entry_t is not None:
-        entry_t = max(0.0, entry_t - age)
-    path = [replace(point, seconds=point.seconds - age) for point in path if point.seconds >= age]
+        if entry_t > 0.0:
+            from app.intelligence.eta_cpa_v6 import refine_age_aware_radius_entry_s
+
+            entry_t = refine_age_aware_radius_entry_s(
+                shifted_all,
+                alert_radius_km,
+                fallback_entry_s=max(0.0, entry_t - age),
+            )
+        else:
+            entry_t = max(0.0, entry_t - age)
+    path = [point for point in shifted_all if point.seconds >= 0.0]
 
     increasing = base.distance_trend_km_s is not None and base.distance_trend_km_s > 0.002
     # v5.1 deliberately requires an observed in-radius pass before classifying
@@ -185,11 +195,27 @@ def predict_trajectory_v43(
         and closest_h >= min(base.current_distance_km, alert_radius_km * 1.1)
     )
 
-    directly_inside = not base.stale and base.current_distance_km <= float(alert_radius_km)
+    bearing_to_observer = t.bearing_deg(latest.latitude, latest.longitude, user_lat, user_lon)
+    receding_heading = abs(t._angle_delta(float(heading), bearing_to_observer)) > 92.0
+    single_sample_receding = (
+        len(recent) == 1
+        and cpa_t <= 0.0
+        and closest_h >= base.current_distance_km - 1e-6
+        and receding_heading
+    )
+
+    directly_inside = (
+        not base.stale
+        and base.current_distance_km <= float(alert_radius_km)
+        and not single_sample_receding
+    )
     if directly_inside and not already_passed:
         horizontal_enters = True
         turning_away = False
         entry_t = 0.0
+    elif single_sample_receding and base.current_distance_km <= float(alert_radius_km):
+        horizontal_enters = False
+        entry_t = None
 
     # v4.3 owns the midpoint-adjusted production path, so recompute v5.1 3D
     # relevance against that exact path instead of overwriting the core result
@@ -214,6 +240,9 @@ def predict_trajectory_v43(
     elif already_passed:
         state = "Passed"
         reason = "the aircraft was observed inside the configured radius and is now receding from its observed closest point"
+    elif single_sample_receding and base.current_distance_km <= float(alert_radius_km):
+        state = "Moving away"
+        reason = "single cold-start observation inside alert radius is already receding away from observer"
     elif turning_away:
         state = "Turning away"
         reason = "sustained recent turn and distance trend move the aircraft away from the observer"

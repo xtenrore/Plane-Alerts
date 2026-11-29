@@ -33,6 +33,7 @@ LOG_INTERVAL_S = 300.0
 # while the volume remains above the critical reserve.
 ROUTINE_KINDS = {
     "prediction",
+    "diagnostic_v6",
     "sentinel_poll",
     "sentinel_route",
     "next60_shadow",

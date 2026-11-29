@@ -23,6 +23,7 @@ CB_REMOVE_CUSTOM_PREFIX = "rcust:"  # remove custom code
 CB_SKIP_LOCATION = "loc:skip"
 CB_FB_LIKE_PREFIX = "fb:like:"      # followed by notification_id
 CB_FB_DISLIKE_PREFIX = "fb:dis:"    # followed by notification_id
+CB_FB_V6_PREFIX = "fb:v6:"          # followed by <reason>:<notification_id>
 
 
 # ── Keyboards ────────────────────────────────────────────────────────────────
@@ -162,3 +163,39 @@ def notification_feedback_keyboard(notification_id: str) -> InlineKeyboardMarkup
             ]
         ]
     )
+
+
+def diagnostic_feedback_keyboard(notification_id: str) -> InlineKeyboardMarkup:
+    """Structured 5-way Phase 1 user feedback keyboard for diagnosing alert outcomes."""
+    nid = str(notification_id or "")[:24]
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "✈️ Saw it",
+                    callback_data=f"{CB_FB_V6_PREFIX}saw_it:{nid}",
+                ),
+                InlineKeyboardButton(
+                    "⛰️ Terrain blocked",
+                    callback_data=f"{CB_FB_V6_PREFIX}terrain_blocked:{nid}",
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    "☁️ Poor visibility",
+                    callback_data=f"{CB_FB_V6_PREFIX}poor_visibility:{nid}",
+                ),
+                InlineKeyboardButton(
+                    "⏱️ Wrong timing/path",
+                    callback_data=f"{CB_FB_V6_PREFIX}wrong_timing_path:{nid}",
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    "❔ Unsure",
+                    callback_data=f"{CB_FB_V6_PREFIX}unsure:{nid}",
+                ),
+            ],
+        ]
+    )
+

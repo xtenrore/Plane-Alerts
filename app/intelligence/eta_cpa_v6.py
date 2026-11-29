@@ -115,10 +115,14 @@ def refine_age_aware_radius_entry_s(
     if not pts:
         return fallback_entry_s
     radius = float(alert_radius_km)
-    first_h = _finite(getattr(pts[0], "horizontal_km", None))
-    first_t = _finite(getattr(pts[0], "seconds", None))
-    if first_h is not None and first_h <= radius:
-        return max(0.0, float(first_t or 0.0))
+    non_neg = [p for p in pts if (_finite(getattr(p, "seconds", None)) or 0.0) >= 0.0]
+    if non_neg:
+        first_h = _finite(getattr(non_neg[0], "horizontal_km", None))
+        first_t = _finite(getattr(non_neg[0], "seconds", None))
+        # Only snap immediately to first_t if even the preceding pre-age sample was already inside radius
+        first_idx = pts.index(non_neg[0])
+        if first_h is not None and first_h <= radius and first_idx == 0:
+            return max(0.0, float(first_t or 0.0))
 
     for prev_pt, curr_pt in zip(pts, pts[1:]):
         h0 = _finite(getattr(prev_pt, "horizontal_km", None))
@@ -185,6 +189,7 @@ def diagnose_eta_cpa(
     s_spread = _finite(getattr(prediction, "speed_stability_kts", None))
     stale = bool(getattr(prediction, "stale", False)) or effective_age > limit_s
     conf_label = str(getattr(prediction, "confidence", "Uncertain") or "Uncertain")
+    pred_reason = str(getattr(prediction, "reason", "") or "")
 
     speed_km_s = max(0.03, float(speed_kts) * traj.KNOTS_TO_KM_S)
     horizon_s = float(cpa_t or 0.0)
@@ -205,7 +210,7 @@ def diagnose_eta_cpa(
         else None
     )
 
-    eta_available = cpa_t is not None and not stale
+    eta_available = cpa_t is not None and not stale and "single cold-start observation" not in pred_reason
     eta_reliable = bool(
         eta_available
         and conf_label in {"High", "Medium", "Low"}
@@ -214,7 +219,14 @@ def diagnose_eta_cpa(
     )
 
     # Identify primary driver in priority order:
-    if stale or effective_age >= max(8.0, limit_s * 0.70):
+    if "single cold-start observation" in pred_reason:
+        driver = "CHANGING_TRAJECTORY"
+        code = "ETA_SUPPRESSED_SINGLE_SAMPLE_RECEDING"
+        explanation = (
+            "Single cold-start ADS-B sample inside alert radius has receding heading away from observer; "
+            "spurious ETA=0s PHOTO NOW alert withheld pending approach evidence."
+        )
+    elif stale or effective_age >= max(8.0, limit_s * 0.70):
         driver = "OLD_OBSERVATIONS"
         code = "ETA_DRIVER_OBSERVATION_AGE"
         explanation = (

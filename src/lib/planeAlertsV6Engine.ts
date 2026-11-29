@@ -5,10 +5,11 @@
  * `terrain_visibility_v6.py`, `eta_cpa_v6.py`) for unit testing and interactive simulation.
  */
 
-export const VERSION = "6.0.0";
+export const VERSION = "6.0.1";
 export const PREDICTION_VERSION = "5.3-3d-proximity-age-aware";
-export const DEFAULT_PINNED_MAIN_SHA = "e856aa3449d7f509af0b2f853b5c814ab28d0eb5";
-export const ROLLBACK_TARGET_RELEASE = "v5.8.8";
+export const DEFAULT_PINNED_MAIN_SHA = "d53535d95b910538341b724d0b1860d2eb049eef";
+export const ROLLBACK_TARGET_RELEASE = "v5.5.3";
+export const OPERATIONAL_ROLLBACK_SHA = "1a7a88a733952cb30940503d7aa20672887b3c38";
 export const COMMUNITY_ROLLBACK_RELEASE = "v5.5.3";
 
 export const EARTH_RADIUS_M = 6_371_008.8;
@@ -755,9 +756,21 @@ export function evaluateAirportArrivalV6(params: {
     };
   }
 
-  // 3. DEPARTURE
-  if (climbing && airportDistKm <= 45.0 && !destMatches && (bestRw?.departing || airportDistKm <= 18.0)) {
-    evidence.push("climbing_departure_away_from_airport");
+  // 3. DEPARTURE (climbing away from airport or runway takeoff roll / rotation)
+  const runwayTakeoffRoll = Boolean(
+    !destMatches &&
+      !descending &&
+      airportDistKm <= 6.5 &&
+      aglM !== null &&
+      aglM <= 120.0 &&
+      bestRw?.departing &&
+      aircraft.groundSpeedKts >= 80.0,
+  );
+  if (
+    runwayTakeoffRoll ||
+    (climbing && airportDistKm <= 45.0 && !destMatches && (bestRw?.departing || airportDistKm <= 18.0))
+  ) {
+    evidence.push(runwayTakeoffRoll ? "runway_takeoff_roll_departure" : "climbing_departure_away_from_airport");
     return {
       classification: "DEPARTURE",
       matchedAirportIcao: airport.icao,
@@ -774,7 +787,7 @@ export function evaluateAirportArrivalV6(params: {
       observerBeforeAirport: true,
       suppressAlert: false,
       reasonCode: "AIRPORT_ALLOW_DEPARTURE",
-      explanation: `Aircraft is departing and climbing away from ${airport.icao} (runway ${bestRw?.runwayId || "terminal"}); live observer trajectory remains authoritative.`,
+      explanation: `Aircraft is departing from ${airport.icao} (runway ${bestRw?.runwayId || "terminal"}); live observer trajectory remains authoritative.`,
       trackEvidence: evidence,
     };
   }
@@ -803,9 +816,24 @@ export function evaluateAirportArrivalV6(params: {
     };
   }
 
-  // 5. ARRIVAL vs AIRPORT_NEARBY (pass-before-airport protection)
+  // 5. ARRIVAL vs AIRPORT_NEARBY (pass-before-airport protection & glidepath bounds)
+  const glidepathDeg =
+    bestRw && aglM !== null && bestRw.alongKm > 0.1
+      ? (Math.atan2(Math.max(0, aglM), bestRw.alongKm * 1000.0) * 180.0) / Math.PI
+      : null;
+  const realisticGlidepath = glidepathDeg === null || (glidepathDeg >= 1.0 && glidepathDeg <= 6.2);
   const hasRunwayFinal = Boolean(
-    bestRw && (bestRw.alignedFinal || bestRw.alignedIntercept) && descending && (aglM === null || aglM <= 4200.0),
+    bestRw &&
+      descending &&
+      !climbing &&
+      ((destMatches && (bestRw.alignedFinal || bestRw.alignedIntercept) && (aglM === null || aglM <= 4200.0)) ||
+        (!destMatches &&
+          bestRw.alignedFinal &&
+          realisticGlidepath &&
+          aglM !== null &&
+          aglM >= 0.0 &&
+          aglM <= 1250.0 &&
+          bestRw.alongKm <= 18.0)),
   );
   const hasTerminalArrival = Boolean(
     destMatches && airportDistKm <= 180.0 && (descending || (aglM !== null && aglM <= 8500.0)) && !climbing,
