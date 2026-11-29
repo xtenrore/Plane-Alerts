@@ -44,6 +44,9 @@ class MetarObservation:
     visibility_m: float | None = None
     wind_dir_deg: float | None = None
     wind_speed_kt: float | None = None
+    wind_gust_kt: float | None = None
+    temp_c: float | None = None
+    dew_point_c: float | None = None
     clouds: list[CloudLayerCeiling] = field(default_factory=list)
     lowest_ceiling_ft: float | None = None
 
@@ -82,6 +85,14 @@ COVER_FRACTIONS = {
     "OVX": 0.98,
     "VV": 0.98,
 }
+
+
+def seed_cell_sky_cache(latitude: float, longitude: float, snap: CellSkySnapshot, ttl_s: float = 900.0) -> None:
+    """Share a freshly fetched sky snapshot from conditions.py to avoid duplicate Open-Meteo calls."""
+    key = (round(float(latitude), 1), round(float(longitude), 1))
+    _CELL_CACHE[key] = (time.monotonic() + max(60.0, float(ttl_s)), snap)
+    while len(_CELL_CACHE) > 256:
+        _CELL_CACHE.pop(next(iter(_CELL_CACHE)))
 
 
 def _num(v: Any) -> float | None:
@@ -159,6 +170,9 @@ async def fetch_metar_observation(station_icao: str) -> MetarObservation | None:
                     visibility_m=vis_m,
                     wind_dir_deg=_num(item.get("wdir")),
                     wind_speed_kt=_num(item.get("wspd")),
+                    wind_gust_kt=_num(item.get("wgst")),
+                    temp_c=_num(item.get("temp")),
+                    dew_point_c=_num(item.get("dewp")),
                     clouds=clouds,
                     lowest_ceiling_ft=lowest_ceil,
                 )
@@ -172,7 +186,14 @@ async def fetch_metar_observation(station_icao: str) -> MetarObservation | None:
 
 
 async def get_cell_sky_snapshot(latitude: float, longitude: float) -> CellSkySnapshot:
-    """Fetch 0.1°-cell cached multi-layer Open-Meteo sky conditions + nearest METAR."""
+    """Fetch 0.1°-cell cached multi-layer sky conditions + nearest METAR with 429 fallback."""
+    from .open_meteo_guard_v62 import (
+        fetch_fallback_weather,
+        is_open_meteo_rate_limited,
+        record_open_meteo_429,
+        record_open_meteo_ok,
+    )
+
     key = (round(float(latitude), 1), round(float(longitude), 1))
     now = time.monotonic()
     async with _LOCK:
@@ -180,48 +201,72 @@ async def get_cell_sky_snapshot(latitude: float, longitude: float) -> CellSkySna
         if cached and cached[0] > now:
             return cached[1]
 
-    params = {
-        "latitude": key[0],
-        "longitude": key[1],
-        "timezone": "UTC",
-        "current": ",".join([
-            "weather_code",
-            "precipitation",
-            "visibility",
-            "cloud_cover",
-            "cloud_cover_low",
-            "cloud_cover_mid",
-            "cloud_cover_high",
-            "wind_speed_10m",
-            "wind_direction_10m",
-        ]),
-    }
-    station = nearest_metar_station_icao(latitude, longitude)
     snap = CellSkySnapshot()
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(min(6.0, float(settings.photography_http_timeout_seconds)))) as client:
-            om_task = client.get(settings.open_meteo_forecast_url, params=params)
-            metar_task = fetch_metar_observation(station) if station else asyncio.sleep(0, result=None)
-            om_resp, metar_obs = await asyncio.gather(om_task, metar_task, return_exceptions=True)
+    need_fallback = is_open_meteo_rate_limited()
+    station = nearest_metar_station_icao(latitude, longitude)
 
-        if not isinstance(om_resp, Exception) and om_resp.status_code == 200:
-            cur = (om_resp.json() or {}).get("current") or {}
-            wcode = _num(cur.get("weather_code"))
-            snap.weather_code = int(wcode) if wcode is not None else None
-            snap.precipitation_mm = _num(cur.get("precipitation"))
-            snap.visibility_m = _num(cur.get("visibility"))
-            snap.cloud_cover_total_pct = _num(cur.get("cloud_cover"))
-            snap.cloud_cover_low_pct = _num(cur.get("cloud_cover_low"))
-            snap.cloud_cover_mid_pct = _num(cur.get("cloud_cover_mid"))
-            snap.cloud_cover_high_pct = _num(cur.get("cloud_cover_high"))
-            snap.wind_speed_kmh = _num(cur.get("wind_speed_10m"))
-            snap.wind_direction_deg = _num(cur.get("wind_direction_10m"))
-        if isinstance(metar_obs, MetarObservation):
-            snap.metar = metar_obs
-    except Exception as exc:
-        logger.debug("cell_sky_snapshot_failed error=%s", type(exc).__name__)
+    if not need_fallback:
+        params = {
+            "latitude": key[0],
+            "longitude": key[1],
+            "timezone": "UTC",
+            "current": ",".join([
+                "weather_code",
+                "precipitation",
+                "visibility",
+                "cloud_cover",
+                "cloud_cover_low",
+                "cloud_cover_mid",
+                "cloud_cover_high",
+                "wind_speed_10m",
+                "wind_direction_10m",
+            ]),
+        }
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(min(6.0, float(settings.photography_http_timeout_seconds)))) as client:
+                om_task = client.get(settings.open_meteo_forecast_url, params=params)
+                metar_task = fetch_metar_observation(station) if station else asyncio.sleep(0, result=None)
+                om_resp, metar_obs = await asyncio.gather(om_task, metar_task, return_exceptions=True)
 
-    ttl = CELL_WEATHER_TTL_S if (snap.cloud_cover_total_pct is not None or snap.metar is not None) else 60.0
+            if not isinstance(om_resp, Exception) and om_resp.status_code == 200:
+                record_open_meteo_ok()
+                cur = (om_resp.json() or {}).get("current") or {}
+                wcode = _num(cur.get("weather_code"))
+                snap.weather_code = int(wcode) if wcode is not None else None
+                snap.precipitation_mm = _num(cur.get("precipitation"))
+                snap.visibility_m = _num(cur.get("visibility"))
+                snap.cloud_cover_total_pct = _num(cur.get("cloud_cover"))
+                snap.cloud_cover_low_pct = _num(cur.get("cloud_cover_low"))
+                snap.cloud_cover_mid_pct = _num(cur.get("cloud_cover_mid"))
+                snap.cloud_cover_high_pct = _num(cur.get("cloud_cover_high"))
+                snap.wind_speed_kmh = _num(cur.get("wind_speed_10m"))
+                snap.wind_direction_deg = _num(cur.get("wind_direction_10m"))
+            else:
+                if not isinstance(om_resp, Exception) and om_resp.status_code == 429:
+                    record_open_meteo_429(om_resp.headers.get("Retry-After"))
+                need_fallback = True
+            if isinstance(metar_obs, MetarObservation):
+                snap.metar = metar_obs
+        except Exception as exc:
+            logger.debug("cell_sky_snapshot_failed error=%s", type(exc).__name__)
+            need_fallback = True
+
+    if need_fallback:
+        fb = await fetch_fallback_weather(latitude, longitude)
+        if fb.get("sources_ok"):
+            snap.weather_code = fb.get("weather_code")
+            snap.precipitation_mm = fb.get("precipitation_mm")
+            snap.visibility_m = fb.get("visibility_m")
+            snap.cloud_cover_total_pct = fb.get("cloud_cover_pct")
+            snap.cloud_cover_low_pct = fb.get("cloud_cover_low_pct")
+            snap.cloud_cover_mid_pct = fb.get("cloud_cover_mid_pct")
+            snap.cloud_cover_high_pct = fb.get("cloud_cover_high_pct")
+            snap.wind_speed_kmh = fb.get("wind_speed_kmh")
+            snap.wind_direction_deg = fb.get("wind_direction_deg")
+            if isinstance(fb.get("metar"), MetarObservation):
+                snap.metar = fb["metar"]
+
+    ttl = 900.0 if (snap.cloud_cover_total_pct is not None or snap.metar is not None) else 120.0
     async with _LOCK:
         _CELL_CACHE[key] = (time.monotonic() + ttl, snap)
         while len(_CELL_CACHE) > 256:

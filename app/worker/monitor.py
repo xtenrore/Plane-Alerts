@@ -228,9 +228,9 @@ def _watched(prefs: dict) -> set[str]:
 async def _environment(user: dict, ac, pred, spot: dict) -> dict:
     lat = float(user["location"]["latitude"])
     lon = float(user["location"]["longitude"])
-    weather = enrichment.get(("weather", round(lat, 1), round(lon, 1)), lambda: get_current_conditions(lat, lon), ttl=600)
+    weather = enrichment.get(("weather", round(lat, 1), round(lon, 1)), lambda: get_current_conditions(lat, lon), ttl=900)
     weather = weather or WeatherContext(timezone="UTC", source_errors=["Weather refresh pending or unavailable"])
-    sky_snap = enrichment.get(("sky61", round(lat, 1), round(lon, 1)), lambda: get_cell_sky_snapshot(lat, lon), ttl=600)
+    sky_snap = enrichment.get(("sky61", round(lat, 1), round(lon, 1)), lambda: get_cell_sky_snapshot(lat, lon), ttl=900)
     solar = get_solar_context(lat, lon, weather.timezone, subject_latitude=ac.latitude, subject_longitude=ac.longitude)
     atm = estimate_atmosphere(
         temperature_c=weather.temperature_c,
@@ -255,9 +255,9 @@ async def _environment(user: dict, ac, pred, spot: dict) -> dict:
             layers, upper_error = warm_layers, None
         else:
             upper = enrichment.get(
-                ("upper", round(ac_lat * 4) / 4, round(ac_lon * 4) / 4),
+                ("upper", round(ac_lat * 2) / 2, round(ac_lon * 2) / 2),
                 lambda: get_upper_air_profile(ac_lat, ac_lon, ac_alt),
-                ttl=1800,
+                ttl=3600,
             )
             layers, upper_error = upper or ([], "Upper-air refresh pending")
         fl = interpolate_flight_level(layers, ac_alt)

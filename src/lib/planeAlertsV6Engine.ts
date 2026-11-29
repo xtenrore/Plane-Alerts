@@ -5,7 +5,7 @@
  * `terrain_visibility_v6.py`, `eta_cpa_v6.py`) for unit testing and interactive simulation.
  */
 
-export const VERSION = "6.1.0";
+export const VERSION = "6.2.0";
 export const PREDICTION_VERSION = "5.3-3d-proximity-age-aware";
 export const DEFAULT_PINNED_MAIN_SHA = "d53535d95b910538341b724d0b1860d2eb049eef";
 export const ROLLBACK_TARGET_RELEASE = "v5.5.3";
