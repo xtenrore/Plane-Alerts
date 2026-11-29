@@ -22,6 +22,7 @@ from telegram.ext import Application
 from app.admin.auth import DelegatedAdminMiddleware
 from app.admin.routes import router as admin_router
 from app.admin.v36_routes import router as admin_v36_router
+from app.admin.ai_ops_routes_v63 import router as ai_ops_router
 from app.aircraft.api_keys import opensky_key_manager
 from app.aircraft.providers import close_http_client
 from app.bot.handlers import register_handlers
@@ -249,6 +250,7 @@ app.add_middleware(
 app.add_middleware(DelegatedAdminMiddleware)
 app.include_router(admin_router, prefix="/admin", tags=["admin"])
 app.include_router(admin_v36_router, prefix="/admin", tags=["admin-v3.6"])
+app.include_router(ai_ops_router)
 
 
 @app.get("/next60-ui", response_class=HTMLResponse)

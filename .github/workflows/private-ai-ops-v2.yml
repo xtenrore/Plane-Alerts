@@ -1,0 +1,141 @@
+name: Private AI Ops v2 (Triage, Autonomous Fix, Auto-Resume & Daily Backup)
+
+on:
+  schedule:
+    # Auto-resume any paused rate-limited tasks every 30 minutes
+    - cron: "*/30 * * * *"
+    # Scheduled triage + folder optimization every 6 hours
+    - cron: "15 */6 * * *"
+    # Daily portable GitHub backup at 03:00 UTC
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Operation mode: triage | run-task | resume | backup"
+        required: true
+        default: "triage"
+        type: choice
+        options:
+          - triage
+          - run-task
+          - resume
+          - backup
+      task_id:
+        description: "Candidate Task ID (required for run-task, e.g. PL-a1b2c3d4e5f6)"
+        required: false
+        default: ""
+      provider:
+        description: "Preferred AI provider (openrouter, gemini, mistral, groq, cloudflare, zai, cohere)"
+        required: false
+        default: "openrouter"
+      model:
+        description: "Optional model ID override (blank = smartest recommended model for provider)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: private-ai-ops-v2
+  cancel-in-progress: false
+
+jobs:
+  ai-ops:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      ALL_KEYS: ${{ secrets.ALL_KEYS }}
+      TELEGRAM_BOT_TOKEN: ""
+      GEMINI_API_KEY: ""
+      GROQ_API_KEY: ""
+      OPENSKY_CREDENTIALS_JSON: ""
+      LOCAL_ADSB_URL: ""
+    steps:
+      - name: Checkout main application code
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: repo
+
+      - name: Checkout data-only prediction-lab-data branch
+        uses: actions/checkout@v4
+        with:
+          ref: prediction-lab-data
+          path: lab-branch
+          fetch-depth: 5
+          persist-credentials: true
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install runtime dependencies
+        working-directory: repo
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.lock
+
+      - name: Execute Private AI Ops v2 operation
+        working-directory: repo
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE_CRON: ${{ github.event.schedule }}
+          INPUT_MODE: ${{ github.event.inputs.mode }}
+          INPUT_TASK_ID: ${{ github.event.inputs.task_id }}
+          INPUT_PROVIDER: ${{ github.event.inputs.provider }}
+          INPUT_MODEL: ${{ github.event.inputs.model }}
+        run: |
+          set -euo pipefail
+          LAB_ROOT="$(cd ../lab-branch/prediction_lab && pwd)"
+          PROVIDER="${INPUT_PROVIDER:-openrouter}"
+          MODEL="${INPUT_MODEL:-}"
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            MODE="${INPUT_MODE:-triage}"
+          elif [[ "$SCHEDULE_CRON" == "0 3 * * *" ]]; then
+            MODE="backup"
+          elif [[ "$SCHEDULE_CRON" == "15 */6 * * *" ]]; then
+            MODE="triage"
+          else
+            MODE="resume"
+          fi
+
+          echo "Running Private AI Ops v2 mode=${MODE} provider=${PROVIDER}"
+          if [[ "$MODE" == "triage" ]]; then
+            python scripts/private_ai_ops_v2.py triage --lab-root "$LAB_ROOT" --provider "$PROVIDER" --model "$MODEL"
+          elif [[ "$MODE" == "run-task" ]]; then
+            if [[ -z "${INPUT_TASK_ID:-}" ]]; then
+              echo "::error::task_id is required when mode=run-task"
+              exit 1
+            fi
+            python scripts/private_ai_ops_v2.py run-task --lab-root "$LAB_ROOT" --task-id "$INPUT_TASK_ID" --provider "$PROVIDER" --model "$MODEL" --run-pytest
+          elif [[ "$MODE" == "resume" ]]; then
+            python scripts/private_ai_ops_v2.py resume --lab-root "$LAB_ROOT" --run-pytest
+          elif [[ "$MODE" == "backup" ]]; then
+            python scripts/private_ai_ops_v2.py backup --lab-root "$LAB_ROOT"
+          fi
+
+      - name: Commit & push updated Prediction Lab state to prediction-lab-data
+        working-directory: lab-branch
+        run: |
+          set -euo pipefail
+          git config user.name "plane-alerts-ai-ops"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A prediction_lab
+          if git diff --cached --quiet; then
+            echo "No Prediction Lab state changes to commit."
+            exit 0
+          fi
+          git commit -m "Private AI Ops v2: update triage queue, task checkpoints & backups"
+          for attempt in 1 2 3; do
+            if git push origin HEAD:prediction-lab-data; then
+              echo "Pushed Private AI Ops v2 updates to prediction-lab-data."
+              exit 0
+            fi
+            git pull --rebase origin prediction-lab-data
+          done
+          echo "::error::Failed to push Private AI Ops v2 updates after 3 rebase attempts."
+          exit 1
