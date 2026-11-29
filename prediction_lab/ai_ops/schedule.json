@@ -1,11 +1,11 @@
 {
   "auto_route_enabled": true,
-  "auto_route_max_concurrency": 3,
+  "auto_route_max_concurrency": 6,
   "auto_triage_enabled": true,
   "auto_triage_model": "gemini-4-hydrogen",
   "auto_triage_provider": "gemini",
   "auto_triage_time": "00:00",
   "auto_triage_tz_offset": "+03:00",
   "schema": "plane-alerts-ai-ops-schedule-v2",
-  "updated_at": "2026-11-29T16:55:09+00:00"
+  "updated_at": "2026-11-29T16:55:32+00:00"
 }
