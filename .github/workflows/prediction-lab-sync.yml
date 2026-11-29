@@ -52,7 +52,57 @@ jobs:
             echo "::error::Missing Railway project token."
             exit 1
           fi
-          railway variable list --project "$PROJECT_ID" --environment "$ENVIRONMENT_ID" --service "$MAIN_SERVICE_ID" --json > /tmp/plane-alerts-variables.json
+          if ! railway variable list --project "$PROJECT_ID" --environment "$ENVIRONMENT_ID" --service "$MAIN_SERVICE_ID" --json > /tmp/plane-alerts-variables.json 2>/dev/null; then
+            python - <<'PY'
+          import json, os, pathlib, urllib.request
+
+          tok = (os.environ.get("RAILWAY_TOKEN") or "").strip()
+          pref_p, pref_e, pref_s = os.environ["PROJECT_ID"], os.environ["ENVIRONMENT_ID"], os.environ["MAIN_SERVICE_ID"]
+
+          def gql(mode, query, variables=None):
+              hdrs = {"Content-Type": "application/json", "User-Agent": "plane-alerts-sync/6.0.1"}
+              hdrs["Project-Access-Token" if mode == "project" else "Authorization"] = tok if mode == "project" else f"Bearer {tok}"
+              req = urllib.request.Request(
+                  "https://backboard.railway.com/graphql/v2",
+                  data=json.dumps({"query": query, "variables": variables or {}}).encode(),
+                  headers=hdrs,
+                  method="POST",
+              )
+              with urllib.request.urlopen(req, timeout=25) as r:
+                  body = json.loads(r.read().decode())
+              if body.get("errors"):
+                  raise RuntimeError(str(body["errors"]))
+              return body.get("data") or {}
+
+          resolved = None
+          try:
+              projs = [e["node"] for e in (gql("api", "query{projects{edges{node{id name environments{edges{node{id name}}}services{edges{node{id name}}}}}}}").get("projects") or {}).get("edges", []) if e.get("node")]
+              p = next((x for x in projs if x["id"] == pref_p), None) or next((x for x in projs if "ai-ops" not in x["name"].lower()), None)
+              if p:
+                  envs = [e["node"] for e in (p.get("environments") or {}).get("edges", []) if e.get("node")]
+                  svcs = [s["node"] for s in (p.get("services") or {}).get("edges", []) if s.get("node") and "ai-ops" not in s["name"].lower()]
+                  ev = next((x for x in envs if x["id"] == pref_e or x["name"].lower() == "production"), envs[0] if envs else None)
+                  sv = next((x for x in svcs if x["id"] == pref_s or "plane" in x["name"].lower()), svcs[0] if svcs else None)
+                  if ev and sv:
+                      resolved = ("api", p["id"], ev["id"], sv["id"])
+          except Exception:
+              pass
+          if resolved is None:
+              pt = gql("project", "query{projectToken{projectId environmentId}}").get("projectToken") or {}
+              pdata = gql("project", "query($id:String!){project(id:$id){services{edges{node{id name}}}}}", {"id": pt["projectId"]}).get("project") or {}
+              svcs = [s["node"] for s in (pdata.get("services") or {}).get("edges", []) if s.get("node") and "ai-ops" not in s["name"].lower()]
+              sv = next((x for x in svcs if x["id"] == pref_s or "plane" in x["name"].lower()), svcs[0] if svcs else None)
+              resolved = ("project", pt["projectId"], pt["environmentId"], sv["id"])
+
+          mode, pid, eid, sid = resolved
+          variables = gql(
+              mode,
+              "query($p:String!,$e:String!,$s:String!){variables(projectId:$p,environmentId:$e,serviceId:$s)}",
+              {"p": pid, "e": eid, "s": sid},
+          ).get("variables") or {}
+          pathlib.Path("/tmp/plane-alerts-variables.json").write_text(json.dumps(variables), encoding="utf-8")
+          PY
+          fi
           python - <<'PY'
           import json, pathlib
           data=json.load(open('/tmp/plane-alerts-variables.json'))
