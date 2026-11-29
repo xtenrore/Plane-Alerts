@@ -1,2 +1,0 @@
-# Plane Alerts production dependencies are fully pinned for reproducible installs.
--r requirements.lock

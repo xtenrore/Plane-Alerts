@@ -1,0 +1,15 @@
+{
+  "schema": "plane-alerts-private-ai-ops-queue-v2",
+  "version": "6.3.0",
+  "updated_at": "",
+  "counts": {
+    "total_candidates": 0,
+    "waiting_to_be_fixed": 0,
+    "in_progress": 0,
+    "paused_rate_limit": 0,
+    "fixed": 0,
+    "false_unhelpful": 0,
+    "manual": 0
+  },
+  "candidates": []
+}
