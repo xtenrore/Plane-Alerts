@@ -14,7 +14,7 @@ from urllib.parse import quote
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from app.ai_keys import build_gemini_key_pool
+from app.ai_keys import build_gemini_key_pool, is_model_tier_unavailable
 from app.config import settings
 from app.photography.models import CameraProfile, LensProfile, PhotoRecommendation, PhotographyContext
 
@@ -161,6 +161,14 @@ class GeminiPhotographyEngine:
                 except httpx.HTTPStatusError as exc:
                     last_error = exc
                     status = exc.response.status_code
+                    if is_model_tier_unavailable(status, exc.response.text):
+                        switch_model = True
+                        logger.info(
+                            "Gemini photography model %s unavailable on tier (HTTP %s); trying model fallback",
+                            model_id,
+                            status,
+                        )
+                        break
                     if status in (401, 403, 429):
                         self._keys.mark_http_failure(
                             key_state,

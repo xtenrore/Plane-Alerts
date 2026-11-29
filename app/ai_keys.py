@@ -124,3 +124,31 @@ def build_groq_key_pool() -> RotatingAPIKeyPool:
             ("GROQ_API_KEY", settings.groq_api_key),
         ),
     )
+
+
+def is_model_tier_unavailable(status: int, body_text: str = "") -> bool:
+    """Return True when an HTTP error indicates the *model* is unavailable on this tier
+    (e.g., paid-only `gemini-4-neon` returning `limit: 0` or 403/404 on a free-tier key),
+    so callers switch to the fallback model (`gemini-4-hydrogen`) without cooling down the key.
+    """
+    if status == 404:
+        return True
+    if status not in (403, 429):
+        return False
+    low = (body_text or "").lower()
+    return any(
+        marker in low
+        for marker in (
+            "limit: 0",
+            "limit=0",
+            "free_tier",
+            "free tier",
+            "paid tier",
+            "billing",
+            "not available",
+            "not found",
+            "not supported",
+            "does not have access",
+        )
+    )
+

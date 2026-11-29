@@ -47,15 +47,15 @@ class Settings(BaseSettings):
 
     gemini_api_key: str = ""
     gemini_api_key_2: str = ""
-    gemini_model_primary: str = "gemini-3.5-flash-lite"
-    gemini_model_secondary: str = "gemini-3.5-flash"
+    gemini_model_primary: str = "gemini-4-neon"
+    gemini_model_secondary: str = "gemini-4-hydrogen"
     groq_key: str = ""
     groq_key_2: str = ""
     groq_api_key: str = ""
-    groq_model: str = "llama-3.3-70b-versatile"
+    groq_model: str = "openai/gpt-oss-120b"
 
-    gemini_photo_model: str = "gemini-3.8-flash"
-    gemini_photo_fallback_model: str = "gemini-3.5-flash-lite"
+    gemini_photo_model: str = "gemini-4-neon"
+    gemini_photo_fallback_model: str = "gemini-4-hydrogen"
     gemini_photo_timeout_seconds: float = 30.0
     open_meteo_forecast_url: str = "https://api.open-meteo.com/v1/forecast"
     open_meteo_air_quality_url: str = "https://air-quality-api.open-meteo.com/v1/air-quality"
