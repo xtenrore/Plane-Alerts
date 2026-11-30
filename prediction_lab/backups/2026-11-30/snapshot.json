@@ -4314,7 +4314,7 @@
       "updated_at": "2026-11-29T16:31:13+00:00"
     }
   ],
-  "created_at": "2026-11-30T13:12:15+00:00",
+  "created_at": "2026-11-30T15:48:17+00:00",
   "portable_transfer_note": "All Prediction Lab triage queues, fixed proofs, and task checkpoints live on the GitHub `prediction-lab-data` branch. To transfer to a new Railway account, connect this repository with your GitHub Secrets (`ALL_KEYS`, `ADMIN_PASSWORD`, `TELEGRAM_BOT_TOKEN`, `RAILWAY_API_TOKEN`).",
   "provider_pool_summary": {
     "auto_free_route": [
