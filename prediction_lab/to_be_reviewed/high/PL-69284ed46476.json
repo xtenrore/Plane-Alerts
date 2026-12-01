@@ -1,34 +1,29 @@
 {
-  "created_at": "2026-11-29T16:30:35+00:00",
+  "created_at": "2026-12-01T09:42:30+00:00",
   "false_unhelpful_check": null,
   "fingerprint": "69284ed46476",
   "id": "PL-69284ed46476",
   "kind": "trajectory_changed",
-  "occurrences": 6749,
+  "occurrences": 136,
   "priority": "high",
   "repo_path": "prediction_lab/to_be_reviewed/high/PL-69284ed46476.json",
   "root_cause_hypothesis": "",
   "sample_record": {
     "aircraft_type": "A319",
-    "callsign": "THY8TG",
-    "case_id": "case-016f1b539e74a80f14c8c719",
-    "event_id": "evt-27cbb255575bd2b9c8d361f2ebe2056c",
-    "projected_closest_km": 17.03489225821725
+    "callsign": "THY7BP",
+    "case_id": "case-ba6b42545adecd5a5b42661c",
+    "event_id": "evt-6c5febd94e4386b47c8a50ff5f5bf1eb",
+    "projected_closest_km": 69.95183233069294
   },
   "source_files": [
-    "raw/2026-09-24/bundle-0068be5738ff658f16d116b2-01887.ndjson",
-    "raw/2026-09-24/bundle-051274f72f0af72bbed9e8f3-01984.ndjson",
-    "raw/2026-09-24/bundle-08824f7f1b47c1f428d9488c-01448.ndjson",
-    "raw/2026-09-24/bundle-0f76968d107af8f10417bd78-01814.ndjson",
-    "raw/2026-09-24/bundle-38d5f8b6771c711dcff710bd-02000.ndjson",
-    "raw/2026-09-24/bundle-538f9ba87d746fa644d463e1-02000.ndjson",
-    "raw/2026-09-24/bundle-715b98239c9c75a17a50e4dc-01971.ndjson",
-    "raw/2026-09-24/bundle-c1e79c3b8ba6f78f25dd0d4c-01656.ndjson",
-    "raw/2026-09-24/bundle-e2264ec3aec6fbaf308c24eb-00424.ndjson",
-    "raw/2026-09-24/evt-00bd2fc4e6d5e7a6653198f31014b7e0.json"
+    "raw/2026-11-30/bundle-93205782aa4c16e17637fa71-01651.ndjson",
+    "raw/2026-11-30/bundle-a35834e7b15f522c9e503185-01797.ndjson",
+    "raw/2026-11-30/bundle-a3e3fed77c1e49b3038a575f-01768.ndjson",
+    "raw/2026-11-30/bundle-acafdb035bfdb1031456367b-01685.ndjson",
+    "raw/2026-11-30/bundle-df6b1aafc14e6bec9461899a-01711.ndjson"
   ],
   "status": "waiting",
   "suspected_files": [],
-  "title": "Trajectory shift (ETA/CPA drift): THY8TG",
-  "updated_at": "2026-11-29T16:30:35+00:00"
+  "title": "Trajectory shift (ETA/CPA drift): THY7BP",
+  "updated_at": "2026-12-01T09:42:30+00:00"
 }

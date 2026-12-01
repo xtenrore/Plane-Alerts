@@ -1,34 +1,27 @@
 {
-  "created_at": "2026-11-29T16:30:36+00:00",
+  "created_at": "2026-12-01T09:42:30+00:00",
   "false_unhelpful_check": null,
   "fingerprint": "8de907ddd637",
   "id": "PL-8de907ddd637",
   "kind": "trajectory_changed",
-  "occurrences": 3681,
+  "occurrences": 81,
   "priority": "high",
   "repo_path": "prediction_lab/to_be_reviewed/high/PL-8de907ddd637.json",
   "root_cause_hypothesis": "",
   "sample_record": {
     "aircraft_type": "A388",
-    "callsign": "UAE4",
-    "case_id": "case-81bfc8a7de92682ffe05bc69",
-    "event_id": "evt-6ccf3a013aba58d55d7419931f969b58",
-    "projected_closest_km": 57.4853546021236
+    "callsign": "UAE19",
+    "case_id": "case-27a47e46a75dc122149a8736",
+    "event_id": "evt-8f42a4da1e98b2da93bc16131617e8ae",
+    "projected_closest_km": 96.13187595426963
   },
   "source_files": [
-    "raw/2026-09-24/bundle-38d5f8b6771c711dcff710bd-02000.ndjson",
-    "raw/2026-09-24/evt-03db38f71d0d51cbaf4059ce9ebc3823.json",
-    "raw/2026-09-24/evt-0e48055bd2f2d2fdc1ee082b03ab4942.json",
-    "raw/2026-09-24/evt-1445b1cf5bba7f94cf00a5373c6d3b00.json",
-    "raw/2026-09-24/evt-21de1495dca7a1fe0f6e0342ea4ba31f.json",
-    "raw/2026-09-24/evt-222cff9e7e9673bc6db004083439223e.json",
-    "raw/2026-09-24/evt-23c82bd76e1fbc6f8ff5c22cfb34a8a1.json",
-    "raw/2026-09-25/bundle-3691d1ad6f416ca3fa9fb4c6-01950.ndjson",
-    "raw/2026-09-25/bundle-bcc06b1c3f1b8383c80e677f-02000.ndjson",
-    "raw/2026-09-25/bundle-d90baf9aada368e9706fecf6-01960.ndjson"
+    "raw/2026-11-30/bundle-93205782aa4c16e17637fa71-01651.ndjson",
+    "raw/2026-11-30/bundle-a3e3fed77c1e49b3038a575f-01768.ndjson",
+    "raw/2026-11-30/bundle-df6b1aafc14e6bec9461899a-01711.ndjson"
   ],
   "status": "waiting",
   "suspected_files": [],
-  "title": "Trajectory shift (ETA/CPA drift): UAE4",
-  "updated_at": "2026-11-29T16:30:36+00:00"
+  "title": "Trajectory shift (ETA/CPA drift): UAE19",
+  "updated_at": "2026-12-01T09:42:30+00:00"
 }

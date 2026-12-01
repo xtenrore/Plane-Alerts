@@ -1,34 +1,29 @@
 {
-  "created_at": "2026-11-29T16:31:09+00:00",
+  "created_at": "2026-12-01T09:42:29+00:00",
   "false_unhelpful_check": null,
   "fingerprint": "ee5f77251dd9",
   "id": "PL-ee5f77251dd9",
   "kind": "trajectory_changed",
-  "occurrences": 58,
+  "occurrences": 19,
   "priority": "high",
   "repo_path": "prediction_lab/to_be_reviewed/high/PL-ee5f77251dd9.json",
   "root_cause_hypothesis": "",
   "sample_record": {
     "aircraft_type": "GND",
-    "callsign": "",
-    "case_id": "case-ec08d0afb68ba406e2c58eb9",
-    "event_id": "evt-0003164520ca0fb069e01ab53f41e990",
-    "projected_closest_km": 15.432496819317498
+    "callsign": "FLL ME4",
+    "case_id": "case-f65e7b5b04d6fc2c5dc71e39",
+    "event_id": "evt-b8561eade88e890f86576af45ea710ff",
+    "projected_closest_km": 15.689687067596443
   },
   "source_files": [
-    "raw/2026-11-29/evt-0003164520ca0fb069e01ab53f41e990.json",
-    "raw/2026-11-29/evt-004994fc6dccadaafb74806e7f31d535.json",
-    "raw/2026-11-29/evt-014416ba85b8f746b6a120b97630dc7b.json",
-    "raw/2026-11-29/evt-062415f34ef3ef59fe12af409db11bc9.json",
-    "raw/2026-11-29/evt-0bd503933f3473a12a4cfae5dcdc7da1.json",
-    "raw/2026-11-29/evt-0f0417d1c92052ccc4ab8ac27a177617.json",
-    "raw/2026-11-29/evt-0f3ff3dcb55ab4a30db6037e9740dbb8.json",
-    "raw/2026-11-29/evt-112d00dc51fb3545fd9af43747c0944f.json",
-    "raw/2026-11-29/evt-1b82fb2153f0b01d48fd3d403fa18c33.json",
-    "raw/2026-11-29/evt-23e120bcca487328c246b87bd3895425.json"
+    "raw/2026-11-30/bundle-5bb54aad8d9cae2b0a105d21-01812.ndjson",
+    "raw/2026-11-30/bundle-85da7cdf01f5e09fb5a3e854-01747.ndjson",
+    "raw/2026-11-30/bundle-93205782aa4c16e17637fa71-01651.ndjson",
+    "raw/2026-11-30/bundle-a35834e7b15f522c9e503185-01797.ndjson",
+    "raw/2026-11-30/bundle-acafdb035bfdb1031456367b-01685.ndjson"
   ],
   "status": "waiting",
   "suspected_files": [],
-  "title": "Trajectory shift (ETA/CPA drift): GND",
-  "updated_at": "2026-11-29T16:31:09+00:00"
+  "title": "Trajectory shift (ETA/CPA drift): FLL ME4",
+  "updated_at": "2026-12-01T09:42:29+00:00"
 }

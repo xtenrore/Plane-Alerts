@@ -1,34 +1,26 @@
 {
-  "created_at": "2026-11-29T16:30:35+00:00",
+  "created_at": "2026-12-01T09:42:30+00:00",
   "false_unhelpful_check": null,
   "fingerprint": "37fe463c018f",
   "id": "PL-37fe463c018f",
   "kind": "trajectory_changed",
-  "occurrences": 1165,
+  "occurrences": 41,
   "priority": "high",
   "repo_path": "prediction_lab/to_be_reviewed/high/PL-37fe463c018f.json",
   "root_cause_hypothesis": "",
   "sample_record": {
     "aircraft_type": "H25B",
     "callsign": "TCALB",
-    "case_id": "case-5645bbaf54bf33f11fa19fd0",
-    "event_id": "evt-73ebb4654afbe32619c5839b60a4ffc5",
-    "projected_closest_km": 50.868426158067386
+    "case_id": "case-4157e75cb314f93524116a2c",
+    "event_id": "evt-6630f8e87dd49cfd1c889ccfca5bbe25",
+    "projected_closest_km": 6.429389872121301
   },
   "source_files": [
-    "raw/2026-09-24/bundle-051274f72f0af72bbed9e8f3-01984.ndjson",
-    "raw/2026-09-24/evt-07bfee1db4c9e6e2c962581e405332dd.json",
-    "raw/2026-09-24/evt-0c25ed7d9ef778c3849316bd4f7a4013.json",
-    "raw/2026-09-24/evt-0c77a0bfe632e2dbf8f16a0b6b59a4f8.json",
-    "raw/2026-09-24/evt-13e57511c0e644904233f10edceee812.json",
-    "raw/2026-09-25/bundle-5e4edf2814449a892c23ab41-02000.ndjson",
-    "raw/2026-09-25/bundle-7ad78dc6053da1fe0fa99b64-02000.ndjson",
-    "raw/2026-09-25/bundle-9e62530c4c25c802f7f3e083-02000.ndjson",
-    "raw/2026-09-25/bundle-bcc06b1c3f1b8383c80e677f-02000.ndjson",
-    "raw/2026-09-25/evt-005633fd4d79d732402b3d5b6888d4e6.json"
+    "raw/2026-11-30/bundle-93205782aa4c16e17637fa71-01651.ndjson",
+    "raw/2026-11-30/bundle-df6b1aafc14e6bec9461899a-01711.ndjson"
   ],
   "status": "waiting",
   "suspected_files": [],
   "title": "Trajectory shift (ETA/CPA drift): TCALB",
-  "updated_at": "2026-11-29T16:30:35+00:00"
+  "updated_at": "2026-12-01T09:42:30+00:00"
 }

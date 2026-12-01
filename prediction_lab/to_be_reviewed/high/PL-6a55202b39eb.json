@@ -1,34 +1,26 @@
 {
-  "created_at": "2026-11-29T16:30:37+00:00",
+  "created_at": "2026-12-01T09:42:30+00:00",
   "false_unhelpful_check": null,
   "fingerprint": "6a55202b39eb",
   "id": "PL-6a55202b39eb",
   "kind": "trajectory_changed",
-  "occurrences": 819,
+  "occurrences": 41,
   "priority": "high",
   "repo_path": "prediction_lab/to_be_reviewed/high/PL-6a55202b39eb.json",
   "root_cause_hypothesis": "",
   "sample_record": {
     "aircraft_type": "B735",
-    "callsign": "CPN7902",
-    "case_id": "case-aecb7534cd42688c17837583",
-    "event_id": "evt-3e456b750b7b6a489842d11cf02b64cd",
-    "projected_closest_km": 58.71912823768224
+    "callsign": "SYR445",
+    "case_id": "case-981c554f9f449dbec0325876",
+    "event_id": "evt-90f32a7af18928c71d32496c6579b002",
+    "projected_closest_km": 17.447766981364467
   },
   "source_files": [
-    "raw/2026-09-25/bundle-9e62530c4c25c802f7f3e083-02000.ndjson",
-    "raw/2026-09-25/evt-0246c81b8bf1233275c2ef33a7ec990b.json",
-    "raw/2026-09-25/evt-1c7febc663f9b63ec39449eba3e30051.json",
-    "raw/2026-09-25/evt-21a09ffbc29e9fd6bb4bc07c332287c1.json",
-    "raw/2026-09-25/evt-256d629df1f1e1c2912ba31386358129.json",
-    "raw/2026-09-25/evt-2aa60285ad767165f3b71ce84c1c1f89.json",
-    "raw/2026-09-25/evt-2c91190c77552ee326a4964c91cf8ebf.json",
-    "raw/2026-09-25/evt-2e20ab428cade3d28ff87ce9149def00.json",
-    "raw/2026-09-25/evt-30b6be9439a74e0337a9d5b45b9fae92.json",
-    "raw/2026-09-25/evt-31c1faba2c83f2c0b054b558112fba61.json"
+    "raw/2026-11-30/bundle-93205782aa4c16e17637fa71-01651.ndjson",
+    "raw/2026-11-30/bundle-acafdb035bfdb1031456367b-01685.ndjson"
   ],
   "status": "waiting",
   "suspected_files": [],
-  "title": "Trajectory shift (ETA/CPA drift): CPN7902",
-  "updated_at": "2026-11-29T16:30:37+00:00"
+  "title": "Trajectory shift (ETA/CPA drift): SYR445",
+  "updated_at": "2026-12-01T09:42:30+00:00"
 }

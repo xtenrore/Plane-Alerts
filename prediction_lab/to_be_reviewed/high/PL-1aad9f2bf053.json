@@ -1,34 +1,25 @@
 {
-  "created_at": "2026-11-29T16:30:38+00:00",
+  "created_at": "2026-12-01T09:42:30+00:00",
   "false_unhelpful_check": null,
   "fingerprint": "1aad9f2bf053",
   "id": "PL-1aad9f2bf053",
   "kind": "trajectory_changed",
-  "occurrences": 277,
+  "occurrences": 28,
   "priority": "high",
   "repo_path": "prediction_lab/to_be_reviewed/high/PL-1aad9f2bf053.json",
   "root_cause_hypothesis": "",
   "sample_record": {
     "aircraft_type": "F900",
-    "callsign": "RRR1269",
-    "case_id": "case-86b0dad5591227486794b7b1",
-    "event_id": "evt-0305200f73a63e762079961e6a67f644",
-    "projected_closest_km": 24.18405013018336
+    "callsign": "CPI309",
+    "case_id": "case-a24580242cae6a1a2bcfc255",
+    "event_id": "evt-68bce284f1e65e99989e8f6b6c01d30f",
+    "projected_closest_km": 4.854982640256723
   },
   "source_files": [
-    "raw/2026-09-25/evt-0305200f73a63e762079961e6a67f644.json",
-    "raw/2026-09-25/evt-0680a93d96941dac6c0b8b1ef9b215d4.json",
-    "raw/2026-09-25/evt-091285497af54e0c9928357cb47645be.json",
-    "raw/2026-09-25/evt-0cc919b5dad7aa6cecfcdea146fe2431.json",
-    "raw/2026-09-25/evt-17400c185c2a14b91ce70913889c9e65.json",
-    "raw/2026-09-25/evt-1a9eb1a209aa21a71697b19ef23f0e18.json",
-    "raw/2026-09-25/evt-2e30eb945a1a98de8257742511cdf01e.json",
-    "raw/2026-09-25/evt-358ed01e09fb1428f81f3807a82e355a.json",
-    "raw/2026-09-25/evt-390380b7329535475c0f9606e127c534.json",
-    "raw/2026-09-25/evt-40731a681b3b607b93b65acc5bfe154c.json"
+    "raw/2026-11-30/bundle-93205782aa4c16e17637fa71-01651.ndjson"
   ],
   "status": "waiting",
   "suspected_files": [],
-  "title": "Trajectory shift (ETA/CPA drift): RRR1269",
-  "updated_at": "2026-11-29T16:30:38+00:00"
+  "title": "Trajectory shift (ETA/CPA drift): CPI309",
+  "updated_at": "2026-12-01T09:42:30+00:00"
 }

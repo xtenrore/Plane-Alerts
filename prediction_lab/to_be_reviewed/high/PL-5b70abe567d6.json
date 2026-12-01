@@ -1,34 +1,30 @@
 {
-  "created_at": "2026-11-29T16:30:35+00:00",
+  "created_at": "2026-12-01T09:42:29+00:00",
   "false_unhelpful_check": null,
   "fingerprint": "5b70abe567d6",
   "id": "PL-5b70abe567d6",
   "kind": "trajectory_changed",
-  "occurrences": 3745,
+  "occurrences": 180,
   "priority": "high",
   "repo_path": "prediction_lab/to_be_reviewed/high/PL-5b70abe567d6.json",
   "root_cause_hypothesis": "",
   "sample_record": {
     "aircraft_type": "B39M",
-    "callsign": "THY3250",
-    "case_id": "case-cea3da687157d4fe09939a43",
-    "event_id": "evt-7e08a19c2aa4c981fdc0a4d6ef8509b8",
-    "projected_closest_km": 49.456802473184226
+    "callsign": "THY121",
+    "case_id": "case-e4f693246c4ae3ac80b978f9",
+    "event_id": "evt-7660110525f2f2f2bdac47e7c53123f8",
+    "projected_closest_km": 25.88006502533423
   },
   "source_files": [
-    "raw/2026-09-24/bundle-0068be5738ff658f16d116b2-01887.ndjson",
-    "raw/2026-09-24/bundle-066fe5d243ff846d987b7ad0-01945.ndjson",
-    "raw/2026-09-24/bundle-0f76968d107af8f10417bd78-01814.ndjson",
-    "raw/2026-09-24/bundle-38d5f8b6771c711dcff710bd-02000.ndjson",
-    "raw/2026-09-24/bundle-538f9ba87d746fa644d463e1-02000.ndjson",
-    "raw/2026-09-24/bundle-69130295047be428a04e4f77-01995.ndjson",
-    "raw/2026-09-24/evt-00ad2a3527207b83918a5f8a49908067.json",
-    "raw/2026-09-24/evt-00cc36759e1cb1de2bd5d94f2dceaf56.json",
-    "raw/2026-09-24/evt-081deff8d2029bd373a272c29a3e8441.json",
-    "raw/2026-09-24/evt-082f180727beb2664d52595e6887cad0.json"
+    "raw/2026-11-30/bundle-5bb54aad8d9cae2b0a105d21-01812.ndjson",
+    "raw/2026-11-30/bundle-85da7cdf01f5e09fb5a3e854-01747.ndjson",
+    "raw/2026-11-30/bundle-93205782aa4c16e17637fa71-01651.ndjson",
+    "raw/2026-11-30/bundle-a3e3fed77c1e49b3038a575f-01768.ndjson",
+    "raw/2026-11-30/bundle-acafdb035bfdb1031456367b-01685.ndjson",
+    "raw/2026-11-30/bundle-df6b1aafc14e6bec9461899a-01711.ndjson"
   ],
   "status": "waiting",
   "suspected_files": [],
-  "title": "Trajectory shift (ETA/CPA drift): THY3250",
-  "updated_at": "2026-11-29T16:30:35+00:00"
+  "title": "Trajectory shift (ETA/CPA drift): THY121",
+  "updated_at": "2026-12-01T09:42:29+00:00"
 }

@@ -1,34 +1,28 @@
 {
-  "created_at": "2026-11-29T16:30:35+00:00",
+  "created_at": "2026-12-01T09:42:29+00:00",
   "false_unhelpful_check": null,
   "fingerprint": "61d6ff05f79f",
   "id": "PL-61d6ff05f79f",
   "kind": "trajectory_changed",
-  "occurrences": 2350,
+  "occurrences": 76,
   "priority": "high",
   "repo_path": "prediction_lab/to_be_reviewed/high/PL-61d6ff05f79f.json",
   "root_cause_hypothesis": "",
   "sample_record": {
     "aircraft_type": "A310",
-    "callsign": "THY6475",
-    "case_id": "case-01efd37efce0ee12c8de2406",
-    "event_id": "evt-432682330b56a9e983852f796ea26ebf",
-    "projected_closest_km": 26.618437536920155
+    "callsign": "AXV9215",
+    "case_id": "case-b7b8efe9f13ef84442f1551c",
+    "event_id": "evt-2bc3649093d0ed9c6e29737ec2cad3ae",
+    "projected_closest_km": 33.04787751408972
   },
   "source_files": [
-    "raw/2026-09-24/bundle-0f76968d107af8f10417bd78-01814.ndjson",
-    "raw/2026-09-24/bundle-538f9ba87d746fa644d463e1-02000.ndjson",
-    "raw/2026-09-24/bundle-c1e79c3b8ba6f78f25dd0d4c-01656.ndjson",
-    "raw/2026-09-24/bundle-e2264ec3aec6fbaf308c24eb-00424.ndjson",
-    "raw/2026-09-24/evt-075e94d67918747740098ef9ff41ba30.json",
-    "raw/2026-09-24/evt-07b8039e7e2d2b41af949107c5eb7c06.json",
-    "raw/2026-09-24/evt-0c18c2eb0bb6f9259e6c651b69413716.json",
-    "raw/2026-09-24/evt-0c6766b23ac6856d653db2282a57fcd9.json",
-    "raw/2026-09-24/evt-11e81edfc99bf2baed2238fd926cfd44.json",
-    "raw/2026-09-24/evt-1a9292dd005ffd923275154d1dbf578c.json"
+    "raw/2026-11-30/bundle-5bb54aad8d9cae2b0a105d21-01812.ndjson",
+    "raw/2026-11-30/bundle-85da7cdf01f5e09fb5a3e854-01747.ndjson",
+    "raw/2026-11-30/bundle-a35834e7b15f522c9e503185-01797.ndjson",
+    "raw/2026-11-30/bundle-acafdb035bfdb1031456367b-01685.ndjson"
   ],
   "status": "waiting",
   "suspected_files": [],
-  "title": "Trajectory shift (ETA/CPA drift): THY6475",
-  "updated_at": "2026-11-29T16:30:35+00:00"
+  "title": "Trajectory shift (ETA/CPA drift): AXV9215",
+  "updated_at": "2026-12-01T09:42:29+00:00"
 }

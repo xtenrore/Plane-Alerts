@@ -1,34 +1,31 @@
 {
-  "created_at": "2026-11-29T16:30:35+00:00",
+  "created_at": "2026-12-01T09:42:29+00:00",
   "false_unhelpful_check": null,
   "fingerprint": "85726b020c5b",
   "id": "PL-85726b020c5b",
   "kind": "trajectory_changed",
-  "occurrences": 40131,
+  "occurrences": 607,
   "priority": "high",
   "repo_path": "prediction_lab/to_be_reviewed/high/PL-85726b020c5b.json",
   "root_cause_hypothesis": "",
   "sample_record": {
     "aircraft_type": "A320",
-    "callsign": "",
-    "case_id": "case-3bac08654bd3294a1bbc72c4",
-    "event_id": "evt-b9ca197ab0cf361f42cbb06ee3a1fdf1",
-    "projected_closest_km": 20.922592834795637
+    "callsign": "THY2FW",
+    "case_id": "case-2ac07c6f897a797accc5100c",
+    "event_id": "evt-9c578f3fc3220dd28266915b785eb3fe",
+    "projected_closest_km": 20.61363582630359
   },
   "source_files": [
-    "raw/2026-09-24/bundle-0068be5738ff658f16d116b2-01887.ndjson",
-    "raw/2026-09-24/bundle-051274f72f0af72bbed9e8f3-01984.ndjson",
-    "raw/2026-09-24/bundle-066fe5d243ff846d987b7ad0-01945.ndjson",
-    "raw/2026-09-24/bundle-08824f7f1b47c1f428d9488c-01448.ndjson",
-    "raw/2026-09-24/bundle-0f76968d107af8f10417bd78-01814.ndjson",
-    "raw/2026-09-24/bundle-38d5f8b6771c711dcff710bd-02000.ndjson",
-    "raw/2026-09-24/bundle-538f9ba87d746fa644d463e1-02000.ndjson",
-    "raw/2026-09-24/bundle-69130295047be428a04e4f77-01995.ndjson",
-    "raw/2026-09-24/bundle-715b98239c9c75a17a50e4dc-01971.ndjson",
-    "raw/2026-09-24/bundle-a8613cf27f5a779d61f4808b-00651.ndjson"
+    "raw/2026-11-30/bundle-5bb54aad8d9cae2b0a105d21-01812.ndjson",
+    "raw/2026-11-30/bundle-85da7cdf01f5e09fb5a3e854-01747.ndjson",
+    "raw/2026-11-30/bundle-93205782aa4c16e17637fa71-01651.ndjson",
+    "raw/2026-11-30/bundle-a35834e7b15f522c9e503185-01797.ndjson",
+    "raw/2026-11-30/bundle-a3e3fed77c1e49b3038a575f-01768.ndjson",
+    "raw/2026-11-30/bundle-acafdb035bfdb1031456367b-01685.ndjson",
+    "raw/2026-11-30/bundle-df6b1aafc14e6bec9461899a-01711.ndjson"
   ],
   "status": "waiting",
   "suspected_files": [],
-  "title": "Trajectory shift (ETA/CPA drift): A320",
-  "updated_at": "2026-11-29T16:30:35+00:00"
+  "title": "Trajectory shift (ETA/CPA drift): THY2FW",
+  "updated_at": "2026-12-01T09:42:29+00:00"
 }

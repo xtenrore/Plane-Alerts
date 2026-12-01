@@ -1,34 +1,31 @@
 {
-  "created_at": "2026-11-29T16:30:35+00:00",
+  "created_at": "2026-12-01T09:42:29+00:00",
   "false_unhelpful_check": null,
   "fingerprint": "da0c1a8f67da",
   "id": "PL-da0c1a8f67da",
   "kind": "trajectory_changed",
-  "occurrences": 2907,
+  "occurrences": 372,
   "priority": "high",
   "repo_path": "prediction_lab/to_be_reviewed/high/PL-da0c1a8f67da.json",
   "root_cause_hypothesis": "",
   "sample_record": {
     "aircraft_type": "TWR",
     "callsign": "",
-    "case_id": "case-82d67b6ed8df92d4df2545ab",
-    "event_id": "evt-428389c43b82a6c555f47f2252e63659",
-    "projected_closest_km": 28.189922902123286
+    "case_id": "case-b0d71d62a9b7545268d436c0",
+    "event_id": "evt-6e64e0b815c0ae1df9806a9a4ee17719",
+    "projected_closest_km": 28.168564911985378
   },
   "source_files": [
-    "raw/2026-09-24/bundle-0068be5738ff658f16d116b2-01887.ndjson",
-    "raw/2026-09-24/bundle-051274f72f0af72bbed9e8f3-01984.ndjson",
-    "raw/2026-09-24/bundle-066fe5d243ff846d987b7ad0-01945.ndjson",
-    "raw/2026-09-24/bundle-0f76968d107af8f10417bd78-01814.ndjson",
-    "raw/2026-09-24/bundle-38d5f8b6771c711dcff710bd-02000.ndjson",
-    "raw/2026-09-24/bundle-538f9ba87d746fa644d463e1-02000.ndjson",
-    "raw/2026-09-24/bundle-69130295047be428a04e4f77-01995.ndjson",
-    "raw/2026-09-24/bundle-715b98239c9c75a17a50e4dc-01971.ndjson",
-    "raw/2026-09-24/bundle-e2264ec3aec6fbaf308c24eb-00424.ndjson",
-    "raw/2026-09-24/evt-01577c96241dc712dead4fce0a054234.json"
+    "raw/2026-11-30/bundle-5bb54aad8d9cae2b0a105d21-01812.ndjson",
+    "raw/2026-11-30/bundle-85da7cdf01f5e09fb5a3e854-01747.ndjson",
+    "raw/2026-11-30/bundle-93205782aa4c16e17637fa71-01651.ndjson",
+    "raw/2026-11-30/bundle-a35834e7b15f522c9e503185-01797.ndjson",
+    "raw/2026-11-30/bundle-a3e3fed77c1e49b3038a575f-01768.ndjson",
+    "raw/2026-11-30/bundle-acafdb035bfdb1031456367b-01685.ndjson",
+    "raw/2026-11-30/bundle-df6b1aafc14e6bec9461899a-01711.ndjson"
   ],
   "status": "waiting",
   "suspected_files": [],
   "title": "Trajectory shift (ETA/CPA drift): TWR",
-  "updated_at": "2026-11-29T16:30:35+00:00"
+  "updated_at": "2026-12-01T09:42:29+00:00"
 }
