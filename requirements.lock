@@ -1,4 +1,4 @@
-# Plane Alerts v6.6.0 — Pinned Cross-Platform Dependency Lockfile
+# Plane Alerts v6.7.0 — Pinned Cross-Platform Dependency Lockfile
 annotated-types==0.7.0
 anyio==4.8.0
 astral==3.2

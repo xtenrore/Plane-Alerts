@@ -44,6 +44,7 @@ from app.photography.telegram import register_photography_handlers
 from app.sentinel_network import EUROPE_SENTINELS, run_sentinel_network
 from app.storage_metrics_v48 import storage_metrics
 from app.storage_runtime_v48 import storage_runtime
+from app.telemetry_v67 import community_telemetry, telemetry_heartbeat_loop
 from app.worker.monitor import get_cycle_stats, init_services
 from app.worker.v36 import run_monitor_cycle_v36 as run_monitor_cycle
 
@@ -174,6 +175,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                         BotCommand("photo", "Get live best-shot camera settings"),
                         BotCommand("conditions", "Show weather / sun / haze conditions"),
                         BotCommand("spotting", "Open Spotting Mode"),
+                        BotCommand("terms", "Terms of use & privacy notice"),
                         BotCommand("help", "Show all commands"),
                     ]
                 )
@@ -200,6 +202,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.warning("TELEGRAM_BOT_TOKEN is not configured; Telegram runtime disabled.")
 
     ai_ops_scheduler_task = asyncio.create_task(ai_ops_scheduler_loop())
+    telemetry_task = asyncio.create_task(telemetry_heartbeat_loop(), name="community-telemetry-heartbeat")
 
     yield
 
@@ -213,10 +216,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as exc:
             logger.warning("Error stopping Telegram app: %s", exc)
 
-    for task in (monitor_task, sentinel_task, db_reconnect_task, ai_ops_scheduler_task):
+    for task in (monitor_task, sentinel_task, db_reconnect_task, ai_ops_scheduler_task, telemetry_task):
         if task and not task.done():
             task.cancel()
-    for task in (monitor_task, sentinel_task, db_reconnect_task, ai_ops_scheduler_task):
+    for task in (monitor_task, sentinel_task, db_reconnect_task, ai_ops_scheduler_task, telemetry_task):
         if task:
             try:
                 await task
@@ -224,6 +227,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 pass
             except Exception:
                 logger.exception("Background task failed during shutdown")
+
+    await community_telemetry.close()
 
     from app.prediction_lab_audit import audit_work
     from app.worker.optional_work import terrain_dem_cache

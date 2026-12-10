@@ -2,6 +2,16 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v6.7.0 — Community Telemetry, Terminal Settings CLI, Auto-Update Controls & EULA
+
+- **Fail-Silent Instant Community Telemetry (`app/telemetry_v67.py`):** Enabled by default with zero PII (anonymous random `install_uuid`, coordinates/Telegram IDs/IPs/secrets stripped). Performs non-blocking instant pushes for `trajectory_cancelled`, `trajectory_updated` (with `pre_change_mistake` attribution), and `👎` unhelpful reports (respecting the 3-wrong-markings-in-3-days -> 30-day unhelpful mute while keeping `trajectory_changed` active), plus a 15-minute aggregate summary heartbeat. Uses exponential backoff (`5m -> 15m -> 1h -> 6h -> 24h`) and a bounded FIFO retry outbox (`<= 500` events / `20 MiB`) so an unreachable collector never throws errors or spams logs.
+- **Interactive Terminal Settings CLI & Overnight Auto-Update Controls (`app/settings_cli.py`, `scripts/plane-alerts-settings.sh`, `scripts/community_installer_v55.py`):** Configure `TELEMETRY_ENABLED`, `TELEMETRY_ENDPOINT`, `PLANE_ALERTS_AUTO_UPDATE`, `PLANE_ALERTS_UPDATE_INTERVAL_DAYS` (`1`/`3`/`7`), `PLANE_ALERTS_UPDATE_HOUR`, and `PREDICTION_LAB_MAX_GB` via interactive menu, CLI flags, or `.env` without touching Telegram `/settings`. Scheduled `--update --non-interactive` checks now honor both enable/disable policy and multi-day intervals.
+- **EULA / Terms Disclosure & `/terms` Command (`app/bot/messages.py`, `app/bot/handlers.py`, `app/main.py`):** Added `/terms` with a clear, concise notice of anonymous default telemetry and opt-out instructions. Details: `docs/releases/v6.7.0.md`.
+
+## v6.6.0 — Deep Engine Weak-Points Audit & Prediction Lab Expansion
+
+- **Permanent root-cause fixes** across ETA/CPA/trajectory/turn/3D/geo/history, `v35` failover livelock, custom radii, alert lifecycle, airport go-around/analytic rollout CPA, terrain 429/horizon rings, weather, and Next-60 weak points, plus `app/prediction_lab_v66.py` (pre-change trajectory mistake attribution, immediate `👎` logging with current-engine replay side-clue & 3-strike/3-day -> 30-day unhelpful mute, hourly `.ndjson.gz` compaction + oldest-first FIFO storage governor, and community end-of-day repeated-issue clustering). Details: `docs/releases/v6.6.0.md`.
+
 ## v6.5.0 — Prediction Lab Triage Bug Fixes & Resilience Update
 
 - **12 root-cause fixes** across Sentinel Network provider/region lockstep and fallback, v35 ADS-B polling, data freshness/jitter, `alt_baro="ground"`, trajectory CPA/slant/reasons/confidence, airport runway heading recovery / landing-threshold containment / high-QNH negative baro AGL / `StatisticsError` guard, terrain horizon mask profiles, weather MSL-to-AGL conversion, pending-route confirmation preservation, and camera zero-slant safety. Details: `docs/releases/v6.5.0.md`.

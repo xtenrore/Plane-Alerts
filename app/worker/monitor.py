@@ -931,6 +931,22 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                     pre_change_mistake=mistake_attr,
                     alert_radius_km=radius,
                 )
+                try:
+                    from app.telemetry_v67 import community_telemetry
+
+                    community_telemetry.bump_counter("trajectory_changes")
+                    community_telemetry.emit_background(
+                        kind="trajectory_cancelled",
+                        stable_reason_code="TRAJECTORY_CANCELLED",
+                        pre_change_mistake=mistake_attr,
+                        extra={
+                            "route_suppressed": bool(route_suppressed),
+                            "route_reason": str(route_gate.reason if route_gate else ""),
+                            "alert_radius_km": round(float(radius), 2),
+                        },
+                    )
+                except Exception:
+                    pass
                 logger.info(
                     "approach_alert_cancelled user=%s icao=%s old_cpa=%s new_cpa=%.2f confirmations=%d route_veto=%s",
                     uid,
@@ -1191,8 +1207,30 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                     pre_change_mistake=mistake_attr,
                     alert_radius_km=radius,
                 )
+                try:
+                    from app.telemetry_v67 import community_telemetry
+
+                    community_telemetry.bump_counter("trajectory_changes")
+                    community_telemetry.emit_background(
+                        kind="trajectory_updated",
+                        stable_reason_code="TRAJECTORY_UPDATED",
+                        pre_change_mistake=mistake_attr,
+                        extra={
+                            "stage": str(stage),
+                            "alert_radius_km": round(float(radius), 2),
+                        },
+                    )
+                except Exception:
+                    pass
             except Exception:
                 logger.debug("trajectory_updated_audit_failed user=%s icao=%s", uid, ac.icao24, exc_info=True)
+        elif new_msgid and not active:
+            try:
+                from app.telemetry_v67 import community_telemetry
+
+                community_telemetry.bump_counter("normal_alerts")
+            except Exception:
+                pass
 
         next_notified_eta = pred.time_to_cpa_s if (new_msgid and (not active or changed)) else (old or {}).get("notified_time_to_cpa_s")
         next_notified_hdg = getattr(ac, "heading", None) if (new_msgid and (not active or changed)) else (old or {}).get("notified_heading_deg")
