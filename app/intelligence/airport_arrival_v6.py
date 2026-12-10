@@ -243,24 +243,36 @@ def match_runway_threshold(
 
             rollout_cpa_km: float | None = None
             if observer_lat is not None and observer_lon is not None:
-                # Sample points from current aircraft position to threshold and
-                # through the landing touchdown zone (up to min(1.0 km, 35% of runway)),
-                # avoiding the opposite departure end.
-                sample_distances: list[float] = []
-                for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
-                    p_lat = aircraft_lat + (threshold.latitude - aircraft_lat) * frac
-                    p_lon = aircraft_lon + (threshold.longitude - aircraft_lon) * frac
-                    sample_distances.append(traj.haversine_km(p_lat, p_lon, observer_lat, observer_lon))
+                # Exact analytic point-to-segment distance on (aircraft -> threshold)
+                # and (threshold -> touchdown zone), eliminating 8.75 km discrete gaps!
+                seg_dists = [
+                    _point_to_segment_km(
+                        observer_lat,
+                        observer_lon,
+                        aircraft_lat,
+                        aircraft_lon,
+                        threshold.latitude,
+                        threshold.longitude,
+                    )
+                ]
                 rwy_len_km = traj.haversine_km(
                     threshold.latitude, threshold.longitude, opposite.latitude, opposite.longitude
                 )
                 if rwy_len_km >= 0.2:
                     tdz_frac = min(0.35, 1.0 / rwy_len_km)
-                    for frac in (0.5 * tdz_frac, tdz_frac):
-                        p_lat = threshold.latitude + (opposite.latitude - threshold.latitude) * frac
-                        p_lon = threshold.longitude + (opposite.longitude - threshold.longitude) * frac
-                        sample_distances.append(traj.haversine_km(p_lat, p_lon, observer_lat, observer_lon))
-                rollout_cpa_km = min(sample_distances) if sample_distances else None
+                    tdz_lat = threshold.latitude + (opposite.latitude - threshold.latitude) * tdz_frac
+                    tdz_lon = threshold.longitude + (opposite.longitude - threshold.longitude) * tdz_frac
+                    seg_dists.append(
+                        _point_to_segment_km(
+                            observer_lat,
+                            observer_lon,
+                            threshold.latitude,
+                            threshold.longitude,
+                            tdz_lat,
+                            tdz_lon,
+                        )
+                    )
+                rollout_cpa_km = min(seg_dists) if seg_dists else None
 
             priority = 0 if aligned_final else 1 if aligned_intercept else 2 if departing_from_rw else 3
             score = cross_track_km + 0.04 * heading_delta + 0.02 * dist_to_thresh
@@ -286,6 +298,33 @@ def match_runway_threshold(
     return best_match
 
 
+def _point_to_segment_km(
+    p_lat: float,
+    p_lon: float,
+    a_lat: float,
+    a_lon: float,
+    b_lat: float,
+    b_lon: float,
+) -> float:
+    """Analytic minimum distance (km) from point P to great-circle/tangent segment AB."""
+    mid_lat = math.radians(0.5 * (a_lat + b_lat))
+    cos_lat = max(0.05, math.cos(mid_lat))
+    km_per_lat = 111.32
+    km_per_lon = 111.32 * cos_lat
+    ax, ay = 0.0, 0.0
+    dlon_ab = ((b_lon - a_lon + 180.0) % 360.0) - 180.0
+    dlon_ap = ((p_lon - a_lon + 180.0) % 360.0) - 180.0
+    bx, by = dlon_ab * km_per_lon, (b_lat - a_lat) * km_per_lat
+    px, py = dlon_ap * km_per_lon, (p_lat - a_lat) * km_per_lat
+    seg_len_sq = bx * bx + by * by
+    if seg_len_sq <= 1e-9:
+        return traj.haversine_km(p_lat, p_lon, a_lat, a_lon)
+    frac = max(0.0, min(1.0, (px * bx + py * by) / seg_len_sq))
+    closest_lat = a_lat + frac * (b_lat - a_lat)
+    closest_lon = ((a_lon + frac * dlon_ab + 180.0) % 360.0) - 180.0
+    return traj.haversine_km(p_lat, p_lon, closest_lat, closest_lon)
+
+
 def _airport_closing_rate(
     samples: Sequence[terminal_v47.TerminalSample],
     target_lat: float,
@@ -293,12 +332,18 @@ def _airport_closing_rate(
 ) -> float | None:
     if len(samples) < 2:
         return None
-    oldest = samples[0]
     newest = samples[-1]
-    dt = newest.timestamp - oldest.timestamp
+    # Use the recent window (newest sample >= 6s old, fallback oldest) so a
+    # go-around / climb-out after 90s of inbound approach registers immediately
+    # as diverging (positive rate) instead of still closing!
+    ref = next(
+        (s for s in reversed(samples[:-1]) if newest.timestamp - s.timestamp >= 6.0),
+        samples[0],
+    )
+    dt = newest.timestamp - ref.timestamp
     if dt < 4.0:
         return None
-    d_old = traj.haversine_km(oldest.latitude, oldest.longitude, target_lat, target_lon)
+    d_old = traj.haversine_km(ref.latitude, ref.longitude, target_lat, target_lon)
     d_new = traj.haversine_km(newest.latitude, newest.longitude, target_lat, target_lon)
     return (d_new - d_old) / dt
 
@@ -787,10 +832,17 @@ def evaluate_airport_arrival_v6(
             ),
         )
 
-    # 3. DEPARTURE (climbing away from airport boundary / runway, or runway takeoff roll / rotation)
+    # 3. DEPARTURE (climbing away from airport boundary / runway, or accelerating runway takeoff roll)
+    # Disambiguate takeoff roll from decelerating landing rollout: require non-decelerating
+    # speed across recent samples and no recent descent.
+    recent_speeds = [float(s.speed_kts) for s in t_samples[-4:] if s.speed_kts is not None]
+    decelerating_rollout = len(recent_speeds) >= 2 and (recent_speeds[-1] - recent_speeds[0]) <= -8.0
+    descended_recently = sum(1 for s in t_samples[-5:] if s.vertical_rate_mps is not None and s.vertical_rate_mps <= -1.0) >= 2
     runway_takeoff_roll = bool(
         not dest_matches
         and not descending
+        and not decelerating_rollout
+        and not descended_recently
         and airport_dist_km <= AIRPORT_BOUNDARY_RADIUS_KM
         and agl_m is not None
         and agl_m <= 120.0

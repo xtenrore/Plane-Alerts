@@ -29,8 +29,27 @@ _MAX_THROTTLE_KEYS = 4096
 _last_snapshot: dict[tuple[int, str, str], float] = {}
 _MAX_CLOSEST_KEYS = 4096
 _CLOSEST_RESET_S = 1800.0
+_MAX_RECENT_SNAPSHOT_KEYS = 2048
 _closest_observation: dict[tuple[int, str], tuple[float, datetime, float]] = {}
 _recent_snapshots: dict[tuple[int, str], deque[dict[str, Any]]] = defaultdict(lambda: deque(maxlen=24))
+_recent_snapshots_seen: dict[tuple[int, str], float] = {}
+
+
+def _prune_recent_snapshots(now_mono: float) -> None:
+    if len(_recent_snapshots) <= _MAX_RECENT_SNAPSHOT_KEYS:
+        return
+    cutoff = now_mono - 3600.0
+    for key, seen in list(_recent_snapshots_seen.items()):
+        if seen < cutoff:
+            _recent_snapshots_seen.pop(key, None)
+            _recent_snapshots.pop(key, None)
+    if len(_recent_snapshots) > _MAX_RECENT_SNAPSHOT_KEYS:
+        oldest = sorted(_recent_snapshots_seen.items(), key=lambda item: item[1])[
+            : len(_recent_snapshots) - _MAX_RECENT_SNAPSHOT_KEYS
+        ]
+        for key, _ in oldest:
+            _recent_snapshots_seen.pop(key, None)
+            _recent_snapshots.pop(key, None)
 
 
 def _prune_throttle(now: float) -> None:
@@ -246,14 +265,93 @@ async def record_prediction_snapshot(*, user_id: int, aircraft: Any, prediction:
         "route_reason": str(route_reason or "")[:500], "coverage_mode": "regional_adsb_current_predictor", "coverage_missing": False, "shadow_only": False,
     }
     await append_evidence(doc)
-    _recent_snapshots[(int(user_id), icao)].append(doc)
+    rkey = (int(user_id), icao)
+    _recent_snapshots[rkey].append(doc)
+    _recent_snapshots_seen[rkey] = now_mono
+    _prune_recent_snapshots(now_mono)
     await _legacy_insert("prediction_lab_audit", doc)
+
+
+async def record_trajectory_change_event(
+    *,
+    user_id: int,
+    aircraft: Any,
+    prediction: Any,
+    change_kind: str,
+    notification_id: str | None = None,
+    stage: str = "",
+    pre_change_mistake: dict[str, Any] | None = None,
+    alert_radius_km: float = 0.0,
+) -> None:
+    """Log every in-place trajectory update and trajectory cancellation immediately."""
+    now = datetime.now(timezone.utc)
+    icao = str(getattr(aircraft, "icao24", "") or "").lower().strip()
+    if not icao:
+        return
+    doc = {
+        "kind": str(change_kind or "trajectory_updated"),
+        "case_id": _case_id(user_id, icao, now),
+        "notification_id": str(notification_id or ""),
+        "stage": str(stage or ""),
+        "release_version": VERSION,
+        "prediction_version": PREDICTION_VERSION,
+        "captured_at": now,
+        "user_id": int(user_id),
+        "aircraft_icao24": icao,
+        "callsign": str(getattr(aircraft, "callsign", "") or "").strip(),
+        "aircraft_type": str(getattr(aircraft, "aircraft_type", "") or ""),
+        "alert_radius_km": float(alert_radius_km),
+        "projected_closest_km": _safe_float(getattr(prediction, "projected_closest_km", None)),
+        "time_to_cpa_s": _safe_float(getattr(prediction, "time_to_cpa_s", None)),
+        "state": str(getattr(prediction, "state", "") or ""),
+        "confidence": str(getattr(prediction, "confidence", "") or ""),
+        "pre_change_mistake": dict(pre_change_mistake or {}),
+        "shadow_only": False,
+    }
+    await append_evidence(doc)
+
+
+def enqueue_trajectory_change(
+    *,
+    user_id: int,
+    aircraft: Any,
+    prediction: Any,
+    change_kind: str,
+    notification_id: str | None = None,
+    stage: str = "",
+    pre_change_mistake: dict[str, Any] | None = None,
+    alert_radius_km: float = 0.0,
+) -> None:
+    ac = SimpleNamespace(**{
+        name: getattr(aircraft, name, None)
+        for name in ("icao24", "callsign", "aircraft_type", "source", "position_age_s")
+    })
+    pred = SimpleNamespace(**{
+        name: getattr(prediction, name, None)
+        for name in ("projected_closest_km", "time_to_cpa_s", "state", "confidence", "turn_rate_deg_s")
+    })
+    audit_work.get(
+        ("traj_change", int(user_id), str(ac.icao24 or ""), str(change_kind), str(notification_id or ""), int(time.monotonic() // 5)),
+        lambda: record_trajectory_change_event(
+            user_id=user_id,
+            aircraft=ac,
+            prediction=pred,
+            change_kind=change_kind,
+            notification_id=notification_id,
+            stage=stage,
+            pre_change_mistake=pre_change_mistake,
+            alert_radius_km=alert_radius_km,
+        ),
+        ttl=5,
+    )
 
 
 async def record_prediction_outcome(*, user_id: int, aircraft: Any, outcome: str, observed_closest_km: float,
                                     final_prediction: Any, observed_closest_at: datetime | None = None,
                                     previous_projected_closest_km: float | None = None,
-                                    route_suppressed: bool = False, route_reason: str = "") -> None:
+                                    route_suppressed: bool = False, route_reason: str = "",
+                                    notification_id: str | None = None,
+                                    pre_change_mistake: dict[str, Any] | None = None) -> None:
     now = datetime.now(timezone.utc)
     icao = str(getattr(aircraft, "icao24", "") or "").lower().strip()
     if not icao:
@@ -261,7 +359,8 @@ async def record_prediction_outcome(*, user_id: int, aircraft: Any, outcome: str
     previous_cpa = _safe_float(previous_projected_closest_km)
     observed_pass = str(outcome) == "passed"
     doc = {
-        "kind": "outcome", "case_id": _case_id(user_id, icao, now), "release_version": VERSION, "prediction_version": PREDICTION_VERSION,
+        "kind": "outcome", "case_id": _case_id(user_id, icao, now), "notification_id": str(notification_id or ""),
+        "release_version": VERSION, "prediction_version": PREDICTION_VERSION,
         "outcome_basis": "observed_in_radius_pass" if observed_pass else "lifecycle_transition_only", "scoreable": bool(observed_pass),
         "captured_at": now, "expires_at": now + timedelta(days=8), "user_id": int(user_id), "aircraft_icao24": icao,
         "callsign": str(getattr(aircraft, "callsign", "") or "").strip(), "aircraft_type": str(getattr(aircraft, "aircraft_type", "") or ""),
@@ -272,7 +371,8 @@ async def record_prediction_outcome(*, user_id: int, aircraft: Any, outcome: str
         "final_time_to_cpa_s": _safe_float(getattr(final_prediction, "time_to_cpa_s", None)), "final_time_to_3d_cpa_s": _safe_float(getattr(final_prediction, "time_to_3d_cpa_s", None)),
         "final_state": str(getattr(final_prediction, "state", "") or ""), "final_confidence": str(getattr(final_prediction, "confidence", "") or ""),
         "final_altitude_relevance_applied": bool(getattr(final_prediction, "altitude_relevance_applied", False)), "route_suppressed": bool(route_suppressed),
-        "route_reason": str(route_reason or "")[:500], "coverage_mode": "regional_adsb_current_predictor", "coverage_missing": False, "shadow_only": False,
+        "route_reason": str(route_reason or "")[:500], "pre_change_mistake": dict(pre_change_mistake or {}),
+        "coverage_mode": "regional_adsb_current_predictor", "coverage_missing": False, "shadow_only": False,
     }
     await append_evidence(doc)
     await _legacy_insert("prediction_lab_audit", doc)

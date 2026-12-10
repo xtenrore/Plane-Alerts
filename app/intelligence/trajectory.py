@@ -22,6 +22,7 @@ _MAX_CONTIGUOUS_GAP_S = 22.0
 _RECENT_MODEL_WINDOW_S = 75.0
 _TURN_DECAY_S = 45.0
 _ACCEL_DECAY_S = 20.0
+_VR_DECAY_S = 120.0
 
 
 def _clamp(v: float, lo: float, hi: float) -> float:
@@ -55,7 +56,8 @@ def project_point(lat: float, lon: float, distance_km: float, bearing: float) ->
     l1 = math.radians(lon)
     b = math.radians(bearing)
     d = distance_km / EARTH_RADIUS_KM
-    p2 = math.asin(math.sin(p1) * math.cos(d) + math.cos(p1) * math.sin(d) * math.cos(b))
+    sin_p2 = _clamp(math.sin(p1) * math.cos(d) + math.cos(p1) * math.sin(d) * math.cos(b), -1.0, 1.0)
+    p2 = math.asin(sin_p2)
     l2 = l1 + math.atan2(math.sin(b) * math.sin(d) * math.cos(p1), math.cos(d) - math.sin(p1) * math.sin(p2))
     return math.degrees(p2), (math.degrees(l2) + 540.0) % 360.0 - 180.0
 
@@ -118,6 +120,7 @@ class TrajectoryPrediction:
     altitude_uncertainty_m: float | None = None
     altitude_relevance_applied: bool = False
     altitude_relevance_reason: str = ""
+    v46_diagnostics: dict | None = None
 
 
 class TrajectoryHistoryStore:
@@ -131,6 +134,7 @@ class TrajectoryHistoryStore:
         self.max_samples = max_samples
         self.max_aircraft = max_aircraft
         self._data: dict[str, deque[HistorySample]] = defaultdict(lambda: deque(maxlen=max_samples))
+        self._pending_recovery: dict[str, list[HistorySample]] = {}
 
     @staticmethod
     def transition_is_plausible(previous: HistorySample, sample: HistorySample) -> bool:
@@ -147,17 +151,40 @@ class TrajectoryHistoryStore:
         if not key:
             return [sample]
         if key not in self._data and len(self._data) >= self.max_aircraft:
-            self._data.pop(next(iter(self._data)))
+            evicted = next(iter(self._data))
+            self._data.pop(evicted, None)
+            self._pending_recovery.pop(evicted, None)
         q = self._data[key]
+        # Expire aged entries before plausibility gating so a stale poisoned first
+        # sample cannot lock out fresh observations for 240s.
+        cutoff = sample.timestamp - self.max_age_s
+        while q and q[0].timestamp < cutoff:
+            q.popleft()
         if q and not self.transition_is_plausible(q[-1], sample):
+            pending = self._pending_recovery.get(key, [])
+            if pending and self.transition_is_plausible(pending[-1], sample) and (sample.timestamp - pending[-1].timestamp) >= 0.5:
+                pending.append(sample)
+            else:
+                pending = [sample]
+            # If 2 consecutive incoming samples are mutually plausible with each
+            # other (and only conflict with a poisoned short history), recover the
+            # track instead of blacking out the aircraft for up to 4 minutes.
+            if len(pending) >= 2 and (len(q) <= 2 or len(pending) >= 3):
+                q.clear()
+                for item in pending:
+                    q.append(item)
+                self._pending_recovery.pop(key, None)
+                return list(q)
+            self._pending_recovery[key] = pending[-3:]
             return list(q)
+        self._pending_recovery.pop(key, None)
         if not q or sample.timestamp > q[-1].timestamp + 0.15:
             q.append(sample)
         elif sample.timestamp >= q[-1].timestamp - 0.25:
-            # Accept small plausible cross-provider out-of-order jitter instead
-            # of dropping the fresher observation and leaving a stale q[-1].
-            q[-1] = sample
-        cutoff = sample.timestamp - self.max_age_s
+            # Accept small plausible cross-provider jitter without breaking monotonicity
+            # (only replace q[-1] if it stays >= q[-2].timestamp when len(q) >= 2).
+            if len(q) == 1 or sample.timestamp >= q[-2].timestamp:
+                q[-1] = sample
         while q and q[0].timestamp < cutoff:
             q.popleft()
         return list(q)
@@ -228,17 +255,50 @@ def _turn_rate(samples: list[HistorySample]) -> float:
         dt = b.timestamp - a.timestamp
         if 0.75 <= dt <= 20:
             r = _angle_delta(float(b.heading_deg), float(a.heading_deg)) / dt
-            if abs(r) <= 6.0:
+            if abs(r) <= 8.0:
                 rates.append(r)
-    if not rates:
+    if len(rates) < 2:
+        # Never project a turn curve from a single noisy 2-sample heading delta.
         return 0.0
+    # Immediate roll-out detection: once the aircraft has flown straight over the
+    # trailing interval(s), stop carrying stale turn curvature from 15-30s ago.
+    if abs(rates[-1]) < 0.10 and (len(rates) >= 2 and abs(rates[-2]) < 0.15):
+        return 0.0
+    if len(rates) >= 3 and abs(rates[-1]) < 0.08:
+        return 0.0
+    recent = rates[-4:]
+    # Require trailing-interval sign consistency so opposite-sign jitter cancels out
+    # while genuine Rate-1 (3.0 deg/s) turn entries respond promptly.
+    if abs(rates[-1]) >= 0.10 and abs(rates[-2]) >= 0.10 and (rates[-1] * rates[-2] > 0):
+        sign = 1.0 if rates[-1] > 0 else -1.0
+        aligned = [r for r in recent if r * sign > 0]
+        if len(aligned) >= 2:
+            return _clamp(median(aligned), -4.0, 4.0)
     meaningful = [r for r in rates[-7:] if abs(r) >= 0.04]
     if len(meaningful) >= 3:
         positive = sum(r > 0 for r in meaningful)
         negative = len(meaningful) - positive
         if max(positive, negative) / len(meaningful) < 0.67:
             return 0.0
-    return _clamp(median(rates[-7:]), -2.5, 2.5)
+    return _clamp(median(recent), -4.0, 4.0)
+
+
+def _smoothed_vertical_rate_mps(samples: list[HistorySample]) -> float:
+    """Return a spike-resistant recent vertical rate in m/s."""
+    usable = [
+        float(s.vertical_rate_mps)
+        for s in samples[-5:]
+        if s.vertical_rate_mps is not None and math.isfinite(float(s.vertical_rate_mps)) and abs(float(s.vertical_rate_mps)) <= 35.0
+    ]
+    if usable:
+        return _clamp(median(usable), -25.0, 25.0)
+    # Fallback to finite-difference altitude change when vertical_rate_mps is missing
+    alt_samples = [s for s in samples[-5:] if s.altitude_m is not None]
+    if len(alt_samples) >= 2:
+        dt = alt_samples[-1].timestamp - alt_samples[0].timestamp
+        if dt >= 2.0:
+            return _clamp((float(alt_samples[-1].altitude_m) - float(alt_samples[0].altitude_m)) / dt, -25.0, 25.0)
+    return 0.0
 
 
 def _acceleration(samples: list[HistorySample]) -> float:
@@ -301,7 +361,9 @@ def _motion_heading(samples: list[HistorySample]) -> float | None:
     if len(samples) < 2:
         return None
     latest = samples[-1]
-    for older in samples:
+    # Iterate newest-to-oldest so we measure the shortest valid recent motion
+    # baseline (5-10s), NOT a 35-75s stale chord from samples[0]!
+    for older in reversed(samples[:-1]):
         dt = latest.timestamp - older.timestamp
         distance = haversine_km(older.latitude, older.longitude, latest.latitude, latest.longitude)
         if dt >= 3.0 and distance >= 0.12:
@@ -312,10 +374,28 @@ def _motion_heading(samples: list[HistorySample]) -> float | None:
 def _estimate_speed_heading(samples: list[HistorySample]) -> tuple[float | None, float | None]:
     latest = samples[-1]
     speed_values = [float(s.speed_kts) for s in samples[-7:] if s.speed_kts is not None and 20 <= float(s.speed_kts) <= 1400]
-    speed = median(speed_values) if speed_values else latest.speed_kts
-    heading_values = [float(s.heading_deg) for s in samples[-7:] if s.heading_deg is not None]
-    heading = _robust_angle(heading_values)
+    recent_speeds = speed_values[-3:]
+    if len(recent_speeds) >= 2 and (max(recent_speeds) - min(recent_speeds)) <= 35.0:
+        speed = median(recent_speeds)
+    else:
+        speed = median(speed_values) if speed_values else latest.speed_kts
+
+    heading_values = [float(s.heading_deg) % 360.0 for s in samples[-7:] if s.heading_deg is not None]
+    recent_headings = heading_values[-3:]
+    heading = _robust_angle(recent_headings) if recent_headings else None
     motion = _motion_heading(samples[-8:])
+
+    # If the aircraft is actively turning smoothly across the last 3 samples
+    # (consistent direction without a single wild spike), anchor on latest.heading_deg
+    # instead of lagging 15-30 deg behind with an older median.
+    if len(recent_headings) >= 3 and latest.heading_deg is not None:
+        d1 = _angle_delta(recent_headings[-2], recent_headings[-3])
+        d2 = _angle_delta(recent_headings[-1], recent_headings[-2])
+        if (d1 * d2 > 0) and (abs(d1) >= 2.0 and abs(d2) >= 2.0) and (abs(d1) <= 45.0 and abs(d2) <= 45.0):
+            heading = float(latest.heading_deg) % 360.0
+        elif abs(d2) < 3.0:
+            # Rolled out straight over the last interval — trust the live straight heading
+            heading = float(latest.heading_deg) % 360.0
 
     if (speed is None or speed < 20) and len(samples) >= 2:
         a, b = samples[-2], samples[-1]
@@ -329,10 +409,14 @@ def _estimate_speed_heading(samples: list[HistorySample]) -> tuple[float | None,
             heading = motion
         else:
             disagreement = abs(_angle_delta(heading, motion))
-            if disagreement > 28.0 and len(samples) >= 3:
+            # Only let the position chord override reported track when heading is
+            # genuinely corrupted/stuck (large persistent disagreement with short
+            # recent motion AND not simply a smooth active turn).
+            if disagreement > 35.0 and len(samples) >= 3:
                 heading = motion
-            elif disagreement <= 28.0:
-                heading = (motion + 0.35 * _angle_delta(heading, motion)) % 360.0
+            elif disagreement <= 15.0:
+                # Lightly blend recent track with short-baseline motion (75% heading / 25% motion)
+                heading = (heading + 0.25 * _angle_delta(motion, heading)) % 360.0
     return speed, heading
 
 
@@ -399,7 +483,7 @@ def predict_trajectory(
     speed_km_s = speed * KNOTS_TO_KM_S
     dynamic = int(current / max(speed_km_s, 1e-6) * 1.30 + 45)
     horizon = min(max_horizon_s, max(180, dynamic))
-    vr = latest.vertical_rate_mps or 0.0
+    vr = _smoothed_vertical_rate_mps(samples)
     curr_lat, curr_lon, curr_heading, altitude = latest.latitude, latest.longitude, heading % 360.0, latest.altitude_m
     projected_speed = float(speed)
     path: list[ProjectedPoint] = []
@@ -414,7 +498,12 @@ def predict_trajectory(
             turn_factor = max(0.0, 1.0 - (t - step_s) / _TURN_DECAY_S)
             curr_heading = (curr_heading + turn * turn_factor * step_s) % 360.0
             if altitude is not None:
-                altitude = max(0.0, altitude + vr * step_s)
+                vr_factor = max(0.0, 1.0 - (t - step_s) / _VR_DECAY_S)
+                next_alt = altitude + vr * vr_factor * step_s
+                if vr < 0:
+                    altitude = max(0.0, next_alt)
+                else:
+                    altitude = min(15500.0, next_alt)
         horizontal = haversine_km(curr_lat, curr_lon, user_lat, user_lon)
         slant = (
             math.hypot(horizontal, abs(float(altitude) - nominal_observer_altitude_m) / 1000.0)
@@ -439,7 +528,15 @@ def predict_trajectory(
     already_passed = _observed_passed(samples, user_lat, user_lon, alert_radius_km, trend)
     horizon_edge = cpa_t >= horizon - step_s
     horizontal_enters = closest_h <= alert_radius_km and cpa_t > 0 and not stale and not (horizon_edge and closest_h > alert_radius_km * 0.85)
-    turning_away = abs(turn) >= 0.15 and increasing and closest_h >= min(current, alert_radius_km * 1.1)
+    bearing_to_obs = bearing_deg(latest.latitude, latest.longitude, user_lat, user_lon)
+    hdg_next = (float(heading) + turn * 5.0) % 360.0
+    rotating_away = abs(_angle_delta(hdg_next, bearing_to_obs)) > abs(_angle_delta(float(heading), bearing_to_obs))
+    turning_away = (
+        abs(turn) >= 0.15
+        and increasing
+        and rotating_away
+        and closest_h >= min(current, alert_radius_km * 1.1)
+    )
 
     proximity3d = assess_proximity_3d(
         path=path,

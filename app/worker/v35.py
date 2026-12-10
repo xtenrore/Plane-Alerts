@@ -268,6 +268,8 @@ class SharedRegionPoller:
             candidates = self._ordered_public_providers(region.key)
             healthy_empty_attempts = 0
             raw_nonempty_provider = ""
+            held_by_source_guard = False
+            guard_states = getattr(monitor._provider_manager, "_position_source_guard_v589", None)
             for provider_name in candidates:
                 if provider_name in attempts:
                     continue
@@ -286,15 +288,28 @@ class SharedRegionPoller:
                     or (provider_name not in provider_result)
                 )
                 if not provider_errored:
-                    if provider_result.get(provider_name) and not raw_nonempty_provider:
+                    raw_items = provider_result.get(provider_name) or []
+                    if raw_items and not raw_nonempty_provider:
                         raw_nonempty_provider = provider_name
+                        # If a candidate returned live aircraft that were merely held
+                        # by the 3-poll source-switch confirmation guard, STOP immediately
+                        # and pin _provider_cursor to this candidate so the next 2 polls
+                        # confirm 2/3 -> 3/3 instead of overwriting pending_source forever!
+                        if isinstance(guard_states, dict) and any(
+                            int((guard_states.get(str(getattr(ac, "icao24", "") or "").lower().strip()) or {}).get("pending_count") or 0) > 0
+                            for ac in raw_items
+                        ):
+                            held_by_source_guard = True
+                            self._provider_cursor[region.key] = PUBLIC_PROVIDERS.index(provider_name)
+                            break
                     healthy_empty_attempts += 1
                     if healthy_empty_attempts >= 2:
                         break
 
             # Authenticated OpenSky is a last hedge, not a parallel every-cycle
-            # request. This protects free/public feeds and preserves key quota.
-            if not aircraft and monitor._provider_manager.opensky.can_request_now():
+            # request. Skip OpenSky when a healthy public failover candidate is
+            # already confirming in the source-switch guard (prevents livelock + quota burn).
+            if not aircraft and not held_by_source_guard and monitor._provider_manager.opensky.can_request_now():
                 attempts.append("opensky")
                 try:
                     result, provider_result = await asyncio.wait_for(
@@ -395,6 +410,12 @@ async def _process_shared_region(region: SharedPollRegion, *, cycle_number: int,
     for ac in poll.aircraft:
         if not getattr(ac, "has_position", False):
             continue
+        if not poll.fresh:
+            # On cached snapshots, do NOT re-ingest with wall-clock time.time()
+            # (which causes false >0.25s skew outlier rejections). Reuse existing history!
+            if monitor._history.get(ac.icao24):
+                accepted_aircraft.append(ac)
+                continue
         sample = monitor._sample(ac, now)
         before = monitor._history.get(ac.icao24)
         history = monitor._history.add(ac.icao24, sample)
@@ -418,6 +439,46 @@ async def _process_shared_region(region: SharedPollRegion, *, cycle_number: int,
         failures = sum(isinstance(item, Exception) for item in observations)
         if failures:
             logger.warning("flight_route_observation_failures count=%d", failures)
+
+        # Wire bounded non-blocking warmups & Next60 pass recording (previously
+        # only in legacy monitor._process_region, missing from v35 production!).
+        try:
+            from app.intelligence.upper_air import prefetch_upper_air_cell
+            prefetch_upper_air_cell(region.latitude, region.longitude)
+        except Exception:
+            pass
+        try:
+            from app.intelligence.terrain_horizon_v61 import schedule_horizon_mask_warmup
+            for u in region.users:
+                uloc = u.get("location") or {}
+                if uloc.get("latitude") is not None and uloc.get("longitude") is not None:
+                    schedule_horizon_mask_warmup(float(uloc["latitude"]), float(uloc["longitude"]))
+        except Exception:
+            pass
+        try:
+            from app.intelligence.next60_engine_v61 import record_observed_pass_sync
+            for u in region.users:
+                uloc = u.get("location") or {}
+                ulat = uloc.get("latitude")
+                ulon = uloc.get("longitude")
+                if ulat is None or ulon is None:
+                    continue
+                for ac in accepted_aircraft:
+                    d_km = haversine(float(ulat), float(ulon), float(ac.latitude), float(ac.longitude))
+                    if d_km <= 35.0 and getattr(ac, "callsign", None):
+                        record_observed_pass_sync(
+                            callsign=str(ac.callsign).strip().upper(),
+                            aircraft_type=str(getattr(ac, "aircraft_type", "") or ""),
+                            lat=float(ac.latitude),
+                            lon=float(ac.longitude),
+                            altitude_m=getattr(ac, "altitude_m", None),
+                            speed_kts=getattr(ac, "ground_speed_kts", None),
+                            heading_deg=getattr(ac, "heading", None),
+                            observed_at_epoch=now,
+                            cpa_km=d_km,
+                        )
+        except Exception:
+            pass
 
     # Provider learning is recorded only for real provider polls, never every
     # time a shared cached snapshot is reused by the 5-second monitor loop.

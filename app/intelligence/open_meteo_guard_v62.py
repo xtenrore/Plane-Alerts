@@ -24,7 +24,7 @@ import httpx
 logger = logging.getLogger(__name__)
 
 MET_NO_COMPACT_URL = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
-MET_NO_USER_AGENT = "PlaneAlerts/6.2 (https://github.com/xtenrore/Plane-Alerts; contact@plane-alerts.local)"
+MET_NO_USER_AGENT = "PlaneAlerts/6.6 (+https://github.com/xtenrore/Plane-Alerts)"
 
 DEFAULT_429_BACKOFF_S = 300.0
 MAX_429_BACKOFF_S = 1800.0
@@ -34,6 +34,7 @@ _rate_limit_until_mono: float = 0.0
 _consecutive_429s: int = 0
 _fallback_cache: dict[tuple[float, float], tuple[float, dict[str, Any]]] = {}
 _fallback_lock = asyncio.Lock()
+_fallback_inflight: dict[tuple[float, float], asyncio.Future] = {}
 
 
 def is_open_meteo_rate_limited(now_mono: float | None = None) -> bool:
@@ -131,13 +132,49 @@ def _wmo_code_from_met_symbol(symbol_code: str, precip_mm: float | None) -> int 
 
 
 async def fetch_fallback_weather(latitude: float, longitude: float) -> dict[str, Any]:
-    """Fetch keyless global weather from MET Norway + nearest NOAA METAR station."""
+    """Fetch keyless global weather from MET Norway + nearest NOAA METAR station (single-flight)."""
     key = (round(float(latitude), 1), round(float(longitude), 1))
     now_m = time.monotonic()
+    loop = asyncio.get_running_loop()
+    inflight_fut: asyncio.Future | None = None
+    is_owner = False
     async with _fallback_lock:
         cached = _fallback_cache.get(key)
         if cached and cached[0] > now_m:
             return dict(cached[1])
+        existing = _fallback_inflight.get(key)
+        if existing is not None and not existing.done():
+            inflight_fut = existing
+        else:
+            inflight_fut = loop.create_future()
+            _fallback_inflight[key] = inflight_fut
+            is_owner = True
+
+    if not is_owner and inflight_fut is not None:
+        try:
+            res = await inflight_fut
+            return dict(res)
+        except Exception:
+            return {"sources_ok": []}
+
+    try:
+        out = await _fetch_fallback_weather_uncached(key, latitude, longitude)
+        if inflight_fut is not None and not inflight_fut.done():
+            inflight_fut.set_result(out)
+        return dict(out)
+    except Exception as exc:
+        if inflight_fut is not None and not inflight_fut.done():
+            inflight_fut.set_exception(exc)
+        raise
+    finally:
+        async with _fallback_lock:
+            if _fallback_inflight.get(key) is inflight_fut:
+                _fallback_inflight.pop(key, None)
+
+
+async def _fetch_fallback_weather_uncached(
+    key: tuple[float, float], latitude: float, longitude: float
+) -> dict[str, Any]:
 
     from app.intelligence.weather_visibility_v61 import (
         fetch_metar_observation,

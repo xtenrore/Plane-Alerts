@@ -47,6 +47,38 @@ def _midpoint_motion_step(
     return next_speed, next_heading, midpoint_speed, midpoint_heading
 
 
+def _interpolate_point_at_now(
+    shifted_all: list[t.ProjectedPoint],
+    observer_altitude_m: float,
+) -> t.ProjectedPoint | None:
+    """Return an interpolated ProjectedPoint at exact seconds == 0.0."""
+    if not shifted_all:
+        return None
+    if shifted_all[0].seconds >= 0.0:
+        return None
+    for prev_pt, curr_pt in zip(shifted_all, shifted_all[1:]):
+        if prev_pt.seconds <= 0.0 <= curr_pt.seconds:
+            if abs(curr_pt.seconds) <= 1e-6:
+                return None
+            dt = curr_pt.seconds - prev_pt.seconds
+            frac = (0.0 - prev_pt.seconds) / dt if dt > 1e-9 else 0.0
+            lat = prev_pt.latitude + frac * (curr_pt.latitude - prev_pt.latitude)
+            dlon = ((curr_pt.longitude - prev_pt.longitude + 180.0) % 360.0) - 180.0
+            lon = ((prev_pt.longitude + frac * dlon + 180.0) % 360.0) - 180.0
+            horiz = prev_pt.horizontal_km + frac * (curr_pt.horizontal_km - prev_pt.horizontal_km)
+            alt = None
+            if prev_pt.altitude_m is not None and curr_pt.altitude_m is not None:
+                alt = prev_pt.altitude_m + frac * (curr_pt.altitude_m - prev_pt.altitude_m)
+            slant = (
+                math.hypot(horiz, abs(float(alt) - observer_altitude_m) / 1000.0)
+                if alt is not None
+                else prev_pt.slant_km + frac * (curr_pt.slant_km - prev_pt.slant_km)
+            )
+            hdg = (prev_pt.heading_deg + frac * t._angle_delta(curr_pt.heading_deg, prev_pt.heading_deg)) % 360.0
+            return t.ProjectedPoint(0.0, lat, lon, horiz, slant, alt, hdg)
+    return None
+
+
 def _interpolate_at_now(
     shifted_all: list[t.ProjectedPoint],
     fallback_distance_km: float,
@@ -184,11 +216,21 @@ def predict_trajectory_v43(
                 closest_h,
                 abs(float(cpa_altitude if cpa_altitude is not None else legacy_observer_altitude_m) - legacy_observer_altitude_m) / 1000.0,
             )
+            # Grazing-pass fix: if parabolic minimum enters alert_radius_km while
+            # adjacent 3s grid points stayed just outside, solve d^2(t) = R^2 analytically.
+            if entry_t is None and closest_h <= alert_radius_km and denom > 1e-9:
+                r_sq = float(alert_radius_km) ** 2
+                # Quadratic in u = (t - t_idx) / step_s: (denom/2)*u^2 + ((y3-y1)/2)*u + (y2 - r_sq) = 0
+                qa = 0.5 * denom
+                qb = 0.5 * (y3 - y1)
+                qc = y2 - r_sq
+                disc = qb * qb - 4.0 * qa * qc
+                if disc >= 0.0:
+                    u_entry = (-qb - math.sqrt(disc)) / (2.0 * qa)
+                    entry_t = max(0.0, path[idx].seconds + u_entry * step_s)
 
     # Match the authoritative base predictor: provider-reported position age is
-    # real observation latency even when the local timestamp is current. Using
-    # wall-clock age alone made midpoint ETA systematically late on delayed
-    # provider samples (retired external agent seq 140).
+    # real observation latency even when the local timestamp is current.
     raw_cpa_t = cpa_t
     age = max(float(latest.position_age_s or 0.0), max(0.0, effective_now - latest.timestamp))
     cpa_t = max(0.0, raw_cpa_t - age)
@@ -204,26 +246,35 @@ def predict_trajectory_v43(
             )
         else:
             entry_t = max(0.0, entry_t - age)
-    path = [point for point in shifted_all if point.seconds >= 0.0]
+    now_anchor = _interpolate_point_at_now(shifted_all, legacy_observer_altitude_m) if age > 0.0 else None
+    future_points = [point for point in shifted_all if point.seconds >= 0.0]
+    if now_anchor is not None and (not future_points or future_points[0].seconds > 1e-6):
+        path = [now_anchor, *future_points]
+    else:
+        path = future_points
 
     increasing = base.distance_trend_km_s is not None and base.distance_trend_km_s > 0.002
     # v5.1 deliberately requires an observed in-radius pass before classifying
     # an encounter as Passed. Never restore the older projected-CPA shortcut.
     already_passed = bool(base.already_passed)
-    horizon_edge = cpa_t >= horizon - step_s
+    # Evaluate horizon_edge against UNSHIFTED raw_cpa_t so age > step_s does not disable it.
+    horizon_edge = raw_cpa_t >= horizon - step_s
     horizontal_enters = (
         closest_h <= alert_radius_km
         and cpa_t > 0
         and not base.stale
         and not (horizon_edge and closest_h > alert_radius_km * 0.85)
     )
+    bearing_to_observer = t.bearing_deg(latest.latitude, latest.longitude, user_lat, user_lon)
+    hdg_next = (float(heading) + base.turn_rate_deg_s * 5.0) % 360.0
+    rotating_away = abs(t._angle_delta(hdg_next, bearing_to_observer)) > abs(t._angle_delta(float(heading), bearing_to_observer))
     turning_away = (
         abs(base.turn_rate_deg_s) >= 0.15
         and increasing
+        and rotating_away
         and closest_h >= min(base.current_distance_km, alert_radius_km * 1.1)
     )
 
-    bearing_to_observer = t.bearing_deg(latest.latitude, latest.longitude, user_lat, user_lon)
     receding_heading = abs(t._angle_delta(float(heading), bearing_to_observer)) > 92.0
     single_sample_receding = (
         len(recent) == 1
@@ -231,37 +282,53 @@ def predict_trajectory_v43(
         and closest_h >= base.current_distance_km - 1e-6
         and receding_heading
     )
+    receding_inside = (
+        cpa_t <= 0.0
+        and closest_h >= base.current_distance_km - 1e-6
+        and receding_heading
+        and (len(recent) == 1 or increasing)
+    )
 
     effective_current_km = base.current_distance_km
     effective_current_slant_km = base.current_slant_km
-    if (
-        not base.stale
-        and not already_passed
-        and raw_cpa_t > 0.0
-        and cpa_t == 0.0
-        and closest_h <= float(alert_radius_km)
-        and base.current_distance_km > float(alert_radius_km)
-    ):
+    # Propagate current position to effective_now whenever age > 0 so an aged
+    # packet that already passed CPA and exited the alert radius by `now` does
+    # NOT trigger a ghost directly_inside / Passing nearby alert!
+    if not base.stale and not already_passed and age > 0.0 and shifted_all:
         now_h, now_slant = _interpolate_at_now(
             shifted_all,
             base.current_distance_km,
             base.current_slant_km,
             legacy_observer_altitude_m,
         )
-        if now_h <= float(alert_radius_km):
+        if raw_cpa_t > 0.0 and cpa_t == 0.0:
+            # Passed projected CPA during observation latency window
             effective_current_km = now_h
             effective_current_slant_km = now_slant
+            if now_h > float(alert_radius_km) and path:
+                # Re-evaluate future CPA from t >= 0.0 now that aircraft exited radius
+                future_best = min(path, key=lambda pt: pt.horizontal_km)
+                closest_h = future_best.horizontal_km
+                closest_slant = future_best.slant_km
+                cpa_t = future_best.seconds
+                horizontal_enters = False
+                entry_t = None
+        elif base.current_distance_km <= float(alert_radius_km) and now_h > float(alert_radius_km) and cpa_t == 0.0:
+            effective_current_km = now_h
+            effective_current_slant_km = now_slant
+            horizontal_enters = False
+            entry_t = None
 
     directly_inside = (
         not base.stale
         and effective_current_km <= float(alert_radius_km)
-        and not single_sample_receding
+        and not receding_inside
     )
     if directly_inside and not already_passed:
         horizontal_enters = True
         turning_away = False
         entry_t = 0.0
-    elif single_sample_receding and base.current_distance_km <= float(alert_radius_km):
+    elif receding_inside and base.current_distance_km <= float(alert_radius_km):
         horizontal_enters = False
         entry_t = None
 
@@ -291,6 +358,9 @@ def predict_trajectory_v43(
     elif single_sample_receding and base.current_distance_km <= float(alert_radius_km):
         state = "Moving away"
         reason = "single cold-start observation inside alert radius is already receding away from observer"
+    elif receding_inside and base.current_distance_km <= float(alert_radius_km):
+        state = "Moving away"
+        reason = "aircraft inside alert radius is already receding away from observer"
     elif turning_away:
         state = "Turning away"
         reason = "sustained recent turn and distance trend move the aircraft away from the observer"

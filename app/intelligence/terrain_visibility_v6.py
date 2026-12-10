@@ -574,6 +574,20 @@ async def fetch_open_meteo_terrain_profile(
     """
     import httpx
     from app.config import settings
+    from app.intelligence.open_meteo_guard_v62 import (
+        is_open_meteo_rate_limited,
+        record_open_meteo_429,
+        record_open_meteo_ok,
+    )
+
+    if is_open_meteo_rate_limited():
+        return TerrainProfileData(
+            points=(),
+            data_version=OPEN_METEO_DEM_VERSION,
+            quality="unreliable",
+            resolution_m=OPEN_METEO_DEM_RESOLUTION_M,
+            source="open-meteo-elevation",
+        )
 
     total_km = haversine_km(float(observer_lat), float(observer_lon), float(target_lat), float(target_lon))
     if total_km > MAX_OPEN_METEO_PROFILE_DISTANCE_KM:
@@ -599,14 +613,12 @@ async def fetch_open_meteo_terrain_profile(
         else:
             async with httpx.AsyncClient(timeout=httpx.Timeout(eff_timeout)) as owned_client:
                 response = await owned_client.get(url, params=params)
+        if response.status_code == 429:
+            record_open_meteo_429(response.headers.get("Retry-After"))
+            raise RuntimeError("open_meteo_elevation_rate_limited_429")
         if response.status_code != 200:
-            return TerrainProfileData(
-                points=(),
-                data_version=OPEN_METEO_DEM_VERSION,
-                quality="unreliable",
-                resolution_m=OPEN_METEO_DEM_RESOLUTION_M,
-                source="open-meteo-elevation",
-            )
+            raise RuntimeError(f"open_meteo_elevation_http_{response.status_code}")
+        record_open_meteo_ok()
         payload = response.json() or {}
         elevations = payload.get("elevation")
         if not isinstance(elevations, list) or len(elevations) != len(samples):
@@ -769,6 +781,8 @@ def evaluate_cached_terrain_los(
                 aircraft_lon=float(ac_lon),
                 aircraft_altitude_m=float(ac_alt),
                 horizontal_distance_km=dist_km,
+                observer_elevation_m=obs_elev,
+                altitude_uncertainty_m=float(altitude_uncertainty_m),
             )
             # Only treat a clear result from the single-tuple horizon mask as
             # authoritative when the full cumulative profile was evaluated or the
@@ -815,7 +829,7 @@ def evaluate_cached_terrain_los(
         )
     else:
         entry = getattr(eff_cache, "entries", {}).get(key)
-        if entry and entry[0] > 0:
+        if entry and entry[0] > time.monotonic():
             profile = entry[1]
 
     if profile is None:

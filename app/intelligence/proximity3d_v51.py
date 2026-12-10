@@ -124,14 +124,34 @@ def _vertical_lower_bound_m(aircraft_altitude_m: float, observer_altitude_m: flo
 def _parabolic_time(points: list[Any], idx: int, attr: str, step_s: float) -> float:
     if not 0 < idx < len(points) - 1:
         return float(getattr(points[idx], "seconds", 0.0))
-    y1 = float(getattr(points[idx - 1], attr))
-    y2 = float(getattr(points[idx], attr))
-    y3 = float(getattr(points[idx + 1], attr))
-    denom = y1 - 2.0 * y2 + y3
+    t0 = float(getattr(points[idx - 1], "seconds", 0.0))
+    t1 = float(getattr(points[idx], "seconds", 0.0))
+    t2 = float(getattr(points[idx + 1], "seconds", 0.0))
+    # Fit squared slant distance on actual timestamps so non-uniform spacing
+    # (e.g., interpolated t=0 anchor or skipped altitude points) stays exact.
+    y0 = float(getattr(points[idx - 1], attr)) ** 2
+    y1 = float(getattr(points[idx], attr)) ** 2
+    y2 = float(getattr(points[idx + 1], attr)) ** 2
+    dt1 = t1 - t0
+    dt2 = t2 - t1
+    if dt1 <= 1e-6 or dt2 <= 1e-6:
+        return max(0.0, t1)
+    if abs(dt1 - dt2) <= 1e-3:
+        denom = y0 - 2.0 * y1 + y2
+        if abs(denom) <= 1e-9:
+            return max(0.0, t1)
+        offset = max(-1.0, min(1.0, 0.5 * (y0 - y2) / denom))
+        return max(0.0, t1 + offset * dt1)
+    # General 3-point Lagrange quadratic vertex
+    denom = (t0 - t1) * (t0 - t2) * (t1 - t2)
     if abs(denom) <= 1e-9:
-        return float(getattr(points[idx], "seconds", 0.0))
-    offset = max(-1.0, min(1.0, 0.5 * (y1 - y3) / denom))
-    return max(0.0, float(getattr(points[idx], "seconds", 0.0)) + offset * step_s)
+        return max(0.0, t1)
+    a = (t2 * (y1 - y0) + t1 * (y0 - y2) + t0 * (y2 - y1)) / denom
+    b = (t2 * t2 * (y0 - y1) + t1 * t1 * (y2 - y0) + t0 * t0 * (y1 - y2)) / denom
+    if abs(a) <= 1e-9:
+        return max(0.0, t1)
+    vertex = -b / (2.0 * a)
+    return max(0.0, min(t2, max(t0, vertex)))
 
 
 def assess_proximity_3d(
@@ -154,14 +174,28 @@ def assess_proximity_3d(
             f"3D relevance unavailable: {quality_reason}; horizontal CPA retained",
         )
 
+    recent_samples = list(samples)[-8:]
+    latest_vr = _number(getattr(recent_samples[-1], "vertical_rate_mps", None)) if recent_samples else None
+    vr_abs = min(abs(latest_vr or 0.0), 35.0)
+    latest_alt = _valid_aircraft_altitude(getattr(recent_samples[-1], "altitude_m", None)) if recent_samples else None
+
     rows: list[tuple[Any, float, float, float | None]] = []
     exact_rows: list[tuple[Any, float, float]] = []
     for point in points:
         altitude = _valid_aircraft_altitude(getattr(point, "altitude_m", None))
         if altitude is None:
             continue
+        # Never let a descending projection dive underground below a known observer elevation.
+        if observer_known and latest_alt is not None and latest_alt >= observer_alt and altitude < observer_alt:
+            altitude = observer_alt
         horizontal = max(0.0, float(getattr(point, "horizontal_km", 0.0)))
-        lower_vertical = _vertical_lower_bound_m(altitude, observer_alt, uncertainty_m)
+        point_t = max(0.0, float(getattr(point, "seconds", 0.0)))
+        # Horizon-dependent vertical uncertainty: steady level cruise retains tight
+        # altitude bounds, while active climbs/descents widen uncertainty over time
+        # so level-offs don't get falsely 3D-suppressed.
+        horizon_unc_m = min(2200.0, point_t * (0.5 + 0.55 * vr_abs)) if vr_abs >= 1.5 else min(450.0, point_t * 0.45)
+        point_uncertainty_m = uncertainty_m + horizon_unc_m
+        lower_vertical = _vertical_lower_bound_m(altitude, observer_alt, point_uncertainty_m)
         lower_slant = math.hypot(horizontal, lower_vertical / 1000.0)
         exact_slant = None
         if observer_known:

@@ -565,6 +565,15 @@ def enforce_storage_protocol(
     if tier == "critical_low_storage":
         evicted_routine_spool = _prune_stale_routine_raw_spool(base, now_ts=current_ts)
 
+    # Enforce v6.6 configurable PREDICTION_LAB_MAX_GB (20 GB owner / 2 GB community default)
+    # via lossless .ndjson.gz compaction + oldest-first FIFO deletion!
+    governor_report: dict[str, Any] = {}
+    try:
+        from app.prediction_lab_v66 import PredictionLabStorageGovernor
+        governor_report = PredictionLabStorageGovernor(base).enforce_budget()
+    except Exception:
+        logger.debug("prediction_lab_storage_governor_failed", exc_info=True)
+
     # Step 5: Reclaim freed SQLite pages & WAL files back to the OS filesystem
     reclaimed_bytes = 0
     full_vac = tier in {"low_storage", "critical_low_storage"}

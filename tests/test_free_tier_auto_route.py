@@ -48,7 +48,7 @@ def _blob() -> str:
 
 
 def test_free_tier_catalog_never_uses_paid_only_models() -> None:
-    assert VERSION == "6.5.0"  # no community release
+    assert VERSION == "6.6.0"  # no community release
     assert FREE_TIER_MODELS_BY_PROVIDER["gemini"][0] == "gemini-4-hydrogen"
     assert FREE_TIER_MODELS_BY_PROVIDER["groq"][0] == "openai/gpt-oss-120b"
     assert FREE_TIER_MODELS_BY_PROVIDER["zai"] == ["glm-4.7-flash"]

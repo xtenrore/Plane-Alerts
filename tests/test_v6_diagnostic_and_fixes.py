@@ -121,7 +121,7 @@ def _sample_ltfm_geometry() -> AirportGeometry:
 
 
 def test_phase0_main_pin_backup_and_rollback_readiness() -> None:
-    assert VERSION == "6.5.0"
+    assert VERSION == "6.6.0"
     assert PREDICTION_VERSION == "5.3-3d-proximity-age-aware"
     raw_cfg = {
         "DATABASE_BACKEND": "sqlite",
@@ -137,7 +137,7 @@ def test_phase0_main_pin_backup_and_rollback_readiness() -> None:
     )
     assert pin.pinned_main_sha == DEFAULT_PINNED_MAIN_SHA
     assert pin.baseline_version == "6.3.0"
-    assert pin.target_version == "6.5.0"
+    assert pin.target_version == "6.6.0"
     assert pin.rollback_target_release == "v5.5.3"
     assert pin.community_rollback_release == "v5.5.3"
     assert pin.inherited_artifacts_unverified is True

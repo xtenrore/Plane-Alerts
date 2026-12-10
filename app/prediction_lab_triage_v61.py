@@ -193,6 +193,11 @@ def classify_event_for_triage(event: dict[str, Any]) -> dict[str, Any] | None:
     Routine healthy alerts/suppressions without user dislike, delivery failure, coverage gap,
     outcome miss, or uncertain reason are ignored so the bug queue stays signal-only.
     """
+    # Unwrap nested `diagnostic_record` from on-disk `diagnostic_v6` files so
+    # cancellations, trajectory changes, and delivery failures are visible to triage!
+    if isinstance(event.get("diagnostic_record"), dict):
+        merged = {**event["diagnostic_record"], **event}
+        event = merged
     kind = str(event.get("kind") or "diagnostic_v6")
     fb = str(event.get("feedback_v6") or event.get("user_feedback") or event.get("feedback_reason") or "").strip().lower()
     reason = str(event.get("stable_reason_code") or event.get("reason_code") or event.get("outcome") or "").strip().upper()
@@ -220,6 +225,9 @@ def classify_event_for_triage(event: dict[str, Any]) -> dict[str, Any] | None:
         is_uncertain = True
     elif fb in {"terrain_blocked", "poor_visibility", "wrong_timing_path"}:
         problem_class = f"USER_DISLIKE_{fb.upper()}"
+    elif decision == "cancel" or kind in {"trajectory_changed", "trajectory_updated"} or reason in {"CANCELLED", "CANCELLED_TRAJECTORY_LEFT_RADIUS", "CANCELLED_ROUTE_SUPPRESSED"}:
+        mistake_cause = str((event.get("pre_change_mistake") or {}).get("primary_mistake_cause") or "").upper()
+        problem_class = f"TRAJECTORY_CHANGED_{mistake_cause}" if mistake_cause else "TRAJECTORY_CHANGED"
     elif decision == "delivery_failure" or "DELIVERY_FAILED" in reason:
         problem_class = "TELEGRAM_DELIVERY_FAILURE"
     elif decision == "unknown_coverage" or "UNKNOWN" in reason or "UNCERTAIN" in reason:

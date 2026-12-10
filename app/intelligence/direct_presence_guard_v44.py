@@ -45,6 +45,11 @@ def _confirmed_fresh_direct_presence(
     latest = ordered[-1]
     if _sample_age(latest, now) > _MAX_SAMPLE_AGE_S:
         return False
+    # Never upgrade taxiing/ground traffic via direct horizontal presence.
+    if latest.on_ground is True:
+        return False
+    if latest.speed_kts is not None and float(latest.speed_kts) < 35.0:
+        return False
     latest_distance = t.haversine_km(latest.latitude, latest.longitude, user_lat, user_lon)
     if latest_distance > float(alert_radius_km):
         return False
@@ -79,10 +84,15 @@ def _confirmed_fresh_direct_presence(
         user_lon,
     )
     decreasing = latest_distance <= previous_distance - _MIN_APPROACH_DELTA_KM
+    # Require strictly future CPA (> 0.0s) AND non-receding observed distance so a
+    # departing/receding aircraft inside radius (whose time_to_cpa_s == 0.0) never
+    # triggers imminent_cpa.
+    non_receding = latest_distance <= previous_distance + 0.02
     imminent_cpa = (
         prediction.time_to_cpa_s is not None
-        and 0.0 <= float(prediction.time_to_cpa_s) <= 45.0
+        and 0.0 < float(prediction.time_to_cpa_s) <= 45.0
         and float(prediction.projected_closest_km) <= float(alert_radius_km)
+        and non_receding
     )
     return decreasing or imminent_cpa
 

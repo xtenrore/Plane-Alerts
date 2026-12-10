@@ -36,20 +36,37 @@ from app.bot.keyboards import (
     skip_feedback_note_keyboard,
 )
 from app.bot.states import UserState, clear_user_state, get_temp_data, set_user_state
+import app.database as _database
 from app.database import (
     feedback_col,
     get_db,
     locations_col,
-    notification_history_col,
 )
 from app.intelligence.diagnostics_v6 import (
     V6_FEEDBACK_LABELS,
     normalize_v6_feedback_reason,
 )
+from app.prediction_lab_v66 import (
+    UnhelpfulStrikeTracker,
+    replay_unhelpful_with_current_engine,
+)
 from app.worker.diagnostics_runtime_v6 import enqueue_feedback_diagnostic_v6
 
 logger = logging.getLogger(__name__)
 FEEDBACK_NOTE_TTL_S = 600.0
+_strike_tracker: UnhelpfulStrikeTracker | None = None
+
+
+def notification_history_col():
+    """Dynamic lookup so operational_storage_policy_v563's live patch is always respected."""
+    return _database.notification_history_col()
+
+
+def _get_strike_tracker() -> UnhelpfulStrikeTracker:
+    global _strike_tracker
+    if _strike_tracker is None:
+        _strike_tracker = UnhelpfulStrikeTracker()
+    return _strike_tracker
 
 
 async def _ack_query_safe(query: Any, text: str | None = None) -> None:
@@ -189,6 +206,52 @@ async def _on_dislike(query: Any, user_id: int, notif_id: str) -> None:
         {"_id": notif_id}
     ) or await notification_history_col().find_one(
         {"user_id": user_id, "aircraft_icao24": notif_id}
+    )
+    snapshot = await build_sanitized_alert_snapshot(user_id, notif_id, notif_doc)
+    icao24 = str((notif_doc or {}).get("aircraft_icao24") or snapshot.get("aircraft_icao24") or "")
+
+    # Replay the marked-unhelpful alert in the current engine as an objective side-clue
+    # and enforce the 3-wrong-markings-in-3-days -> 30-day unhelpful telemetry mute.
+    replay_verdict_dict: dict[str, Any] = {}
+    strike_status: dict[str, Any] = {}
+    try:
+        from app.prediction_lab_files_v55 import observer_ref
+        from app.worker import monitor as _mon
+
+        hist = _mon._history.get(icao24) if icao24 else []
+        obs_lat = loc.get("latitude") if isinstance(loc, dict) else None
+        obs_lon = loc.get("longitude") if isinstance(loc, dict) else None
+        obs_rad = loc.get("radius_km") if isinstance(loc, dict) else None
+        verdict = replay_unhelpful_with_current_engine(
+            samples=hist,
+            observer_lat=obs_lat,
+            observer_lon=obs_lon,
+            alert_radius_km=obs_rad,
+            observed_closest_km=(notif_doc or {}).get("observed_closest_km") or snapshot.get("distance_km"),
+            visibility_pct=snapshot.get("visibility_probability_pct"),
+        )
+        replay_verdict_dict = verdict.as_dict()
+        strike_status = _get_strike_tracker().record_verdict(
+            account_key=observer_ref(user_id),
+            notification_id=notif_id,
+            verdict=verdict.verdict,
+        )
+    except Exception:
+        logger.debug("unhelpful_replay_check_failed notif_id=%s", notif_id, exc_info=True)
+
+    # Immediately write baseline 👎 feedback to Prediction Lab (even if user does not
+    # click a 2nd follow-up button!), attaching replay_verdict & 3-strike mute metadata.
+    enriched_snapshot = {
+        **snapshot,
+        "unhelpful_replay": replay_verdict_dict,
+        "strike_status": strike_status,
+    }
+    enqueue_feedback_diagnostic_v6(
+        user_id=user_id,
+        notification_id=notif_id,
+        feedback_reason="wrong_timing_path",
+        icao24=icao24,
+        alert_snapshot=enriched_snapshot,
     )
 
     ai_analysis = ""
