@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
@@ -98,6 +99,19 @@ def _track_closest_observation(user_id: int, icao: str, current_distance_km: Any
                 _closest_observation.pop(old_key, None)
 
 
+def _source_freshness_text(aircraft: Any) -> str:
+    value = getattr(aircraft, "source_freshness_s", None)
+    if value is None:
+        legacy = getattr(aircraft, "source_freshness", None)
+        return "" if legacy is None else str(legacy)
+    if isinstance(value, bool):
+        return ""
+    num = _safe_float(value)
+    if num is not None and math.isfinite(num):
+        return str(round(num, 3))
+    return str(value)
+
+
 def _snapshot_diagnostics(aircraft: Any, prediction: Any, diagnostics: dict | None) -> dict:
     merged = dict(diagnostics or {})
     try:
@@ -130,7 +144,8 @@ def _snapshot_diagnostics(aircraft: Any, prediction: Any, diagnostics: dict | No
     merged["observation"] = {
         "source": str(getattr(aircraft, "source", "") or ""),
         "source_candidates": [str(item) for item in candidates][:8],
-        "source_freshness": str(getattr(aircraft, "source_freshness", "") or ""),
+        "source_freshness": _source_freshness_text(aircraft),
+        "source_freshness_s": _safe_float(getattr(aircraft, "source_freshness_s", None)),
         "data_quality": str(getattr(aircraft, "data_quality", "") or ""),
         "position_age_s": _safe_float(getattr(aircraft, "position_age_s", None)),
         "field_provenance": {str(key): str(value) for key, value in list(provenance.items())[:16]},

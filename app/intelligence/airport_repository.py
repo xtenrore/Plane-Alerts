@@ -60,6 +60,14 @@ def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return radius * 2 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1 - a)))
 
 
+def _bearing_deg(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dl = math.radians(lon2 - lon1)
+    y = math.sin(dl) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
+    return (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
+
+
 def _normalise_code(value: str | None) -> str:
     return str(value or "").strip().upper()
 
@@ -173,22 +181,45 @@ class AirportRepository:
         out: list[RunwayReference] = []
         for row in rows:
             required = (
-                row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8]
+                row[1], row[2], row[3], row[5], row[6], row[7]
             )
             if any(value in (None, "") for value in required):
                 continue
             try:
+                le_lat = float(row[2])
+                le_lon = float(row[3])
+                he_lat = float(row[6])
+                he_lon = float(row[7])
+                if not all(math.isfinite(v) for v in (le_lat, le_lon, he_lat, he_lon)):
+                    continue
+                sep_km = _haversine_km(le_lat, le_lon, he_lat, he_lon)
+                raw_le_hdg = row[4]
+                raw_he_hdg = row[8]
+                le_hdg = float(raw_le_hdg) if raw_le_hdg not in (None, "") else None
+                he_hdg = float(raw_he_hdg) if raw_he_hdg not in (None, "") else None
+                if le_hdg is None or not math.isfinite(le_hdg):
+                    if sep_km >= 0.05:
+                        le_hdg = _bearing_deg(le_lat, le_lon, he_lat, he_lon)
+                    elif he_hdg is not None and math.isfinite(he_hdg):
+                        le_hdg = (he_hdg + 180.0) % 360.0
+                    else:
+                        continue
+                if he_hdg is None or not math.isfinite(he_hdg):
+                    if sep_km >= 0.05:
+                        he_hdg = _bearing_deg(he_lat, he_lon, le_lat, le_lon)
+                    else:
+                        he_hdg = (le_hdg + 180.0) % 360.0
                 out.append(
                     RunwayReference(
                         airport_ident=str(row[0]),
                         le_ident=str(row[1]),
-                        le_latitude_deg=float(row[2]),
-                        le_longitude_deg=float(row[3]),
-                        le_heading_deg=float(row[4]) % 360.0,
+                        le_latitude_deg=le_lat,
+                        le_longitude_deg=le_lon,
+                        le_heading_deg=le_hdg % 360.0,
                         he_ident=str(row[5]),
-                        he_latitude_deg=float(row[6]),
-                        he_longitude_deg=float(row[7]),
-                        he_heading_deg=float(row[8]) % 360.0,
+                        he_latitude_deg=he_lat,
+                        he_longitude_deg=he_lon,
+                        he_heading_deg=he_hdg % 360.0,
                         closed=bool(row[9]),
                     )
                 )

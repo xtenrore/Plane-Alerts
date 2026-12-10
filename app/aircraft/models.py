@@ -18,6 +18,7 @@ class NormalizedAircraft(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
     altitude: float | None = Field(default=None, description="Barometric altitude in metres")
+    on_ground: bool | None = None
     velocity: float | None = Field(default=None, description="Ground speed in m/s")
     heading: float | None = Field(default=None, description="True track/heading degrees")
     turn_rate: float = 0.0

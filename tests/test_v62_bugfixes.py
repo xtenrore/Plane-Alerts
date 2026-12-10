@@ -44,7 +44,7 @@ def _reset_caches() -> None:
 
 
 def test_v62_version_and_prediction_pin() -> None:
-    assert VERSION in {"6.2.0", "6.3.0", "6.4.0"}
+    assert VERSION in {"6.2.0", "6.3.0", "6.4.0", "6.5.0"}
     assert PREDICTION_VERSION == "5.3-3d-proximity-age-aware"
     assert upper_air.CONTRAIL_LEVELS_HPA == (400, 300, 250, 225, 200, 150)
 

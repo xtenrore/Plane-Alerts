@@ -752,7 +752,12 @@ def evaluate_cached_terrain_los(
 
     eff_cache = _default_terrain_cache() if cache is None else cache
     if cache is None or eff_cache is _default_terrain_cache():
-        from .terrain_horizon_v61 import check_horizon_mask_los, load_horizon_mask_sync, schedule_horizon_mask_warmup
+        from .terrain_horizon_v61 import (
+            MOBILITY_BUFFER_KM,
+            check_horizon_mask_los,
+            load_horizon_mask_sync,
+            schedule_horizon_mask_warmup,
+        )
 
         mask = load_horizon_mask_sync(float(obs_lat), float(obs_lon))
         if mask is not None and dist_km <= 45.0:
@@ -765,25 +770,36 @@ def evaluate_cached_terrain_los(
                 aircraft_altitude_m=float(ac_alt),
                 horizontal_distance_km=dist_km,
             )
-            drop_m = earth_curvature_drop_m(dist_km)
-            angle_deg = geometric_elevation_angle_deg(obs_elev, ac_alt, dist_km)
-            return TerrainLineOfSightResult(
-                status="blocked" if blocked else "clear",
-                reason_code="TERRAIN_BLOCKED_HORIZON_MASK" if blocked else "TERRAIN_CLEAR_HORIZON_MASK",
-                explanation=(
-                    f"Precomputed 360° DEM horizon mask blocked sightline at {obs_dist:.1f} km (clearance {clearance_deg:.2f}°)."
-                    if blocked
-                    else f"Precomputed 360° DEM horizon mask clear (clearance {clearance_deg:+.2f}°, 2 km mobility buffer active)."
-                ),
-                terrain_data_version=mask.source,
-                terrain_quality="verified",
-                horizontal_distance_km=round(dist_km, 3),
-                observer_elevation_m=round(obs_elev, 2),
-                aircraft_altitude_m=round(ac_alt, 2),
-                earth_curvature_drop_at_target_m=round(drop_m, 2),
-                elevation_angle_deg=round(angle_deg, 3),
+            # Only treat a clear result from the single-tuple horizon mask as
+            # authoritative when the full cumulative profile was evaluated or the
+            # single global peak lies closer than the aircraft (and outside the
+            # 2 km mobility buffer). Otherwise fall back to the DEM path profile.
+            can_fast_clear = bool(
+                mask.sector_profiles is not None
+                or (obs_dist >= MOBILITY_BUFFER_KM and dist_km > obs_dist)
             )
-        if trigger_fetch:
+            if blocked or can_fast_clear:
+                drop_m = earth_curvature_drop_m(dist_km)
+                angle_deg = geometric_elevation_angle_deg(obs_elev, ac_alt, dist_km)
+                return TerrainLineOfSightResult(
+                    status="blocked" if blocked else "clear",
+                    reason_code="TERRAIN_BLOCKED_HORIZON_MASK" if blocked else "TERRAIN_CLEAR_HORIZON_MASK",
+                    explanation=(
+                        f"Precomputed 360° DEM horizon mask blocked sightline at {obs_dist:.1f} km (clearance {clearance_deg:.2f}°)."
+                        if blocked
+                        else f"Precomputed 360° DEM horizon mask clear (clearance {clearance_deg:+.2f}°, 2 km mobility buffer active)."
+                    ),
+                    terrain_data_version=mask.source,
+                    terrain_quality="verified",
+                    horizontal_distance_km=round(dist_km, 3),
+                    observer_elevation_m=round(obs_elev, 2),
+                    aircraft_altitude_m=round(ac_alt, 2),
+                    earth_curvature_drop_at_target_m=round(drop_m, 2),
+                    elevation_angle_deg=round(angle_deg, 3),
+                )
+            if trigger_fetch and mask.sector_profiles is None:
+                schedule_horizon_mask_warmup(float(obs_lat), float(obs_lon))
+        elif trigger_fetch:
             schedule_horizon_mask_warmup(float(obs_lat), float(obs_lon))
 
     key = _terrain_cache_key(float(obs_lat), float(obs_lon), float(ac_lat), float(ac_lon))

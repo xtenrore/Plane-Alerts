@@ -272,18 +272,37 @@ def _ground_evidence(samples: list[t.HistorySample]) -> bool:
     recent = samples[-5:]
     if len(recent) < 3:
         return False
-    usable = [item for item in recent if item.altitude_m is not None and item.speed_kts is not None]
-    if len(usable) < 3:
+    usable = [
+        item
+        for item in recent
+        if (item.altitude_m is not None or item.on_ground is True) and item.speed_kts is not None
+    ]
+    if len(usable) >= 3:
+        low_alt = sum(
+            item.on_ground is True or (item.altitude_m is not None and float(item.altitude_m) <= 250.0)
+            for item in usable
+        ) >= 3
+        slow = sum(float(item.speed_kts) <= 55.0 for item in usable) >= 3
+        not_climbing = sum(abs(float(item.vertical_rate_mps or 0.0)) <= 1.5 for item in usable) >= 3
+        if low_alt and slow and not_climbing:
+            movement = t.haversine_km(
+                usable[0].latitude, usable[0].longitude, usable[-1].latitude, usable[-1].longitude
+            )
+            span = max(1.0, usable[-1].timestamp - usable[0].timestamp)
+            implied_kts = movement / span / t.KNOTS_TO_KM_S
+            if implied_kts <= 65.0:
+                return True
+    grounded = [item for item in recent if item.on_ground is True]
+    if len(grounded) < 3:
         return False
-    low_alt = sum(float(item.altitude_m) <= 250.0 for item in usable) >= 3
-    slow = sum(float(item.speed_kts) <= 55.0 for item in usable) >= 3
-    not_climbing = sum(abs(float(item.vertical_rate_mps or 0.0)) <= 1.5 for item in usable) >= 3
-    if not (low_alt and slow and not_climbing):
+    if any(item.speed_kts is not None and float(item.speed_kts) > 55.0 for item in grounded):
+        return False
+    if sum(abs(float(item.vertical_rate_mps or 0.0)) <= 1.5 for item in grounded) < 3:
         return False
     movement = t.haversine_km(
-        usable[0].latitude, usable[0].longitude, usable[-1].latitude, usable[-1].longitude
+        grounded[0].latitude, grounded[0].longitude, grounded[-1].latitude, grounded[-1].longitude
     )
-    span = max(1.0, usable[-1].timestamp - usable[0].timestamp)
+    span = max(1.0, grounded[-1].timestamp - grounded[0].timestamp)
     implied_kts = movement / span / t.KNOTS_TO_KM_S
     return implied_kts <= 65.0
 
@@ -382,6 +401,8 @@ def _confidence_evidence(
         and not ground
     ):
         score = max(score, 0.90)
+    if str(getattr(prediction, "state", "")) == "Prediction uncertain":
+        score = min(score, 0.35)
     score = _clamp(score, 0.0, 0.98)
     label = "High" if score >= 0.78 else "Medium" if score >= 0.58 else "Low" if score >= 0.36 else "Uncertain"
     return ConfidenceEvidence(

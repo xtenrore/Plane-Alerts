@@ -42,7 +42,7 @@ TERRARIUM_ZOOM = 11  # ~76m/px at mid-latitudes; ~3-4 tiles cover a 45 km observ
 MOBILITY_BUFFER_KM = 2.0
 MAX_HORIZON_SCAN_KM = 45.0
 LOW_HORIZON_BUILDING_DEG = 4.0
-HORIZON_SCHEMA_VERSION = "v6.1-terrarium-z11-1deg"
+HORIZON_SCHEMA_VERSION = "v6.5-terrarium-z11-1deg-profile"
 
 _db_lock = threading.Lock()
 _inflight_lock = threading.Lock()
@@ -58,6 +58,8 @@ class HorizonMask:
     # 360 tuples of (max_horizon_angle_deg, obstacle_distance_km) indexed by int(azimuth) % 360
     sectors: tuple[tuple[float, float], ...]
     source: str = HORIZON_SCHEMA_VERSION
+    # Optional per-azimuth cumulative-max ridge steps: ((angle_deg, dist_km), ...) for d >= 2.0 km
+    sector_profiles: tuple[tuple[tuple[float, float], ...], ...] | None = None
 
     def horizon_at(self, azimuth_deg: float) -> tuple[float, float]:
         idx = int(round(float(azimuth_deg))) % 360
@@ -93,10 +95,15 @@ def _connect() -> sqlite3.Connection:
             sectors_json TEXT NOT NULL,
             source TEXT NOT NULL,
             updated_at REAL NOT NULL,
+            profiles_json TEXT,
             PRIMARY KEY (lat_key, lon_key)
         )
         """
     )
+    try:
+        conn.execute("ALTER TABLE horizon_masks ADD COLUMN profiles_json TEXT")
+    except sqlite3.OperationalError:
+        pass
     return conn
 
 
@@ -110,7 +117,7 @@ def load_horizon_mask_sync(lat: float, lon: float) -> HorizonMask | None:
             conn = _connect()
             try:
                 row = conn.execute(
-                    "SELECT observer_elevation_m, sectors_json, source FROM horizon_masks WHERE lat_key=? AND lon_key=?",
+                    "SELECT observer_elevation_m, sectors_json, source, profiles_json FROM horizon_masks WHERE lat_key=? AND lon_key=?",
                     key,
                 ).fetchone()
             finally:
@@ -121,12 +128,21 @@ def load_horizon_mask_sync(lat: float, lon: float) -> HorizonMask | None:
         if not isinstance(raw_sectors, list) or len(raw_sectors) != 360:
             return None
         sectors = tuple((float(pair[0]), float(pair[1])) for pair in raw_sectors)
+        sector_profiles: tuple[tuple[tuple[float, float], ...], ...] | None = None
+        if row[3]:
+            raw_profiles = json.loads(str(row[3]))
+            if isinstance(raw_profiles, list) and len(raw_profiles) == 360:
+                sector_profiles = tuple(
+                    tuple((float(pair[0]), float(pair[1])) for pair in az_steps)
+                    for az_steps in raw_profiles
+                )
         mask = HorizonMask(
             observer_lat=key[0],
             observer_lon=key[1],
             observer_elevation_m=float(row[0]),
             sectors=sectors,
             source=str(row[2] or HORIZON_SCHEMA_VERSION),
+            sector_profiles=sector_profiles,
         )
         _mem_cache[key] = mask
         if len(_mem_cache) > 256:
@@ -139,21 +155,30 @@ def load_horizon_mask_sync(lat: float, lon: float) -> HorizonMask | None:
 def _save_horizon_mask_sync(mask: HorizonMask) -> None:
     key = _loc_key(mask.observer_lat, mask.observer_lon)
     payload = json.dumps([[round(a, 3), round(d, 2)] for a, d in mask.sectors], separators=(",", ":"))
+    profiles_payload = (
+        json.dumps(
+            [[[round(a, 3), round(d, 2)] for a, d in steps] for steps in mask.sector_profiles],
+            separators=(",", ":"),
+        )
+        if mask.sector_profiles is not None
+        else None
+    )
     try:
         with _db_lock:
             conn = _connect()
             try:
                 conn.execute(
                     """
-                    INSERT INTO horizon_masks(lat_key, lon_key, observer_elevation_m, sectors_json, source, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO horizon_masks(lat_key, lon_key, observer_elevation_m, sectors_json, source, updated_at, profiles_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(lat_key, lon_key) DO UPDATE SET
                         observer_elevation_m=excluded.observer_elevation_m,
                         sectors_json=excluded.sectors_json,
                         source=excluded.source,
-                        updated_at=excluded.updated_at
+                        updated_at=excluded.updated_at,
+                        profiles_json=excluded.profiles_json
                     """,
-                    (key[0], key[1], float(mask.observer_elevation_m), payload, mask.source, time.time()),
+                    (key[0], key[1], float(mask.observer_elevation_m), payload, mask.source, time.time(), profiles_payload),
                 )
                 conn.commit()
             finally:
@@ -238,15 +263,19 @@ async def compute_and_store_horizon_mask(lat: float, lon: float) -> HorizonMask 
         return None
     eye_elev = obs_elev + 2.0  # 2 m standing eye height
 
-    # Sample distances from 0.6 km out to 45 km (bare terrain only inside 2 km mobility buffer)
+    # Sample blocking terrain strictly at or beyond the 2 km mobility buffer so
+    # nearby <2 km hills/buildings never eclipse distant mountain ridges, and
+    # keep the cumulative horizon envelope so distant peaks never mask closer ridges.
     ring_distances = [
-        0.6, 1.0, 1.5, 2.0, 2.8, 3.8, 5.0, 6.5, 8.5, 11.0,
+        2.0, 2.8, 3.8, 5.0, 6.5, 8.5, 11.0,
         14.0, 18.0, 23.0, 29.0, 36.0, 45.0,
     ]
     sectors: list[tuple[float, float]] = []
+    sector_profiles: list[tuple[tuple[float, float], ...]] = []
     for az in range(360):
-        max_angle = -5.0
+        max_angle = -90.0
         best_dist = 0.0
+        az_steps: list[tuple[float, float]] = []
         for d_km in ring_distances:
             slat, slon = _destination_latlon(key[0], key[1], float(az), d_km)
             elev = _sample_elev(slat, slon)
@@ -259,13 +288,18 @@ async def compute_and_store_horizon_mask(lat: float, lon: float) -> HorizonMask 
             if angle > max_angle:
                 max_angle = angle
                 best_dist = d_km
+                az_steps.append((round(angle, 3), round(d_km, 2)))
+        if max_angle <= -89.0:
+            max_angle = -5.0
         sectors.append((round(max_angle, 3), round(best_dist, 2)))
+        sector_profiles.append(tuple(az_steps))
 
     mask = HorizonMask(
         observer_lat=key[0],
         observer_lon=key[1],
         observer_elevation_m=round(eye_elev, 2),
         sectors=tuple(sectors),
+        sector_profiles=tuple(sector_profiles),
     )
     await asyncio.to_thread(_save_horizon_mask_sync, mask)
     return mask
@@ -274,7 +308,8 @@ async def compute_and_store_horizon_mask(lat: float, lon: float) -> HorizonMask 
 def schedule_horizon_mask_warmup(lat: float, lon: float) -> None:
     """Fire-and-forget background warmup for a location's 360° horizon mask."""
     key = _loc_key(lat, lon)
-    if key in _mem_cache:
+    cached = _mem_cache.get(key)
+    if cached is not None and cached.sector_profiles is not None:
         return
     with _inflight_lock:
         if key in _inflight_keys:
@@ -284,7 +319,7 @@ def schedule_horizon_mask_warmup(lat: float, lon: float) -> None:
     async def _runner() -> None:
         try:
             existing = await asyncio.to_thread(load_horizon_mask_sync, key[0], key[1])
-            if existing is None:
+            if existing is None or existing.sector_profiles is None:
                 await compute_and_store_horizon_mask(key[0], key[1])
         finally:
             with _inflight_lock:
@@ -351,12 +386,26 @@ def check_horizon_mask_los(
     Enforces the 2 km local mobility buffer so sub-2 km urban clutter never suppresses.
     """
     az = bearing_deg(observer_lat, observer_lon, aircraft_lat, aircraft_lon)
-    horizon_deg, obs_dist_km = mask.horizon_at(az)
+    idx = int(round(float(az))) % 360
     ac_angle = geometric_elevation_angle_deg(
         mask.observer_elevation_m,
         aircraft_altitude_m,
         max(0.05, horizontal_distance_km),
     )
+    if mask.sector_profiles is not None:
+        profile = mask.sector_profiles[idx]
+        intervening = [
+            (ang, dist)
+            for ang, dist in profile
+            if MOBILITY_BUFFER_KM <= dist < horizontal_distance_km
+        ]
+        if not intervening:
+            return False, round(ac_angle, 2), 0.0
+        horizon_deg, obs_dist_km = max(intervening, key=lambda pair: pair[0])
+        blocked = (ac_angle + 0.4) < horizon_deg
+        return blocked, round(ac_angle - horizon_deg, 2), obs_dist_km
+
+    horizon_deg, obs_dist_km = mask.sectors[idx]
     if horizontal_distance_km <= obs_dist_km or obs_dist_km < MOBILITY_BUFFER_KM:
         return False, round(ac_angle - horizon_deg, 2), obs_dist_km
     # Require conservative 0.4° margin below ridge to suppress

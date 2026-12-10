@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import math
 import os
 import time
 from dataclasses import dataclass
@@ -57,8 +58,26 @@ EUROPE_SENTINELS: tuple[SentinelRegion, ...] = (
 )
 
 _last_saved: dict[tuple[str, str], tuple[float, float, float]] = {}
+_region_provider_cursors: dict[str, int] = {}
+_region_sample_cursors: dict[str, int] = {}
 _admin_regions: tuple[SentinelRegion, ...] = ()
 _admin_regions_refreshed = 0.0
+
+
+def _source_freshness_text(ac: Any) -> str:
+    value = getattr(ac, "source_freshness_s", None)
+    if value is None:
+        legacy = getattr(ac, "source_freshness", None)
+        return "" if legacy is None else str(legacy)
+    if isinstance(value, bool):
+        return ""
+    try:
+        num = float(value)
+        if math.isfinite(num):
+            return str(round(num, 3))
+    except (TypeError, ValueError):
+        pass
+    return str(value)
 
 
 def _sample_point(ac: Any, now: float) -> dict[str, Any]:
@@ -67,21 +86,136 @@ def _sample_point(ac: Any, now: float) -> dict[str, Any]:
         "altitude_m": getattr(ac, "altitude", None), "heading_deg": getattr(ac, "heading", None),
         "speed_kts": getattr(ac, "ground_speed", None), "vertical_rate_mps": getattr(ac, "vertical_rate_mps", None),
         "position_age_s": getattr(ac, "position_age_s", None), "source": str(getattr(ac, "source", "") or ""),
-        "source_freshness": str(getattr(ac, "source_freshness", "") or ""), "data_quality": str(getattr(ac, "data_quality", "") or ""),
+        "source_freshness": _source_freshness_text(ac), "data_quality": str(getattr(ac, "data_quality", "") or ""),
         "icao24": str(getattr(ac, "icao24", "") or "").lower(),
+        "on_ground": getattr(ac, "on_ground", None),
     }
 
 
-def _should_store(region_id: str, callsign: str, point: dict[str, Any]) -> bool:
-    key = (region_id, callsign)
+def _dedup_key(region_id: str, callsign: str, point: dict[str, Any]) -> tuple[str, str]:
+    icao = str(point.get("icao24") or "").lower().strip()
+    return (region_id, icao or callsign)
+
+
+def _is_store_due(region_id: str, callsign: str, point: dict[str, Any]) -> bool:
+    key = _dedup_key(region_id, callsign, point)
     now = float(point["t"]); lat = float(point["lat"]); lon = float(point["lon"])
     previous = _last_saved.get(key)
     if previous is not None:
         last_t, last_lat, last_lon = previous
         if now - last_t < 45.0 and haversine(last_lat, last_lon, lat, lon) < 1.2:
             return False
-    _last_saved[key] = (now, lat, lon)
     return True
+
+
+def _mark_stored(region_id: str, callsign: str, point: dict[str, Any]) -> None:
+    key = _dedup_key(region_id, callsign, point)
+    now = float(point["t"]); lat = float(point["lat"]); lon = float(point["lon"])
+    _last_saved[key] = (now, lat, lon)
+    if len(_last_saved) > 8192:
+        cutoff = now - 3600.0
+        for old_key, (seen_t, _, _) in list(_last_saved.items()):
+            if seen_t < cutoff:
+                _last_saved.pop(old_key, None)
+        while len(_last_saved) > 8192:
+            _last_saved.pop(next(iter(_last_saved)))
+
+
+def _should_store(region_id: str, callsign: str, point: dict[str, Any]) -> bool:
+    if not _is_store_due(region_id, callsign, point):
+        return False
+    _mark_stored(region_id, callsign, point)
+    return True
+
+
+def _is_airborne_candidate(ac: Any, point: dict[str, Any]) -> bool:
+    if getattr(ac, "on_ground", None) is True:
+        return False
+    if point.get("altitude_m") is not None:
+        return True
+    spd = point.get("speed_kts")
+    return spd is not None and float(spd) >= 30.0
+
+
+def _select_region_rows(
+    region_id: str,
+    candidates: list[tuple[str, dict[str, Any], Any]],
+    *,
+    limit: int = MAX_POINTS_PER_POLL,
+    sample_cursors: dict[str, int] | None = None,
+) -> list[tuple[str, dict[str, Any]]]:
+    if not candidates or limit <= 0:
+        return []
+    cursors = _region_sample_cursors if sample_cursors is None else sample_cursors
+    cursor = cursors.get(region_id, 0)
+    cursors[region_id] = cursor + 1
+
+    airborne = [(cs, pt) for cs, pt, ac in candidates if _is_airborne_candidate(ac, pt)]
+    surface = [(cs, pt) for cs, pt, ac in candidates if not _is_airborne_candidate(ac, pt)]
+
+    def _take_rotating(tier: list[tuple[str, dict[str, Any]]], cap: int) -> list[tuple[str, dict[str, Any]]]:
+        if not tier or cap <= 0:
+            return []
+        if len(tier) <= cap:
+            return list(tier)
+        step = max(1, cap // 2)
+        start = (cursor * step) % len(tier)
+        return [tier[(start + i) % len(tier)] for i in range(cap)]
+
+    selected = _take_rotating(airborne, limit)
+    if len(selected) < limit and surface:
+        selected.extend(_take_rotating(surface, limit - len(selected)))
+    return selected
+
+
+def _region_provider_candidates(
+    region_id: str,
+    manager: Any,
+    region_cursors: dict[str, int] | None = None,
+    *,
+    default_offset: int = 0,
+) -> list[str]:
+    cursors = _region_provider_cursors if region_cursors is None else region_cursors
+    cursor = cursors.get(region_id)
+    if cursor is None:
+        cursor = default_offset % len(PUBLIC_PROVIDERS)
+    cursors[region_id] = (cursor + 1) % len(PUBLIC_PROVIDERS)
+    rotated = [PUBLIC_PROVIDERS[(cursor + offset) % len(PUBLIC_PROVIDERS)] for offset in range(len(PUBLIC_PROVIDERS))]
+    provider_map = getattr(manager, "_provider_by_name", None)
+    if isinstance(provider_map, dict) and provider_map:
+        return [name for name in rotated if (p := provider_map.get(name)) is None or p.can_request_now()]
+    return rotated
+
+
+async def _poll_sentinel_region(
+    region: SentinelRegion,
+    manager: Any,
+    *,
+    region_cursors: dict[str, int] | None = None,
+    default_offset: int = 0,
+) -> tuple[list[Any], str, dict[str, list[Any]]]:
+    candidates = _region_provider_candidates(
+        region.id,
+        manager,
+        region_cursors=region_cursors,
+        default_offset=default_offset,
+    )
+    for provider in candidates:
+        try:
+            aircraft, by_provider = await manager.query_providers(
+                latitude=region.latitude,
+                longitude=region.longitude,
+                radius_nm=RADIUS_NM,
+                provider_names=[provider],
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("sentinel_provider_query_failed region=%s provider=%s", region.id, provider, exc_info=True)
+            continue
+        if aircraft:
+            return aircraft, provider, by_provider
+    return [], (candidates[0] if candidates else "none"), {}
 
 
 async def _refresh_admin_regions(now_mono: float) -> tuple[SentinelRegion, ...]:
@@ -137,7 +271,7 @@ async def _legacy_record_region(region: SentinelRegion, rows: list[tuple[str, di
 
 
 async def _record_region(region: SentinelRegion, aircraft: list[Any], provider_name: str, now: float) -> int:
-    rows: list[tuple[str, dict[str, Any]]] = []
+    candidates: list[tuple[str, dict[str, Any], Any]] = []
     for ac in aircraft:
         if not getattr(ac, "has_position", False):
             continue
@@ -148,13 +282,14 @@ async def _record_region(region: SentinelRegion, aircraft: list[Any], provider_n
             point = _sample_point(ac, now)
         except (TypeError, ValueError):
             continue
-        if not _should_store(region.id, callsign, point):
+        if not _is_store_due(region.id, callsign, point):
             continue
-        rows.append((callsign, point))
-        if len(rows) >= MAX_POINTS_PER_POLL:
-            break
+        candidates.append((callsign, point, ac))
+    rows = _select_region_rows(region.id, candidates, limit=MAX_POINTS_PER_POLL)
     if not rows:
         return 0
+    for callsign, point in rows:
+        _mark_stored(region.id, callsign, point)
     captured = datetime.fromtimestamp(now, timezone.utc)
     payload = {
         "kind": "sentinel_poll", "case_id": f"sentinel-{region.id}-{captured.strftime('%Y%m%d%H%M')}", "captured_at": captured,
@@ -234,7 +369,7 @@ async def _maintain_volume_headroom() -> None:
 
 
 async def run_sentinel_network() -> None:
-    region_cursor = 0; provider_cursor = 0
+    region_cursor = 0
     # Emergency v5.6.6 recovery runs before the initial delay. It may remove
     # only a locally unverified historical operational-Mongo export plus normal
     # repository-acknowledged evidence. Raw unsynced evidence and runtime SQLite
@@ -262,12 +397,13 @@ async def run_sentinel_network() -> None:
             last_next60_resolution = started
         dynamic = await _refresh_admin_regions(started)
         regions = EUROPE_SENTINELS + dynamic
-        region = regions[region_cursor % len(regions)]; provider = PUBLIC_PROVIDERS[provider_cursor % len(PUBLIC_PROVIDERS)]
-        region_cursor += 1; provider_cursor += 1
-        stored = 0; aircraft_count = 0
+        region_idx = region_cursor % len(regions)
+        region = regions[region_idx]
+        region_cursor += 1
+        stored = 0; aircraft_count = 0; provider = "none"
         try:
             manager = monitor.get_provider_manager()
-            aircraft, _ = await manager.query_providers(latitude=region.latitude, longitude=region.longitude, radius_nm=RADIUS_NM, provider_names=[provider])
+            aircraft, provider, _ = await _poll_sentinel_region(region, manager, default_offset=region_idx)
             aircraft_count = len(aircraft)
             if aircraft:
                 stored = await _record_region(region, aircraft, provider, time.time())

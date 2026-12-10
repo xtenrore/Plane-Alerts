@@ -231,22 +231,35 @@ def match_runway_threshold(
 
             glidepath_deg: float | None = None
             if aircraft_agl_m is not None and along_track_before_km > 0.25:
-                glidepath_deg = math.degrees(
-                    math.atan2(max(0.0, float(aircraft_agl_m)), along_track_before_km * 1000.0)
-                )
+                agl_val = float(aircraft_agl_m)
+                if agl_val >= 0.0:
+                    glidepath_deg = math.degrees(
+                        math.atan2(agl_val, along_track_before_km * 1000.0)
+                    )
+                elif agl_val < -320.0:
+                    glidepath_deg = 0.0
+                # Negative AGL within plausible high-QNH pressure offset (-320..0 m)
+                # leaves glidepath_deg=None instead of clamping to 0.0 deg.
 
             rollout_cpa_km: float | None = None
             if observer_lat is not None and observer_lon is not None:
-                # Sample points from current aircraft position to threshold and along runway rollout to opposite end
+                # Sample points from current aircraft position to threshold and
+                # through the landing touchdown zone (up to min(1.0 km, 35% of runway)),
+                # avoiding the opposite departure end.
                 sample_distances: list[float] = []
                 for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
                     p_lat = aircraft_lat + (threshold.latitude - aircraft_lat) * frac
                     p_lon = aircraft_lon + (threshold.longitude - aircraft_lon) * frac
                     sample_distances.append(traj.haversine_km(p_lat, p_lon, observer_lat, observer_lon))
-                for frac in (0.25, 0.5, 0.75, 1.0):
-                    p_lat = threshold.latitude + (opposite.latitude - threshold.latitude) * frac
-                    p_lon = threshold.longitude + (opposite.longitude - threshold.longitude) * frac
-                    sample_distances.append(traj.haversine_km(p_lat, p_lon, observer_lat, observer_lon))
+                rwy_len_km = traj.haversine_km(
+                    threshold.latitude, threshold.longitude, opposite.latitude, opposite.longitude
+                )
+                if rwy_len_km >= 0.2:
+                    tdz_frac = min(0.35, 1.0 / rwy_len_km)
+                    for frac in (0.5 * tdz_frac, tdz_frac):
+                        p_lat = threshold.latitude + (opposite.latitude - threshold.latitude) * frac
+                        p_lon = threshold.longitude + (opposite.longitude - threshold.longitude) * frac
+                        sample_distances.append(traj.haversine_km(p_lat, p_lon, observer_lat, observer_lon))
                 rollout_cpa_km = min(sample_distances) if sample_distances else None
 
             priority = 0 if aligned_final else 1 if aligned_intercept else 2 if departing_from_rw else 3
@@ -642,7 +655,27 @@ def evaluate_airport_arrival_v6(
         if cpa_time is not None and abs(float(pt_s) - cpa_time) <= 3.0:
             cpa_dist_to_airport_km = d_ap
 
-    observer_inside_airport_radius = observer_to_airport_km <= float(alert_radius_km)
+    observer_to_landing_km = observer_to_airport_km
+    if rw_match and (rw_match.aligned_final or rw_match.aligned_intercept):
+        observer_to_landing_km = traj.haversine_km(float(user_lat), float(user_lon), target_lat, target_lon)
+        for rw in airport.runways:
+            pairs = ((rw.end_a, rw.end_b), (rw.end_b, rw.end_a))
+            for end_t, end_opp in pairs:
+                if end_t.identifier == rw_match.runway_id:
+                    rwy_len_km = traj.haversine_km(
+                        end_t.latitude, end_t.longitude, end_opp.latitude, end_opp.longitude
+                    )
+                    if rwy_len_km >= 0.2:
+                        tdz_frac = min(0.35, 1.0 / rwy_len_km)
+                        tdz_lat = end_t.latitude + (end_opp.latitude - end_t.latitude) * tdz_frac
+                        tdz_lon = end_t.longitude + (end_opp.longitude - end_t.longitude) * tdz_frac
+                        observer_to_landing_km = min(
+                            observer_to_landing_km,
+                            traj.haversine_km(float(user_lat), float(user_lon), tdz_lat, tdz_lon),
+                        )
+                    break
+
+    observer_inside_airport_radius = observer_to_landing_km <= float(alert_radius_km)
     landing_rollout_cpa = rw_match.landing_rollout_cpa_to_observer_km if rw_match else None
     landing_path_enters_observer = bool(
         observer_inside_airport_radius
@@ -860,7 +893,14 @@ def evaluate_airport_arrival_v6(
                 and rw_match.aligned_final
                 and realistic_glidepath
                 and agl_m is not None
-                and 0.0 <= agl_m <= 1250.0
+                and (
+                    (0.0 <= agl_m <= 1250.0)
+                    or (
+                        -320.0 <= agl_m < 0.0
+                        and rw_match.along_track_before_threshold_km <= 10.0
+                        and (speed_kts is None or speed_kts >= 60.0)
+                    )
+                )
                 and rw_match.along_track_before_threshold_km <= 18.0
             )
         )
@@ -932,7 +972,7 @@ def evaluate_airport_arrival_v6(
                 reason_code="AIRPORT_ARRIVAL_AIRPORT_INSIDE_RADIUS",
                 explanation=(
                     f"Destination airport {airport.icao or airport.iata} lies inside observer radius "
-                    f"({observer_to_airport_km:.1f} km <= {alert_radius_km:.1f} km); arrival pass is genuine."
+                    f"({observer_to_landing_km:.1f} km <= {alert_radius_km:.1f} km); arrival pass is genuine."
                 ),
             )
 

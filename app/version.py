@@ -4,7 +4,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-VERSION = "6.4.0"
+VERSION = "6.5.0"
+# v6.5.0: 12 Prediction Lab root-cause fixes (sentinel/ingestion/freshness, trajectory,
+# airport arrival, terrain, weather AGL, camera); model PREDICTION_VERSION unchanged.
 OPERATIONAL_ROLLBACK_SHA = "1a7a88a733952cb30940503d7aa20672887b3c38"
 ROLLBACK_TARGET_RELEASE = "v5.5.3"
 COMMUNITY_ROLLBACK_RELEASE = "v5.5.3"

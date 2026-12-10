@@ -314,6 +314,31 @@ def _anchor_clear_probability(
     return max(0.02, min(0.99, p_clear))
 
 
+def _resolve_reference_elevation_m(
+    *,
+    observer_lat: float,
+    observer_lon: float,
+    sky: CellSkySnapshot,
+    observer_elevation_m: float | None,
+) -> float:
+    """Resolve observer/station elevation (m MSL) so MSL altitudes convert to AGL."""
+    explicit = _num(observer_elevation_m)
+    if explicit is not None:
+        return explicit
+    try:
+        station = str(sky.metar.station_icao or "").strip().upper() if sky.metar else ""
+        if station:
+            ref = airport_repository.by_code(station)
+            if ref is not None and math.isfinite(float(ref.elevation_m)):
+                return float(ref.elevation_m)
+        nearest = airport_repository.nearest(float(observer_lat), float(observer_lon), max_distance_km=50.0)
+        if nearest is not None and math.isfinite(float(nearest.elevation_m)):
+            return float(nearest.elevation_m)
+    except Exception:
+        pass
+    return 0.0
+
+
 def evaluate_spotting_sky_advisory(
     *,
     sky: CellSkySnapshot | None,
@@ -321,6 +346,7 @@ def evaluate_spotting_sky_advisory(
     prediction: TrajectoryPrediction | None,
     observer_lat: float,
     observer_lon: float,
+    observer_elevation_m: float | None = None,
     low_light_advisory: str = "",
     low_horizon_advisory: str = "",
 ) -> SpottingSkyAdvisory:
@@ -333,8 +359,25 @@ def evaluate_spotting_sky_advisory(
             notes.append(low_light_advisory)
         return SpottingSkyAdvisory(None, "Unknown", "", notes)
 
-    alt_m = float(aircraft_altitude_m) if aircraft_altitude_m is not None else 9000.0
-    alt_ft = alt_m * 3.28084
+    ref_elev_m = _resolve_reference_elevation_m(
+        observer_lat=observer_lat,
+        observer_lon=observer_lon,
+        sky=sky,
+        observer_elevation_m=observer_elevation_m,
+    )
+    resolved_alt_m = float(aircraft_altitude_m) if aircraft_altitude_m is not None else None
+    if resolved_alt_m is None and prediction and prediction.path:
+        cpa_pt = min(prediction.path, key=lambda p: p.horizontal_km)
+        if cpa_pt.altitude_m is not None:
+            resolved_alt_m = float(cpa_pt.altitude_m)
+        else:
+            for pt in prediction.path:
+                if pt.altitude_m is not None:
+                    resolved_alt_m = float(pt.altitude_m)
+                    break
+    alt_m = resolved_alt_m if resolved_alt_m is not None else 9000.0
+    agl_m = alt_m - ref_elev_m
+    agl_ft = agl_m * 3.28084
     wcode = sky.weather_code
     wx_str = (sky.metar.wx_string.upper() if sky.metar and sky.metar.wx_string else "")
     vis_m = sky.metar.visibility_m if (sky.metar and sky.metar.visibility_m is not None) else sky.visibility_m
@@ -361,13 +404,15 @@ def evaluate_spotting_sky_advisory(
             if t_bucket in seen_t:
                 continue
             seen_t.add(t_bucket)
-            pt_alt_ft = (pt.altitude_m if pt.altitude_m is not None else alt_m) * 3.28084
-            elev_deg = math.degrees(math.atan2(max(0.05, (pt.altitude_m or alt_m) / 1000.0), max(0.1, pt.horizontal_km)))
+            pt_alt_m = float(pt.altitude_m) if pt.altitude_m is not None else alt_m
+            pt_agl_m = pt_alt_m - ref_elev_m
+            pt_agl_ft = pt_agl_m * 3.28084
+            elev_deg = math.degrees(math.atan2(max(0.05, pt_agl_m / 1000.0), max(0.1, pt.horizontal_km)))
             anchor_probs.append(
-                _anchor_clear_probability(aircraft_alt_ft=pt_alt_ft, elevation_deg=elev_deg, sky=sky)
+                _anchor_clear_probability(aircraft_alt_ft=pt_agl_ft, elevation_deg=elev_deg, sky=sky)
             )
     else:
-        anchor_probs.append(_anchor_clear_probability(aircraft_alt_ft=alt_ft, elevation_deg=30.0, sky=sky))
+        anchor_probs.append(_anchor_clear_probability(aircraft_alt_ft=agl_ft, elevation_deg=30.0, sky=sky))
 
     # Pass visibility probability with spatial cloud-field correlation damper
     mean_p = sum(anchor_probs) / len(anchor_probs)
@@ -393,7 +438,10 @@ def evaluate_spotting_sky_advisory(
     weather_note = ""
     condition_label = "Clear"
     lowest_ceil = sky.metar.lowest_ceiling_ft if sky.metar else None
-    total_cloud = sky.cloud_cover_total_pct if sky.cloud_cover_total_pct is not None else 0.0
+    raw_total_cloud = sky.cloud_cover_total_pct
+    if raw_total_cloud is None and sky.metar and sky.metar.clouds:
+        raw_total_cloud = max(c.cover_fraction for c in sky.metar.clouds) * 100.0
+    total_cloud = float(raw_total_cloud) if raw_total_cloud is not None else 0.0
 
     if is_thunder:
         condition_label = "Thunderstorm"
@@ -407,7 +455,7 @@ def evaluate_spotting_sky_advisory(
     elif is_fog:
         condition_label = "Fog"
         weather_note = f"🌫 Fog — plane won't be visible from the ground (~{vis_pct or 5}%)"
-    elif lowest_ceil is not None and alt_ft <= lowest_ceil - 300.0 and total_cloud >= 75.0:
+    elif lowest_ceil is not None and agl_ft <= lowest_ceil - 300.0 and total_cloud >= 75.0:
         condition_label = "Below Ceiling"
         weather_note = f"☁️ Overcast deck at {int(lowest_ceil):,} ft — plane is flying below clouds (~{vis_pct}% visible)"
     elif vis_pct is not None and vis_pct <= 28:
