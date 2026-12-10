@@ -392,12 +392,18 @@ def evaluate_spotting_sky_advisory(
     is_snow = (wcode in {71, 73, 75, 77, 85, 86}) or ("SN" in wx_str)
     is_fog = (wcode in {45, 48}) or (vis_m is not None and vis_m < 1200.0) or ("FG" in wx_str)
 
-    # Sample up to 3 pass anchors (entry, CPA, exit) along aircraft path
+    # Sample up to 3 in-radius pass anchors (entry, CPA, exit) instead of the
+    # full-horizon path[-1] 150 km away at low elevation angle.
     anchor_probs: list[float] = []
     if prediction and prediction.path:
         path = prediction.path
         cpa_pt = min(path, key=lambda p: p.horizontal_km)
-        anchors: list[ProjectedPoint] = [path[0], cpa_pt, path[-1]]
+        pass_cap_km = max(cpa_pt.horizontal_km + 5.0, 25.0)
+        in_pass = [p for p in path if p.horizontal_km <= pass_cap_km]
+        if len(in_pass) >= 2:
+            anchors: list[ProjectedPoint] = [in_pass[0], cpa_pt, in_pass[-1]]
+        else:
+            anchors = [cpa_pt]
         seen_t: set[int] = set()
         for pt in anchors:
             t_bucket = int(round(pt.seconds))

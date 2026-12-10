@@ -249,11 +249,17 @@ async def _monitor_cycle_v36() -> None:
             )
             if region_has_priority:
                 _promote_priority_region(region.key, time.monotonic())
+            # Keep shared region hot-cadence aware of deferred users in the full region
+            if poll.aircraft and poll.fresh:
+                snap = v35._shared_poller._snapshots.get(region.key)
+                if snap is not None and v35._region_is_hot(region, poll.aircraft):
+                    snap.hot_until_mono = max(snap.hot_until_mono, time.monotonic() + v35.HOT_HOLD_S)
             notifications += sent
             provider_queries += poll.provider_queries
             cache_hits += int(poll.cache_hit)
-            processed_users += len(due_users)
-            _record_users_processed(due_users, evaluation_started_mono)
+            if poll.provider_name != "staggered":
+                processed_users += len(due_users)
+                _record_users_processed(due_users, evaluation_started_mono)
         except Exception:
             logger.exception(
                 "v4_shared_region_failed region=%s users=%d priority=%s",

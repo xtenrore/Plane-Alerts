@@ -494,7 +494,7 @@ async def _regional_live_aircraft(lat: float, lon: float, radius_km: float) -> l
     try:
         from app.worker.monitor import get_provider_manager
 
-        radius_nm = min(220, max(85, int(km_to_nautical_miles(radius_km + 160.0))))
+        radius_nm = min(220, max(120, int(km_to_nautical_miles(min(380.0, radius_km + 320.0)))))
         aircraft, _ = await asyncio.wait_for(
             get_provider_manager().query_providers(latitude=lat, longitude=lon, radius_nm=radius_nm, provider_names=None),
             timeout=3.5,
@@ -553,16 +553,34 @@ async def build_departure_and_arrival_docs(
         ac_lat, ac_lon = float(ac.latitude), float(ac.longitude)
         dist_obs_km = haversine(observer_lat, observer_lon, ac_lat, ac_lon)
         alt_m = getattr(ac, "altitude", None)
-        gs_kt = float(getattr(ac, "ground_speed", None) or 0.0)
+        if alt_m is None:
+            alt_m = getattr(ac, "altitude_m", None)
+        gs_kt = float(getattr(ac, "ground_speed", None) or getattr(ac, "ground_speed_kts", None) or 0.0)
         hdg = getattr(ac, "heading", None)
+        vr_mps = getattr(ac, "vertical_rate_mps", None)
+        pos_age_s = max(0.0, float(getattr(ac, "position_age_s", 0.0) or 0.0))
 
-        # Check if aircraft is on ground or early initial climb (<3,200 m) at a nearby airport
+        # Check if aircraft is on ground or genuinely climbing (<3,200 m AGL) at a nearby airport.
+        # Exclude descending arrivals on final approach (vr_mps < 0)!
         dep_airport = None
         for ap in nearby_airports:
             d_ap = haversine(ap.latitude_deg, ap.longitude_deg, ac_lat, ac_lon)
             ap_elev = float(ap.elevation_m or 0.0)
-            is_ground = d_ap <= 6.5 and (alt_m is None or float(alt_m) <= ap_elev + 320.0)
-            is_early_climb = d_ap <= 22.0 and alt_m is not None and (ap_elev + 200.0) < float(alt_m) <= 3200.0 and gs_kt >= 110.0
+            is_descending = vr_mps is not None and float(vr_mps) <= -1.0
+            is_ground = (
+                d_ap <= 6.5
+                and not is_descending
+                and gs_kt <= 60.0
+                and (alt_m is None or float(alt_m) <= ap_elev + 150.0)
+            )
+            is_climbing = vr_mps is not None and float(vr_mps) >= 1.5
+            is_early_climb = (
+                d_ap <= 22.0
+                and is_climbing
+                and alt_m is not None
+                and (ap_elev + 150.0) < float(alt_m) <= (ap_elev + 3200.0)
+                and gs_kt >= 110.0
+            )
             if is_ground or is_early_climb:
                 dep_airport = (ap, is_ground, d_ap)
                 break
@@ -625,10 +643,16 @@ async def build_departure_and_arrival_docs(
             xt_km = dist_obs_km * math.sin(math.radians(angle_diff))
             along_km = dist_obs_km * math.cos(math.radians(angle_diff))
             hist_cpa = known_pass_callsigns.get(cs) if cs else None
-            effective_cpa = min(xt_km, hist_cpa) if hist_cpa is not None else xt_km
+            # Only let historical CPA refine cross-track when live track is already
+            # reasonably aligned (<= 2.5 * corridor_limit_km), preventing 243 km
+            # off-track reroutes from turning into 2 km false positives!
+            if hist_cpa is not None and xt_km <= max(35.0, corridor_limit_km * 2.5):
+                effective_cpa = min(xt_km, hist_cpa)
+            else:
+                effective_cpa = xt_km
             if effective_cpa <= corridor_limit_km and along_km > 15.0:
                 speed_kms = max(0.12, (gs_kt * 0.514444) / 1000.0)
-                eta_s = along_km / speed_kms
+                eta_s = max(0.0, (along_km / speed_kms) - pos_age_s)
                 if 720.0 <= eta_s <= 3600.0:
                     cpa_at = now + timedelta(seconds=eta_s)
                     candidates.append({

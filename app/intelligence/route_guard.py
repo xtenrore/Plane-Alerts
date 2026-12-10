@@ -650,27 +650,35 @@ def _diverged(
         return False
 
     newest = rows[-1]
-    oldest = next(
-        (row for row in rows if newest[0] - row[0] >= 8.0),
+    # Search REVERSED so climb/go-around divergence compares against the recent
+    # 8-25s window (NOT rows[0] from 120s ago far out on inbound approach!).
+    recent_ref = next(
+        (row for row in reversed(rows[:-1]) if newest[0] - row[0] >= 8.0),
         None,
     )
-    if oldest is None:
+    if recent_ref is None:
         return False
 
-    span = newest[0] - oldest[0]
-    old_distance = haversine_km(
-        oldest[1],
-        oldest[2],
-        destination.latitude,
-        destination.longitude,
-    )
     new_distance = haversine_km(
         newest[1],
         newest[2],
         destination.latitude,
         destination.longitude,
     )
-    increase = new_distance - old_distance
+    recent_distance = haversine_km(
+        recent_ref[1],
+        recent_ref[2],
+        destination.latitude,
+        destination.longitude,
+    )
+    # Also compute minimum distance achieved in the recent window to detect a
+    # go-around that reached close to the airport and is now climbing away.
+    recent_window_rows = [row for row in rows if newest[0] - row[0] <= 45.0]
+    min_recent_distance = min(
+        haversine_km(r[1], r[2], destination.latitude, destination.longitude)
+        for r in recent_window_rows
+    ) if recent_window_rows else recent_distance
+    recent_increase = max(new_distance - recent_distance, new_distance - min_recent_distance)
 
     try:
         track = float(getattr(ac, "heading"))
@@ -693,17 +701,28 @@ def _diverged(
 
     # Climb + increasing airport distance is a general missed-approach/diversion
     # signal and may release quickly. Ordinary terminal vectoring cannot.
-    if climbing and increase >= max(
+    if climbing and recent_increase >= max(
         0.8,
         min(2.0, new_distance * 0.015),
     ):
         return True
 
-    if span < 30.0:
+    sustained_ref = next(
+        (row for row in reversed(rows[:-1]) if newest[0] - row[0] >= 30.0),
+        None,
+    )
+    if sustained_ref is None:
         return False
+    sustained_old_distance = haversine_km(
+        sustained_ref[1],
+        sustained_ref[2],
+        destination.latitude,
+        destination.longitude,
+    )
+    sustained_increase = max(new_distance - sustained_old_distance, new_distance - min_recent_distance)
     return (
         heading_away
-        and increase >= max(
+        and sustained_increase >= max(
             3.0,
             min(8.0, new_distance * 0.05),
         )

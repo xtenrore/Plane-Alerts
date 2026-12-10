@@ -116,7 +116,7 @@ def shared_midpoint_motion(
 
     _misses += 1
     latest = recent[-1]
-    vertical_rate = latest.vertical_rate_mps or 0.0
+    vertical_rate = t._smoothed_vertical_rate_mps(recent)
     lat = latest.latitude
     lon = latest.longitude
     projected_heading = float(heading_deg) % 360.0
@@ -128,6 +128,7 @@ def shared_midpoint_motion(
         if seconds > 0:
             acceleration_factor = max(0.0, 1.0 - (seconds - step_s) / t._ACCEL_DECAY_S)
             turn_factor = max(0.0, 1.0 - (seconds - step_s) / t._TURN_DECAY_S)
+            vr_factor = max(0.0, 1.0 - (seconds - step_s) / t._VR_DECAY_S)
             next_speed, next_heading, midpoint_speed, midpoint_heading = _midpoint_step(
                 projected_speed,
                 projected_heading,
@@ -146,7 +147,11 @@ def shared_midpoint_motion(
             projected_speed = next_speed
             projected_heading = next_heading
             if altitude is not None:
-                altitude = max(0.0, altitude + vertical_rate * step_s)
+                next_alt = altitude + vertical_rate * vr_factor * step_s
+                if vertical_rate < 0:
+                    altitude = max(0.0, next_alt)
+                else:
+                    altitude = min(15500.0, next_alt)
         points.append(
             MidpointMotionPoint(
                 seconds=float(seconds),

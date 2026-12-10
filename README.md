@@ -4,7 +4,7 @@ Plane Alerts is a Telegram-based aircraft spotting alert system. It combines liv
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v6.5.0**
+**Current code version: Plane Alerts v6.6.0**
 
 **Current prediction version: `5.3-3d-proximity-age-aware`**
 

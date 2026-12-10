@@ -85,7 +85,37 @@ def _unit_vector(lat: float, lon: float) -> tuple[float, float, float]:
 
 def _tracking_radius_km(user: dict) -> float:
     loc = user["location"]
-    return max(0.0, float(loc.get("radius_km", settings.default_radius_km))) + EXTRA_TRACKING_MARGIN_KM
+    base_radius = max(0.0, float(loc.get("radius_km", settings.default_radius_km)))
+    # Respect larger per-category / per-aircraft custom radii so scale_v53 never
+    # discards aircraft that are inside a user's custom override radius!
+    max_r = base_radius
+    for key in ("category_radii", "aircraft_radii", "custom_radii"):
+        mapping = user.get(key) or (user.get("filters") or {}).get(key)
+        if isinstance(mapping, dict):
+            for val in mapping.values():
+                try:
+                    max_r = max(max_r, float(val))
+                except (TypeError, ValueError):
+                    pass
+    profiles = user.get("alert_profiles") or []
+    if isinstance(profiles, list):
+        for prof in profiles:
+            if not isinstance(prof, dict) or prof.get("enabled") is False:
+                continue
+            try:
+                if prof.get("radius_km") is not None:
+                    max_r = max(max_r, float(prof["radius_km"]))
+            except (TypeError, ValueError):
+                pass
+            for key in ("category_radii", "aircraft_radii"):
+                mapping = prof.get(key)
+                if isinstance(mapping, dict):
+                    for val in mapping.values():
+                        try:
+                            max_r = max(max_r, float(val))
+                        except (TypeError, ValueError):
+                            pass
+    return min(250.0, max_r) + EXTRA_TRACKING_MARGIN_KM
 
 
 def _indexed_user(user: dict) -> IndexedUser:

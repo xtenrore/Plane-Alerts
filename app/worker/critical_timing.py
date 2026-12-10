@@ -42,24 +42,24 @@ def _effective_latest_age(samples: Iterable[Any], *, now: float | None = None) -
 def _live_freshness_limit(samples: Iterable[Any]) -> float:
     """Return the final defensive freshness limit for the latest observation.
 
-    v4.6 uses the same bounded speed-dependent rule as the prediction confidence
-    layer. Missing/invalid speed keeps the previous conservative 12-second
-    defense-in-depth cutoff rather than granting a slow-aircraft allowance that
-    cannot be justified without speed evidence.
+    Uses latest valid speed, falling back to recent valid contiguous sample speeds
+    when a single ADS-B message drops velocity, and keeping the conservative 12s
+    cutoff when no valid speed evidence exists at all.
     """
-    latest = _latest_sample(samples)
-    if latest is None:
+    ordered = sorted(list(samples), key=lambda item: float(getattr(item, "timestamp", 0.0) or 0.0))
+    if not ordered:
         return _MISSING_SPEED_FRESHNESS_S
-    try:
-        raw_speed = getattr(latest, "speed_kts", None)
-        if raw_speed is None:
-            return _MISSING_SPEED_FRESHNESS_S
-        speed = float(raw_speed)
-        if not 0.0 <= speed <= 1400.0:
-            return _MISSING_SPEED_FRESHNESS_S
-    except (TypeError, ValueError):
-        return _MISSING_SPEED_FRESHNESS_S
-    return float(freshness_limit_s(speed))
+    for candidate in reversed(ordered[-5:]):
+        try:
+            raw_speed = getattr(candidate, "speed_kts", None)
+            if raw_speed is None:
+                continue
+            speed = float(raw_speed)
+            if 0.0 <= speed <= 1400.0:
+                return float(freshness_limit_s(speed))
+        except (TypeError, ValueError):
+            continue
+    return _MISSING_SPEED_FRESHNESS_S
 
 
 def _harden_prediction_freshness(prediction: Any, samples: Iterable[Any], *, now: float | None = None):
@@ -68,15 +68,24 @@ def _harden_prediction_freshness(prediction: Any, samples: Iterable[Any], *, now
     limit = _live_freshness_limit(sample_list)
     if age is None or age <= limit:
         return prediction
-    return replace(
-        prediction,
-        state="Prediction uncertain",
-        confidence="Uncertain",
-        confidence_score=min(0.25, float(getattr(prediction, "confidence_score", 0.0) or 0.0)),
-        enters_alert_radius=False,
-        stale=True,
-        reason=f"ADS-B position age {age:.1f}s exceeds the {limit:.1f}s speed-dependent live-alert freshness limit",
-    )
+    changes: dict[str, Any] = {
+        "state": "Prediction uncertain",
+        "confidence": "Uncertain",
+        "confidence_score": min(0.25, float(getattr(prediction, "confidence_score", 0.0) or 0.0)),
+        "enters_alert_radius": False,
+        "stale": True,
+        "reason": f"ADS-B position age {age:.1f}s exceeds the {limit:.1f}s speed-dependent live-alert freshness limit",
+    }
+    for opt_field, opt_val in (
+        ("time_to_cpa_s", None),
+        ("radius_entry_s", None),
+        ("already_passed", False),
+        ("turning_away", False),
+        ("path", []),
+    ):
+        if hasattr(prediction, opt_field):
+            changes[opt_field] = opt_val
+    return replace(prediction, **changes)
 
 
 async def _bounded_safe_query(self: ProviderManager, provider: Any, latitude: float, longitude: float, radius_nm: int):

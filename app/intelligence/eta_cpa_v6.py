@@ -119,10 +119,14 @@ def refine_age_aware_radius_entry_s(
     if non_neg:
         first_h = _finite(getattr(non_neg[0], "horizontal_km", None))
         first_t = _finite(getattr(non_neg[0], "seconds", None))
-        # Only snap immediately to first_t if even the preceding pre-age sample was already inside radius
+        # Only snap immediately to first_t if it is truly at t == 0.0; if a truncated
+        # path starts at first_t > 0 (e.g., +1.5s) already inside radius with no
+        # preceding sample, prefer fallback_entry_s (or 0.0) instead of biasing +first_t.
         first_idx = pts.index(non_neg[0])
         if first_h is not None and first_h <= radius and first_idx == 0:
-            return max(0.0, float(first_t or 0.0))
+            if first_t is not None and first_t <= 1e-6:
+                return 0.0
+            return 0.0 if fallback_entry_s is None else max(0.0, float(fallback_entry_s))
 
     for prev_pt, curr_pt in zip(pts, pts[1:]):
         h0 = _finite(getattr(prev_pt, "horizontal_km", None))
@@ -175,7 +179,8 @@ def diagnose_eta_cpa(
 
     latest = ordered[-1]
     effective_age = max(float(latest.position_age_s or 0.0), max(0.0, effective_now - float(latest.timestamp)))
-    speed_kts = _finite(latest.speed_kts) or 250.0
+    raw_speed = _finite(latest.speed_kts)
+    speed_kts = 250.0 if raw_speed is None else raw_speed
     limit_s = freshness_limit_s(speed_kts)
     pos_unc_km = position_uncertainty_km(ordered, now=effective_now)
     cpa_t = _finite(getattr(prediction, "time_to_cpa_s", None))
@@ -188,29 +193,40 @@ def diagnose_eta_cpa(
     h_spread = _finite(getattr(prediction, "heading_stability_deg", None))
     s_spread = _finite(getattr(prediction, "speed_stability_kts", None))
     stale = bool(getattr(prediction, "stale", False)) or effective_age > limit_s
+    pred_state = str(getattr(prediction, "state", "") or "")
     conf_label = str(getattr(prediction, "confidence", "Uncertain") or "Uncertain")
     pred_reason = str(getattr(prediction, "reason", "") or "")
 
     speed_km_s = max(0.03, float(speed_kts) * traj.KNOTS_TO_KM_S)
     horizon_s = float(cpa_t or 0.0)
-    # Uncertainty grows with position uncertainty, turn rate, speed spread, and horizon
-    turn_cross_km = (horizon_s / 60.0) * abs(turn_rate) * 0.45
+    # Dimensionally physical cross-track uncertainty: scales with groundspeed and
+    # bounded by the predictor's 45s turn-decay horizon (no infinite growth).
+    eff_turn_s = min(horizon_s, float(traj._TURN_DECAY_S))
+    turn_angle_rad = math.radians(min(45.0, abs(turn_rate) * eff_turn_s * 0.35))
+    turn_cross_km = speed_km_s * horizon_s * math.sin(turn_angle_rad) if abs(turn_rate) >= 0.05 else 0.0
     cpa_unc_km = round(pos_unc_km + turn_cross_km, 3)
+    accel_eta_term = (0.04 * horizon_s * min(2.0, abs(accel))) if abs(accel) >= 0.35 else 0.0
     eta_unc_s = (
         round(
             max(
                 3.0,
                 (pos_unc_km / speed_km_s)
                 + (0.08 * horizon_s if abs(turn_rate) >= 0.25 else 0.03 * horizon_s)
+                + accel_eta_term
                 + (0.12 * horizon_s if (s_spread is not None and s_spread > 20.0) else 0.0),
             ),
             2,
         )
-        if cpa_t is not None and not stale
+        if cpa_t is not None and not stale and pred_state != "Prediction uncertain"
         else None
     )
 
-    eta_available = cpa_t is not None and not stale and "single cold-start observation" not in pred_reason
+    eta_available = (
+        cpa_t is not None
+        and not stale
+        and pred_state != "Prediction uncertain"
+        and "single cold-start observation" not in pred_reason
+    )
     eta_reliable = bool(
         eta_available
         and conf_label in {"High", "Medium", "Low"}
@@ -333,7 +349,9 @@ def evaluate_confirmed_pass_eta_error(
             explanation="Pass was observed, but ETA was unavailable/uncertain at snapshot time.",
         )
 
-    actual_dt_s = max(0.0, float(observed_closest_epoch_s) - float(predicted_at_epoch_s))
+    # Keep signed observed delta so late post-CPA predictions (observed_closest_epoch_s
+    # < predicted_at_epoch_s) are scored honestly as late instead of clamped to 0.0s.
+    actual_dt_s = float(observed_closest_epoch_s) - float(predicted_at_epoch_s)
     pred_eta_s = float(predicted_time_to_cpa_s)
     signed_err_s = round(pred_eta_s - actual_dt_s, 2)
     abs_err_s = round(abs(signed_err_s), 2)

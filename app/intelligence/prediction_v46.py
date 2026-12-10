@@ -26,9 +26,9 @@ _TURN_MIN_RATES = 3
 _TURN_MIN_SPAN_S = 10.0
 _TURN_MAX_GAP_S = 18.0
 _TURN_MIN_RATE_DEG_S = 0.06
-_TURN_MAX_RATE_DEG_S = 2.2
+_TURN_MAX_RATE_DEG_S = 4.5
 _TURN_MIN_SIGN_AGREEMENT = 0.75
-_TURN_MAX_RATE_SPREAD = 0.32
+_TURN_MAX_RATE_SPREAD = 0.45
 _SHADOW_MAX_HORIZON_S = 600
 _DIAGNOSTIC_TTL_S = 180.0
 _DIAGNOSTIC_MAX = 4096
@@ -182,6 +182,10 @@ def turn_evidence(samples: Iterable[t.HistorySample], *, now: float | None = Non
         rates.append(rate)
 
     span = max(0.0, (last_t or 0.0) - (first_t or 0.0))
+    # Detect straight roll-out: if the aircraft flew straight across its trailing
+    # two intervals, do NOT keep claiming a sustained active turn from older history.
+    if len(rates) >= 3 and abs(rates[-1]) < 0.12 and abs(rates[-2]) < 0.12:
+        return TurnEvidence(False, 0.0, 0, 0.0, None, span, "aircraft rolled out straight")
     meaningful = [rate for rate in rates if abs(rate) >= _TURN_MIN_RATE_DEG_S]
     if len(meaningful) < _TURN_MIN_RATES or span < _TURN_MIN_SPAN_S:
         return TurnEvidence(False, 0.0, len(meaningful), 0.0, None, span, "turn history is too short or weak")
@@ -198,7 +202,7 @@ def turn_evidence(samples: Iterable[t.HistorySample], *, now: float | None = Non
         return TurnEvidence(False, rate, len(meaningful), sign_agreement, spread, span, "turn direction is inconsistent")
     if spread > _TURN_MAX_RATE_SPREAD:
         return TurnEvidence(False, rate, len(meaningful), sign_agreement, spread, span, "turn rate is unstable")
-    return TurnEvidence(True, _clamp(rate, -1.8, 1.8), len(meaningful), sign_agreement, spread, span, "sustained consistent turn")
+    return TurnEvidence(True, _clamp(rate, -3.5, 3.5), len(meaningful), sign_agreement, spread, span, "sustained consistent turn")
 
 
 def _motion_state(samples: list[t.HistorySample]) -> tuple[float | None, float | None]:
@@ -256,20 +260,33 @@ def _shadow_simulation(
             closest = distance
             eta = float(seconds)
     eta = max(0.0, eta - age)
+    in_radius_now = current <= alert_radius_km and closest <= current
     return ShadowResult(
         SHADOW_MODEL_VERSION,
         "turn-aware" if use_turn else "linear",
         closest,
         eta,
-        closest <= alert_radius_km and eta > 0.0,
+        closest <= alert_radius_km and (eta > 0.0 or in_radius_now),
         used_turn,
         turn_rate,
         horizon,
     )
 
 
-def _ground_evidence(samples: list[t.HistorySample]) -> bool:
+def _ground_evidence(
+    samples: list[t.HistorySample],
+    *,
+    observer_altitude_m: float | None = None,
+) -> bool:
     recent = samples[-5:]
+    if len(recent) < 2:
+        return False
+    # Explicitly grounded & slow on >=2 consecutive observations is ground movement.
+    grounded_fast = [item for item in recent[-3:] if item.on_ground is True]
+    if len(grounded_fast) >= 2 and all(
+        item.speed_kts is None or float(item.speed_kts) <= 45.0 for item in grounded_fast
+    ):
+        return True
     if len(recent) < 3:
         return False
     usable = [
@@ -278,11 +295,18 @@ def _ground_evidence(samples: list[t.HistorySample]) -> bool:
         if (item.altitude_m is not None or item.on_ground is True) and item.speed_kts is not None
     ]
     if len(usable) >= 3:
+        # Respect explicit airborne on_ground=False (e.g. slow coastal helicopters/gliders)
+        # unless speed and AGL are unambiguously taxi-like.
+        explicitly_airborne = sum(item.on_ground is False for item in usable) >= 3
+        ref_elev = float(observer_altitude_m) if observer_altitude_m is not None else 0.0
+        alt_limit_agl = 45.0 if explicitly_airborne else (150.0 if observer_altitude_m is not None else 250.0)
+        spd_limit = 30.0 if explicitly_airborne else 55.0
         low_alt = sum(
-            item.on_ground is True or (item.altitude_m is not None and float(item.altitude_m) <= 250.0)
+            item.on_ground is True
+            or (item.altitude_m is not None and (float(item.altitude_m) - ref_elev) <= alt_limit_agl)
             for item in usable
         ) >= 3
-        slow = sum(float(item.speed_kts) <= 55.0 for item in usable) >= 3
+        slow = sum(float(item.speed_kts) <= spd_limit for item in usable) >= 3
         not_climbing = sum(abs(float(item.vertical_rate_mps or 0.0)) <= 1.5 for item in usable) >= 3
         if low_alt and slow and not_climbing:
             movement = t.haversine_km(
@@ -290,7 +314,7 @@ def _ground_evidence(samples: list[t.HistorySample]) -> bool:
             )
             span = max(1.0, usable[-1].timestamp - usable[0].timestamp)
             implied_kts = movement / span / t.KNOTS_TO_KM_S
-            if implied_kts <= 65.0:
+            if implied_kts <= (35.0 if explicitly_airborne else 65.0):
                 return True
     grounded = [item for item in recent if item.on_ground is True]
     if len(grounded) < 3:
@@ -313,6 +337,7 @@ def _confidence_evidence(
     *,
     now: float,
     raw_samples: list[t.HistorySample] | None = None,
+    observer_altitude_m: float | None = None,
 ) -> ConfidenceEvidence:
     latest = samples[-1]
     timing_samples = (raw_samples or samples)[-10:]
@@ -366,7 +391,7 @@ def _confidence_evidence(
     # Keep continuity with the already-tested confidence engine while letting
     # the explicit evidence model cap overconfidence under degraded evidence.
     score = 0.75 * score + 0.25 * float(prediction.confidence_score)
-    ground = _ground_evidence(samples)
+    ground = _ground_evidence(samples, observer_altitude_m=observer_altitude_m)
     reasons: list[str] = []
     if age > freshness:
         reasons.append("speed-dependent freshness limit exceeded")
@@ -441,6 +466,13 @@ def _record_diagnostics(prediction: t.TrajectoryPrediction, payload: dict[str, A
 
 
 def diagnostics_for(prediction: Any, *, consume: bool = False) -> dict[str, Any]:
+    # Prefer direct field on TrajectoryPrediction (preserved across dataclasses.replace()
+    # and completely immune to CPython recycled-id() aliasing!).
+    embedded = getattr(prediction, "v46_diagnostics", None)
+    if isinstance(embedded, dict) and embedded:
+        if consume:
+            _diagnostics.pop(id(prediction), None)
+        return dict(embedded)
     entry = _diagnostics.get(id(prediction))
     if not entry:
         return {}
@@ -481,7 +513,13 @@ def predict_trajectory_v46(
         return prediction
 
     contiguous = t._contiguous_recent(ordered)  # type: ignore[attr-defined]
-    evidence = _confidence_evidence(contiguous, prediction, now=effective_now, raw_samples=ordered)
+    evidence = _confidence_evidence(
+        contiguous,
+        prediction,
+        now=effective_now,
+        raw_samples=ordered,
+        observer_altitude_m=user_altitude_m,
+    )
     turn = turn_evidence(contiguous, now=effective_now)
     linear = _shadow_simulation(
         contiguous, user_lat, user_lon, alert_radius_km,
@@ -499,6 +537,8 @@ def predict_trajectory_v46(
     turning_away = prediction.turning_away
     already_passed = prediction.already_passed
     radius_entry = prediction.radius_entry_s
+    time_to_cpa = prediction.time_to_cpa_s
+    path_out = prediction.path
 
     if evidence.ground_evidence:
         stale = False
@@ -507,6 +547,8 @@ def predict_trajectory_v46(
         turning_away = False
         already_passed = False
         radius_entry = None
+        time_to_cpa = None
+        path_out = []
         reason = "multiple recent observations indicate ground movement; aerial pass prediction withheld"
     elif stale:
         state = "Prediction uncertain"
@@ -514,31 +556,37 @@ def predict_trajectory_v46(
         turning_away = False
         already_passed = False
         radius_entry = None
+        time_to_cpa = None
+        path_out = []
         reason = (
             f"position age {evidence.observation_age_s:.1f}s exceeds "
             f"{evidence.freshness_limit_s:.1f}s speed-dependent freshness limit"
         )
 
-    updated = replace(
-        prediction,
-        state=state,
-        confidence=evidence.label,
-        confidence_score=evidence.score,
-        enters_alert_radius=enters,
-        already_passed=already_passed,
-        turning_away=turning_away,
-        stale=stale,
-        radius_entry_s=radius_entry,
-        reason=reason,
-    )
-    _record_diagnostics(updated, {
+    diag_payload = {
         "production_model": PRODUCTION_MODEL_VERSION,
         "confidence": asdict(evidence),
         "linear_shadow": asdict(linear),
         "turn_shadow": asdict(curved),
         "turn_evidence": asdict(turn),
         "shadow_only": True,
-    })
+    }
+    updated = replace(
+        prediction,
+        state=state,
+        confidence=evidence.label,
+        confidence_score=evidence.score,
+        time_to_cpa_s=time_to_cpa,
+        enters_alert_radius=enters,
+        already_passed=already_passed,
+        turning_away=turning_away,
+        stale=stale,
+        radius_entry_s=radius_entry,
+        reason=reason,
+        path=path_out,
+        v46_diagnostics=diag_payload,
+    )
+    _record_diagnostics(updated, diag_payload)
     return updated
 
 

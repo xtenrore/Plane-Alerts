@@ -35,7 +35,7 @@ from app.intelligence.terrain_visibility_v6 import TerrainLineOfSightResult
 
 DEFAULT_PINNED_MAIN_SHA = "d53535d95b910538341b724d0b1860d2eb049eef"
 DEFAULT_BASELINE_VERSION = "6.3.0"
-DEFAULT_TARGET_VERSION = "6.5.0"
+DEFAULT_TARGET_VERSION = "6.6.0"
 DEFAULT_ROLLBACK_TARGET_RELEASE = "v5.5.3"
 DEFAULT_OPERATIONAL_ROLLBACK_SHA = "1a7a88a733952cb30940503d7aa20672887b3c38"
 DEFAULT_COMMUNITY_ROLLBACK_RELEASE = "v5.5.3"
@@ -502,7 +502,11 @@ class DiagnosticCollectorV6:
             live_freshness_limit_s=live_freshness_limit_s,
         )
         decision = str(final_decision).lower().strip()
-        if coverage_status == "unknown" and decision not in ("suppress", "cancel", "delivery_failure"):
+        if (
+            coverage_status == "unknown"
+            and decision not in ("suppress", "cancel", "delivery_failure")
+            and not (decision == "alert" and notification_id)
+        ):
             decision = "unknown_coverage"
         if decision not in FINAL_DECISION_VALUES_V6:
             decision = "suppress"

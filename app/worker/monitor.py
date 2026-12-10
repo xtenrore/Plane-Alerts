@@ -614,8 +614,16 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                     )
                     continue
 
-        stable_previous_cpa = (old or {}).get("projected_closest_km")
-        observed_closest = min(float((old or {}).get("observed_closest_km") or current), float(current))
+        # Preserve the initially/last-notified CPA separately from latest projected CPA
+        # so gradual turns do not silently ratchet the baseline upward and defeat
+        # prediction_changed / should_cancel_active_alert!
+        stable_previous_cpa = (
+            (old or {}).get("notified_projected_closest_km")
+            if (old or {}).get("notified_projected_closest_km") is not None
+            else (old or {}).get("projected_closest_km")
+        )
+        prev_obs_closest = (old or {}).get("observed_closest_km")
+        observed_closest = min(float(prev_obs_closest), float(current)) if prev_obs_closest is not None else float(current)
         changed = prediction_changed(stable_previous_cpa, pred.projected_closest_km, radius)
         active = bool(old and old.get("message_id") and old.get("active"))
         live_qualifies = pred.enters_alert_radius and pred.confidence_score >= _threshold(spot["min_confidence"])
@@ -821,14 +829,35 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
             continue
 
         if not qualifies:
-            candidate = bool(active and not pred.stale and (route_suppressed or should_cancel_active_alert(pred, stable_previous_cpa, radius)))
-            confirmed, confirmation_count = resolve_cancellation_confirmation(
-                int((old or {}).get("cancel_confirmation_count") or 0),
-                candidate,
+            traj_cancel_cand = bool(active and not pred.stale and should_cancel_active_alert(pred, stable_previous_cpa, radius))
+            route_cancel_cand = bool(active and not pred.stale and route_suppressed)
+            candidate = bool(traj_cancel_cand or route_cancel_cand)
+            # Track route-veto and trajectory-miss confirmations separately so 2
+            # transient route-veto cycles + 1 later trajectory-miss cannot combine.
+            prior_route_cnt = int((old or {}).get("route_cancel_confirmation_count") or 0)
+            prior_traj_cnt = int((old or {}).get("traj_cancel_confirmation_count") or 0)
+            legacy_cnt = int((old or {}).get("cancel_confirmation_count") or 0)
+            if prior_route_cnt == 0 and prior_traj_cnt == 0 and legacy_cnt > 0:
+                if route_cancel_cand:
+                    prior_route_cnt = legacy_cnt
+                else:
+                    prior_traj_cnt = legacy_cnt
+            route_conf, route_cnt = resolve_cancellation_confirmation(
+                prior_route_cnt,
+                route_cancel_cand,
                 fresh_observation=fresh_observation,
                 prediction=pred,
-                route_suppressed=route_suppressed,
+                route_suppressed=True,
             )
+            traj_conf, traj_cnt = resolve_cancellation_confirmation(
+                prior_traj_cnt,
+                traj_cancel_cand,
+                fresh_observation=fresh_observation,
+                prediction=pred,
+                route_suppressed=False,
+            )
+            confirmed = bool(route_conf or traj_conf)
+            confirmation_count = max(route_cnt, traj_cnt)
             if active and confirmed:
                 delivered = await send_or_update_approach(
                     uid, ac, pred, "cancelled", old.get("notification_id", "") or "", old.get("message_id"),
@@ -854,6 +883,8 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                         "projected_closest_km": pred.projected_closest_km,
                         "observed_closest_km": observed_closest,
                         "cancel_confirmation_count": 0,
+                        "route_cancel_confirmation_count": 0,
+                        "traj_cancel_confirmation_count": 0,
                         "initial_confirmation_count": 0,
                         **route_state,
                     }, "$unset": {
@@ -863,9 +894,43 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                         "initial_candidate_time_to_cpa_s": "",
                     }},
                 )
-                enqueue_outcome(user_id=uid, aircraft=ac, outcome="cancelled", observed_closest_km=observed_closest,
-                    final_prediction=pred, previous_projected_closest_km=stable_previous_cpa, route_suppressed=route_suppressed,
-                    route_reason=route_gate.reason if route_gate else "")
+                from app.prediction_lab_audit import enqueue_trajectory_change
+                from app.prediction_lab_v66 import attribute_pre_change_mistake
+
+                mistake_attr = attribute_pre_change_mistake(
+                    change_kind="trajectory_cancelled",
+                    previous_cpa_km=stable_previous_cpa,
+                    previous_eta_s=(old or {}).get("notified_time_to_cpa_s") or (old or {}).get("time_to_cpa_s"),
+                    previous_heading_deg=(old or {}).get("notified_heading_deg"),
+                    previous_source=(old or {}).get("notified_source"),
+                    new_prediction=pred,
+                    aircraft=ac,
+                    samples=hist,
+                    route_suppressed=route_suppressed,
+                    route_reason=route_gate.reason if route_gate else "",
+                ).as_dict()
+                enqueue_outcome(
+                    user_id=uid,
+                    aircraft=ac,
+                    outcome="cancelled",
+                    observed_closest_km=observed_closest,
+                    final_prediction=pred,
+                    previous_projected_closest_km=stable_previous_cpa,
+                    route_suppressed=route_suppressed,
+                    route_reason=route_gate.reason if route_gate else "",
+                    notification_id=old.get("notification_id"),
+                    pre_change_mistake=mistake_attr,
+                )
+                enqueue_trajectory_change(
+                    user_id=uid,
+                    aircraft=ac,
+                    prediction=pred,
+                    change_kind="trajectory_changed",
+                    notification_id=old.get("notification_id"),
+                    stage="cancelled",
+                    pre_change_mistake=mistake_attr,
+                    alert_radius_km=radius,
+                )
                 logger.info(
                     "approach_alert_cancelled user=%s icao=%s old_cpa=%s new_cpa=%.2f confirmations=%d route_veto=%s",
                     uid,
@@ -890,6 +955,8 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                         "updated_at": datetime.now(timezone.utc),
                         "observed_closest_km": observed_closest,
                         "cancel_confirmation_count": confirmation_count,
+                        "route_cancel_confirmation_count": route_cnt,
+                        "traj_cancel_confirmation_count": traj_cnt,
                         "candidate_projected_closest_km": pred.projected_closest_km,
                         "candidate_state": pred.state,
                         "candidate_confidence": pred.confidence,
@@ -1044,9 +1111,20 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                 stage = decide_lifecycle(pred, cam.best_window_start_s if cam else None, cam.best_window_end_s if cam else None).stage
             except Exception:
                 logger.exception("spotting_environment_failed user=%s icao=%s", uid, ac.icao24)
+        if active:
+            from app.intelligence.lifecycle import stabilize_lifecycle_stage
+            stage = stabilize_lifecycle_stage(
+                (old or {}).get("stage"),
+                stage,
+                cam.best_window_start_s if cam else None,
+            )
 
-        nid = (old or {}).get("notification_id") or str(uuid.uuid4())[:12]
-        msgid = (old or {}).get("message_id")
+        # If reactivating after a terminal "passed" state (post-cooldown), start a fresh
+        # notification_id / message_id instead of reusing the old terminal message!
+        prior_stage = str((old or {}).get("stage") or "")
+        is_post_pass_reentry = bool(not active and prior_stage == "passed")
+        nid = str(uuid.uuid4())[:12] if is_post_pass_reentry else ((old or {}).get("notification_id") or str(uuid.uuid4())[:12])
+        msgid = None if is_post_pass_reentry else (old or {}).get("message_id")
         prior_msgid = msgid
         new_msgid = None
         initial_allowed = (
@@ -1054,7 +1132,9 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
             or (stage == "camera_ready" and spot["camera_ready_alerts"])
             or (stage == "photo_now" and spot["photo_now_alerts"])
         )
-        should_send = spot["approach_alerts"] and (bool(msgid) or (initial_allowed and initial_ready))
+        # Gate updates on `active` (not merely `bool(msgid)`) so cancelled/inactive rows
+        # still respect initial_allowed & initial_ready on re-entry!
+        should_send = spot["approach_alerts"] and (active or (initial_allowed and initial_ready))
         if not msgid and initial_allowed and not initial_ready:
             logger.info(
                 "approach_alert_candidate user=%s icao=%s cpa=%.2f t=%s confirmation=%d/%d",
@@ -1078,6 +1158,46 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                 count += 1
             msgid = new_msgid or msgid
 
+        is_now_active = bool(msgid and (active or new_msgid))
+        next_notified_cpa = (
+            pred.projected_closest_km
+            if (new_msgid and (not active or changed))
+            else stable_previous_cpa
+        )
+        if active and changed and new_msgid:
+            try:
+                from app.prediction_lab_audit import enqueue_trajectory_change
+                from app.prediction_lab_v66 import attribute_pre_change_mistake
+
+                mistake_attr = attribute_pre_change_mistake(
+                    change_kind="trajectory_updated",
+                    previous_cpa_km=stable_previous_cpa,
+                    previous_eta_s=(old or {}).get("notified_time_to_cpa_s") or (old or {}).get("time_to_cpa_s"),
+                    previous_heading_deg=(old or {}).get("notified_heading_deg"),
+                    previous_source=(old or {}).get("notified_source"),
+                    new_prediction=pred,
+                    aircraft=ac,
+                    samples=hist,
+                    route_suppressed=route_suppressed,
+                    route_reason=route_gate.reason if route_gate else "",
+                ).as_dict()
+                enqueue_trajectory_change(
+                    user_id=uid,
+                    aircraft=ac,
+                    prediction=pred,
+                    change_kind="trajectory_updated",
+                    notification_id=nid,
+                    stage=stage,
+                    pre_change_mistake=mistake_attr,
+                    alert_radius_km=radius,
+                )
+            except Exception:
+                logger.debug("trajectory_updated_audit_failed user=%s icao=%s", uid, ac.icao24, exc_info=True)
+
+        next_notified_eta = pred.time_to_cpa_s if (new_msgid and (not active or changed)) else (old or {}).get("notified_time_to_cpa_s")
+        next_notified_hdg = getattr(ac, "heading", None) if (new_msgid and (not active or changed)) else (old or {}).get("notified_heading_deg")
+        next_notified_src = getattr(ac, "source", None) if (new_msgid and (not active or changed)) else (old or {}).get("notified_source")
+
         await states.update_one(
             {"user_id": uid, "aircraft_icao24": ac.icao24},
             {"$set": {
@@ -1087,16 +1207,22 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                 "notification_id": nid,
                 "message_id": msgid,
                 "stage": stage,
-                "active": True,
+                "active": is_now_active,
                 "projected_closest_km": pred.projected_closest_km,
+                "notified_projected_closest_km": next_notified_cpa,
+                "notified_time_to_cpa_s": next_notified_eta,
+                "notified_heading_deg": next_notified_hdg,
+                "notified_source": next_notified_src,
                 "observed_closest_km": observed_closest,
                 "time_to_cpa_s": pred.time_to_cpa_s,
                 "prediction_at": datetime.now(timezone.utc),
                 "confidence": pred.confidence,
                 "cancel_confirmation_count": 0,
-                "initial_confirmation_count": 0 if msgid else initial_count,
-                "initial_candidate_projected_closest_km": None if msgid else initial_cpa,
-                "initial_candidate_time_to_cpa_s": None if msgid else initial_eta,
+                "route_cancel_confirmation_count": 0,
+                "traj_cancel_confirmation_count": 0,
+                "initial_confirmation_count": 0 if is_now_active else initial_count,
+                "initial_candidate_projected_closest_km": None if is_now_active else initial_cpa,
+                "initial_candidate_time_to_cpa_s": None if is_now_active else initial_eta,
                 "updated_at": datetime.now(timezone.utc),
                 "expires_at": datetime.now(timezone.utc) + timedelta(hours=2),
                 **route_state,

@@ -261,15 +261,17 @@ async def compute_and_store_horizon_mask(lat: float, lon: float) -> HorizonMask 
     obs_elev = _sample_elev(key[0], key[1])
     if obs_elev is None:
         return None
-    eye_elev = obs_elev + 2.0  # 2 m standing eye height
+    eye_elev = obs_elev + 1.7  # standing eye height (consistent with OBSERVER_EYE_HEIGHT_M)
 
-    # Sample blocking terrain strictly at or beyond the 2 km mobility buffer so
-    # nearby <2 km hills/buildings never eclipse distant mountain ridges, and
-    # keep the cumulative horizon envelope so distant peaks never mask closer ridges.
-    ring_distances = [
-        2.0, 2.8, 3.8, 5.0, 6.5, 8.5, 11.0,
-        14.0, 18.0, 23.0, 29.0, 36.0, 45.0,
-    ]
+    # Dense <=1.5 km radial rings preserving all original anchor distances (2.0..45.0 km)
+    # so steep mountain ridges between 20-45 km are never stepped over (0 extra HTTP calls).
+    ring_distances = sorted(
+        {
+            2.0, 2.8, 3.8, 5.0, 6.5, 8.5, 11.0,
+            14.0, 18.0, 23.0, 29.0, 36.0, 45.0,
+            *[round(2.0 + i * 1.5, 2) for i in range(29)],
+        }
+    )
     sectors: list[tuple[float, float]] = []
     sector_profiles: list[tuple[tuple[float, float], ...]] = []
     for az in range(360):
@@ -297,7 +299,9 @@ async def compute_and_store_horizon_mask(lat: float, lon: float) -> HorizonMask 
     mask = HorizonMask(
         observer_lat=key[0],
         observer_lon=key[1],
-        observer_elevation_m=round(eye_elev, 2),
+        # Store raw ground elevation (NOT +2.0m) so geometric_elevation_angle_deg
+        # does not double-count standing eye height!
+        observer_elevation_m=round(obs_elev, 2),
         sectors=tuple(sectors),
         sector_profiles=tuple(sector_profiles),
     )
@@ -379,35 +383,41 @@ def check_horizon_mask_los(
     aircraft_lon: float,
     aircraft_altitude_m: float,
     horizontal_distance_km: float,
+    observer_elevation_m: float | None = None,
+    altitude_uncertainty_m: float = 75.0,
 ) -> tuple[bool, float, float]:
     """O(1) horizon check against precomputed 360° mask.
 
     Returns `(is_blocked, clearance_deg, obstacle_distance_km)`.
-    Enforces the 2 km local mobility buffer so sub-2 km urban clutter never suppresses.
+    Enforces the 2 km local mobility buffer and distance-scaled altitude uncertainty margin.
     """
     az = bearing_deg(observer_lat, observer_lon, aircraft_lat, aircraft_lon)
     idx = int(round(float(az))) % 360
+    eff_obs_elev = float(observer_elevation_m) if observer_elevation_m is not None else float(mask.observer_elevation_m)
+    dist_km = max(0.05, float(horizontal_distance_km))
     ac_angle = geometric_elevation_angle_deg(
-        mask.observer_elevation_m,
+        eff_obs_elev,
         aircraft_altitude_m,
-        max(0.05, horizontal_distance_km),
+        dist_km,
     )
+    # Distance-scaled angular uncertainty margin (at 2.5 km, 75m QNH uncertainty -> ~0.6 deg)
+    unc_m = max(15.0, 0.35 * max(0.0, float(altitude_uncertainty_m)))
+    margin_deg = max(0.4, math.degrees(math.atan2(unc_m, dist_km * 1000.0)))
     if mask.sector_profiles is not None:
         profile = mask.sector_profiles[idx]
         intervening = [
             (ang, dist)
             for ang, dist in profile
-            if MOBILITY_BUFFER_KM <= dist < horizontal_distance_km
+            if MOBILITY_BUFFER_KM <= dist < dist_km
         ]
         if not intervening:
             return False, round(ac_angle, 2), 0.0
         horizon_deg, obs_dist_km = max(intervening, key=lambda pair: pair[0])
-        blocked = (ac_angle + 0.4) < horizon_deg
+        blocked = (ac_angle + margin_deg) < horizon_deg
         return blocked, round(ac_angle - horizon_deg, 2), obs_dist_km
 
     horizon_deg, obs_dist_km = mask.sectors[idx]
-    if horizontal_distance_km <= obs_dist_km or obs_dist_km < MOBILITY_BUFFER_KM:
+    if dist_km <= obs_dist_km or obs_dist_km < MOBILITY_BUFFER_KM:
         return False, round(ac_angle - horizon_deg, 2), obs_dist_km
-    # Require conservative 0.4° margin below ridge to suppress
-    blocked = (ac_angle + 0.4) < horizon_deg
+    blocked = (ac_angle + margin_deg) < horizon_deg
     return blocked, round(ac_angle - horizon_deg, 2), obs_dist_km

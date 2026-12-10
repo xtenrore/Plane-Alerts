@@ -93,7 +93,7 @@ def _build_motion_projection(
 
     points: list[MotionPoint] = []
     if speed is not None and heading is not None and speed >= 20:
-        vertical_rate = latest.vertical_rate_mps or 0.0
+        vertical_rate = base._smoothed_vertical_rate_mps(recent)
         lat = latest.latitude
         lon = latest.longitude
         projected_heading = heading % 360.0
@@ -112,7 +112,12 @@ def _build_motion_projection(
                 turn_factor = max(0.0, 1.0 - (seconds - step_s) / base._TURN_DECAY_S)
                 projected_heading = (projected_heading + turn * turn_factor * step_s) % 360.0
                 if altitude is not None:
-                    altitude = max(0.0, altitude + vertical_rate * step_s)
+                    vr_factor = max(0.0, 1.0 - (seconds - step_s) / base._VR_DECAY_S)
+                    next_alt = altitude + vertical_rate * vr_factor * step_s
+                    if vertical_rate < 0:
+                        altitude = max(0.0, next_alt)
+                    else:
+                        altitude = min(15500.0, next_alt)
             points.append(
                 MotionPoint(
                     float(seconds),
@@ -295,7 +300,15 @@ def predict_trajectory(
         and not stale
         and not (horizon_edge and closest_h > alert_radius_km * 0.85)
     )
-    turning_away = abs(turn) >= 0.15 and increasing and closest_h >= min(current, alert_radius_km * 1.1)
+    bearing_to_obs = base.bearing_deg(latest.latitude, latest.longitude, user_lat, user_lon)
+    hdg_next = (float(heading) + turn * 5.0) % 360.0
+    rotating_away = abs(base._angle_delta(hdg_next, bearing_to_obs)) > abs(base._angle_delta(float(heading), bearing_to_obs))
+    turning_away = (
+        abs(turn) >= 0.15
+        and increasing
+        and rotating_away
+        and closest_h >= min(current, alert_radius_km * 1.1)
+    )
 
     proximity3d = assess_proximity_3d(
         path=path,
