@@ -474,12 +474,72 @@ def local_changes(root: Path) -> bool:
     return any(line[3:].strip() not in allowed for line in output.splitlines() if len(line) >= 4)
 
 
-def update(root: Path) -> bool:
+def should_run_scheduled_update(root: Path, *, now_epoch: float | None = None) -> tuple[bool, str]:
+    """Honor Terminal Settings CLI / .env controls during unattended overnight updates."""
+    env_path, metadata_path, _ = installation_paths(root)
+    env_vals = parse_env(env_path)
+    meta: dict[str, Any] = {}
+    if metadata_path.exists():
+        try:
+            loaded = json.loads(metadata_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                meta = loaded
+        except Exception:
+            meta = {}
+
+    env_auto = str(env_vals.get("PLANE_ALERTS_AUTO_UPDATE") or "").strip().lower()
+    if env_auto in {"0", "false", "no", "off"}:
+        return False, "Automatic overnight updates are disabled in .env (PLANE_ALERTS_AUTO_UPDATE=false)."
+    if not env_auto and str(meta.get("update_policy") or "").strip().lower() == "manual":
+        return False, "Automatic overnight updates are disabled (update_policy=manual)."
+
+    raw_interval = env_vals.get("PLANE_ALERTS_UPDATE_INTERVAL_DAYS") or str(meta.get("update_interval_days") or "1")
+    try:
+        interval_days = max(1, int(raw_interval))
+    except ValueError:
+        interval_days = 1
+
+    now = time.time() if now_epoch is None else float(now_epoch)
+    try:
+        last_check = float(meta.get("last_update_check_epoch") or 0.0)
+    except (TypeError, ValueError):
+        last_check = 0.0
+    if interval_days > 1 and last_check > 0.0:
+        min_gap_s = max(0.0, interval_days * 86400.0 - 1800.0)
+        if (now - last_check) < min_gap_s:
+            return False, f"Skipping scheduled update check (interval={interval_days}d not yet elapsed)."
+    return True, "ok"
+
+
+def _record_update_check(root: Path, *, now_epoch: float | None = None) -> None:
+    _, metadata_path, _ = installation_paths(root)
+    meta: dict[str, Any] = {}
+    if metadata_path.exists():
+        try:
+            loaded = json.loads(metadata_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                meta = loaded
+        except Exception:
+            meta = {}
+    meta["last_update_check_epoch"] = float(time.time() if now_epoch is None else now_epoch)
+    try:
+        write_json_atomic(metadata_path, meta)
+    except Exception:
+        pass
+
+
+def update(root: Path, *, non_interactive: bool = False) -> bool:
+    if non_interactive:
+        allowed, reason = should_run_scheduled_update(root)
+        if not allowed:
+            print(reason)
+            return True
     release = latest_stable_release()
     tag = str(release["tag_name"])
     target_version = semver(tag)
     installed = current_tag(root)
     if installed and semver(installed) >= target_version:
+        _record_update_check(root)
         print(f"Plane Alerts {installed} is already the newest stable release.")
         return True
     if local_changes(root):
@@ -521,7 +581,12 @@ def update(root: Path) -> bool:
         metadata.setdefault("format", 1)
         metadata.setdefault("community", True)
         metadata.setdefault("repository", REPO)
-        metadata.update({"installed_tag": tag, "installed_commit": target_commit, "verified_at": now_iso()})
+        metadata.update({
+            "installed_tag": tag,
+            "installed_commit": target_commit,
+            "verified_at": now_iso(),
+            "last_update_check_epoch": time.time(),
+        })
         write_json_atomic(metadata_path, metadata)
         write_json_atomic(checkpoint_path, {"step": "ready", "updated_at": now_iso(), "secrets": "not-stored"})
         print(f"Updated successfully to {tag} ({target_commit[:12]}).")
@@ -670,7 +735,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.repair: repair(root); return 0
         if args.reconfigure:
             metadata = configure(root, reconfigure=True); install_service(root, metadata); restart_service(); return 0
-        if args.update: return 0 if update(root) else 2
+        if args.update: return 0 if update(root, non_interactive=bool(args.non_interactive)) else 2
         if args.doctor: return 0 if run_doctor(root, offline=False) else 2
         if args.uninstall: uninstall(root, keep_data=True); return 0
         if args.support_bundle: support_bundle(root); return 0

@@ -64,6 +64,11 @@ class Settings(BaseSettings):
     photography_conditions_cache_seconds: int = 120
     plane_diagnostics_v6_enabled: bool = True
     plane_diagnostics_v6_max_records: int = 2048
+    telemetry_enabled: bool = True
+    telemetry_endpoint: str = "https://telemetry.xtenrore.com/v1/events"
+    plane_alerts_auto_update: bool = True
+    plane_alerts_update_interval_days: int = 1
+    plane_alerts_update_hour: int = 4
 
     predictor_service_url: str = ""
     early_warning_buffer_km: float = 15.0

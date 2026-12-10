@@ -253,6 +253,28 @@ async def _on_dislike(query: Any, user_id: int, notif_id: str) -> None:
         icao24=icao24,
         alert_snapshot=enriched_snapshot,
     )
+    try:
+        from app.prediction_lab_files_v55 import observer_ref
+        from app.telemetry_v67 import community_telemetry
+
+        community_telemetry.bump_counter("unhelpful_marks")
+        if _get_strike_tracker().should_send_telemetry(
+            account_key=observer_ref(user_id),
+            event_kind="unhelpful",
+        ):
+            community_telemetry.emit_background(
+                kind="diagnostic_feedback_v6",
+                stable_reason_code="UNHELPFUL_FEEDBACK",
+                unhelpful_replay=replay_verdict_dict,
+                extra={
+                    "aircraft_type": snapshot.get("aircraft_type") or "",
+                    "stage": snapshot.get("stage") or "",
+                    "provider_count": snapshot.get("provider_count") or 0,
+                    "strike_muted": False,
+                },
+            )
+    except Exception:
+        logger.debug("unhelpful_telemetry_emit_failed notif_id=%s", notif_id, exc_info=True)
 
     ai_analysis = ""
     if notif_doc and ai_judge.can_call():

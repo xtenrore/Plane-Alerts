@@ -57,6 +57,7 @@ from app.bot.messages import (
     CANCEL_MESSAGE,
     CUSTOM_AIRCRAFT_ADDED,
     CUSTOM_AIRCRAFT_PROMPT,
+    EULA_TERMS_TEXT,
     HELP_MESSAGE,
     INVALID_ICAO_CODE,
     INVALID_RADIUS,
@@ -91,6 +92,7 @@ def register_handlers(app: Application) -> None:
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("setup", cmd_setup))
     app.add_handler(CommandHandler("status", cmd_status))
+    app.add_handler(CommandHandler("terms", cmd_terms))
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("location", cmd_location))
     app.add_handler(CommandHandler("preferences", cmd_preferences))
@@ -192,6 +194,13 @@ async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         setup_complete=is_setup,
     )
     await update.message.reply_text(msg, parse_mode=ParseMode.HTML)
+
+
+async def cmd_terms(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/terms — Show EULA, disclaimer & anonymous diagnostic telemetry notice."""
+    if update.message is None:
+        return
+    await update.message.reply_text(EULA_TERMS_TEXT, parse_mode=ParseMode.HTML)
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

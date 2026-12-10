@@ -58,7 +58,7 @@ def _sample_all_keys_blob() -> str:
 
 
 def test_v63_version_pin_and_all_keys_parsing() -> None:
-    assert VERSION == "6.6.0"
+    assert VERSION == "6.7.0"
     assert PREDICTION_VERSION == "5.3-3d-proximity-age-aware"
 
     pool = MultiProviderKeyPool.from_env(environ={}, all_keys_blob=_sample_all_keys_blob())
