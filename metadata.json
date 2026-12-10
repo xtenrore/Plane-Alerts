@@ -1,6 +1,6 @@
 {
-  "name": "Plane Alerts v6.4.0 — Private AI Ops Bug Fixes Update",
-  "description": "Plane Alerts v6.4.0: Live /100 Prediction Lab queue directly inside /ai-ops (no Start Triage required), zero-failure Railway background execution fallback + GitHub API diagnostics, filtered Prediction Lab GitHub sync (unhelpful & trajectory_changed only), AI legit-issue review + non-blocking same-condition side-clue replication.",
+  "name": "Plane Alerts v6.5.0 — Prediction Lab Triage Bug Fixes & Resilience Update",
+  "description": "Plane Alerts v6.5.0: 12 Prediction Lab-verified root-cause fixes across sentinel network, ADS-B ingestion, data freshness, trajectory/CPA, airport arrival geometry, terrain horizon masks, weather MSL-to-AGL, route confirmation and camera safety.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

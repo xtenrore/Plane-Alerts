@@ -67,6 +67,7 @@ def _sample_fingerprint(samples: list[base.HistorySample], max_horizon_s: int, s
         None if latest.speed_kts is None else round(float(latest.speed_kts), 3),
         None if latest.heading_deg is None else round(float(latest.heading_deg) % 360.0, 3),
         None if latest.vertical_rate_mps is None else round(float(latest.vertical_rate_mps), 3),
+        latest.on_ground,
         int(max_horizon_s),
         int(step_s),
     )
@@ -325,6 +326,8 @@ def predict_trajectory(
     )
     if len(recent) < 3:
         score -= 0.10
+        if current > alert_radius_km:
+            score = min(score, 0.35)
     if horizon_edge:
         score -= 0.10
     score = base._clamp(min(score, 0.25) if stale else score, 0.0, 0.98)
@@ -360,9 +363,15 @@ def predict_trajectory(
     elif enters:
         state, reason = "Approaching", "robust projected path enters the configured radius"
     elif increasing:
-        state, reason = "Moving away", f"projected closest pass remains outside {alert_radius_km:.1f} km"
+        state = "Moving away"
+        reason = base._non_entering_reason(
+            closest_h, alert_radius_km, increasing=True, horizon_edge=horizon_edge
+        )
     else:
-        state, reason = "Will not approach", f"projected closest pass remains outside {alert_radius_km:.1f} km"
+        state = "Will not approach"
+        reason = base._non_entering_reason(
+            closest_h, alert_radius_km, increasing=False, horizon_edge=horizon_edge
+        )
 
     prediction = base.TrajectoryPrediction(
         state,

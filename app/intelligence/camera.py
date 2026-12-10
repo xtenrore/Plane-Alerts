@@ -138,9 +138,14 @@ def frame_occupancy(
     wingspan_m: float,
     length_m: float | None = None,
 ) -> FrameEstimate:
-    if min(sensor_width_mm, sensor_height_mm, focal_mm, distance_km, wingspan_m) <= 0:
+    if (
+        not all(math.isfinite(v) for v in (sensor_width_mm, sensor_height_mm, focal_mm, distance_km, wingspan_m))
+        or min(sensor_width_mm, sensor_height_mm, focal_mm, wingspan_m) <= 0
+        or distance_km < 0
+    ):
         raise ValueError("positive geometry values required")
-    distance_m = distance_km * 1000.0
+    effective_distance_km = max(float(distance_km), 1e-3)
+    distance_m = effective_distance_km * 1000.0
     width_pct = 100.0 * (focal_mm * wingspan_m / distance_m) / sensor_width_mm
     height_pct = 100.0 * (focal_mm * length_m / distance_m) / sensor_height_mm if length_m else None
     extent = max(width_pct, height_pct or 0.0)
@@ -149,6 +154,8 @@ def frame_occupancy(
 
 
 def focal_for_fill(sensor_width_mm: float, distance_km: float, wingspan_m: float, target_fill: float = 0.70) -> float:
+    if not math.isfinite(distance_km) or distance_km <= 0 or wingspan_m <= 0:
+        return 0.0
     return target_fill * sensor_width_mm * distance_km * 1000.0 / wingspan_m
 
 
@@ -326,7 +333,8 @@ def _window_score(
     light_quality: float,
     haze_penalty: float,
 ) -> float:
-    distance_score = 1.0 / (1.0 + point.slant_km / 8.0)
+    slant = max(0.0, float(point.slant_km)) if math.isfinite(point.slant_km) else 999.0
+    distance_score = 1.0 / (1.0 + slant / 8.0)
     fill_score = 0.5 if fill is None else max(0.0, 1.0 - abs(fill - 70.0) / 55.0)
     tracking = 1.0 if angular is None else max(0.25, 1.0 - angular / 8.0)
     return 0.38 * distance_score + 0.30 * fill_score + 0.18 * light_quality + 0.14 * tracking - haze_penalty
@@ -366,10 +374,13 @@ def recommend_camera(
     clipping = "Unknown"
     reco_focal = min(lens_max, max(lens_min, int((lens_min + lens_max) / 2)))
     if closest and wingspan:
-        raw = focal_for_fill(geom.sensor_width_mm, closest.slant_km, wingspan, target)
-        reco_focal = int(round(max(lens_min, min(lens_max, raw)) / 10) * 10)
-        est = frame_occupancy(geom.sensor_width_mm, geom.sensor_height_mm, reco_focal, closest.slant_km, wingspan, length)
-        fill, clipping = est.frame_width_pct, est.clipping_risk
+        if math.isfinite(closest.slant_km) and closest.slant_km > 0.0:
+            raw = focal_for_fill(geom.sensor_width_mm, closest.slant_km, wingspan, target)
+            reco_focal = int(round(max(lens_min, min(lens_max, raw)) / 10) * 10)
+            est = frame_occupancy(geom.sensor_width_mm, geom.sensor_height_mm, reco_focal, closest.slant_km, wingspan, length)
+            fill, clipping = est.frame_width_pct, est.clipping_risk
+        else:
+            reco_focal = lens_min
 
     cpa_idx = prediction.path.index(closest) if closest and prediction.path else 0
     next_p = prediction.path[cpa_idx + 1] if prediction.path and cpa_idx + 1 < len(prediction.path) else None
@@ -459,7 +470,7 @@ def recommend_camera(
         if p.seconds > (prediction.time_to_cpa_s or 900) + 45:
             break
         f = occ = None
-        if wingspan:
+        if wingspan and math.isfinite(p.slant_km) and p.slant_km > 0.0:
             f = max(lens_min, min(lens_max, focal_for_fill(geom.sensor_width_mm, p.slant_km, wingspan, target)))
             occ = frame_occupancy(geom.sensor_width_mm, geom.sensor_height_mm, f, p.slant_km, wingspan).frame_width_pct
             if int(p.seconds) % 30 <= 2:

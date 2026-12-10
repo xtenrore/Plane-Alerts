@@ -2,6 +2,11 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v6.5.0 — Prediction Lab Triage Bug Fixes & Resilience Update
+
+- **12 root-cause fixes** across Sentinel Network provider/region lockstep and fallback, v35 ADS-B polling, data freshness/jitter, `alt_baro="ground"`, trajectory CPA/slant/reasons/confidence, airport runway heading recovery / landing-threshold containment / high-QNH negative baro AGL / `StatisticsError` guard, terrain horizon mask profiles, weather MSL-to-AGL conversion, pending-route confirmation preservation, and camera zero-slant safety. Details: `docs/releases/v6.5.0.md`.
+- Verified with 297/297 randomized real-airport geographic replays, 100/100 `short_final_arrival` scan, `791 passed, 1 skipped`, and all 16 benchmarks.
+
 ## v6.4.0 — Private AI Ops Bug Fixes Update
 
 - **Live `/100` Prediction Lab Queue Directly Inside `/ai-ops` (`app/admin/ai_ops_routes_v63.py`, `app/admin/static/ai_ops.html`):** Automatically merges Main Admin's live `build_triage_queue()` items (with their `XX / 100` priority rating, occurrence count, and priority reasons) directly into `/ai-ops` on page load — no "Start Triage" click required before clicking **Assign AI**.

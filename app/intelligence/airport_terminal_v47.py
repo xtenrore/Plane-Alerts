@@ -533,7 +533,8 @@ def _terminal_state(samples: Sequence[TerminalSample], airport: AirportGeometry,
     descending = sum((sample.vertical_rate_mps or 0) <= -0.5 for sample in recent[-4:])
     if sum(h <= 10 and intercept <= 16 for h, intercept, _ in rows[-4:]) >= 3 and distance <= 28 and descending >= 2:
         return "ESTABLISHED_FINAL"
-    earlier = median([h for h, _, _ in rows[:-1] if math.isfinite(h)]) if len(rows) > 1 else math.inf
+    finite_earlier = [h for h, _, _ in rows[:-1] if math.isfinite(h)]
+    earlier = median(finite_earlier) if finite_earlier else -math.inf
     if heading_error <= 14 and intercept_error <= 22 and distance <= 40 and earlier >= 16:
         return "FINAL_INTERCEPT"
     turn = turn_evidence(_as_history(recent), now=now)

@@ -172,7 +172,7 @@ async def _get_active_users() -> list[dict]:
 
 def _sample(ac, now: float) -> HistorySample:
     raw = getattr(ac, "timestamp", None)
-    age = float(getattr(ac, "position_age_s", 0.0) or 0.0)
+    age = max(0.0, float(getattr(ac, "position_age_s", 0.0) or 0.0))
     try:
         if raw is not None:
             value = float(raw)
@@ -182,6 +182,9 @@ def _sample(ac, now: float) -> HistorySample:
                 age = max(age, value)
     except Exception:
         pass
+    sample_kwargs = {}
+    if "on_ground" in getattr(HistorySample, "__dataclass_fields__", ()):
+        sample_kwargs["on_ground"] = getattr(ac, "on_ground", None)
     return HistorySample(
         timestamp=now - age,
         latitude=float(ac.latitude),
@@ -191,6 +194,7 @@ def _sample(ac, now: float) -> HistorySample:
         heading_deg=ac.heading,
         vertical_rate_mps=getattr(ac, "vertical_rate_mps", None),
         position_age_s=age,
+        **sample_kwargs,
     )
 
 
@@ -273,11 +277,17 @@ async def _environment(user: dict, ac, pred, spot: dict) -> dict:
                 google_sev = g_res[0]
         contrail = merge_google_and_sac_contrail(sac_est, google_sev)
 
-    obs_elev = user["location"].get("altitude_m")
+    raw_obs_elev = user["location"].get("elevation_m")
+    if raw_obs_elev is None:
+        raw_obs_elev = user["location"].get("altitude_m")
+    try:
+        obs_elev = float(raw_obs_elev) if raw_obs_elev is not None else None
+    except (TypeError, ValueError):
+        obs_elev = None
     _, low_horizon_note = evaluate_low_horizon_building_advisory(
         observer_lat=lat,
         observer_lon=lon,
-        observer_elevation_m=float(obs_elev) if obs_elev is not None else None,
+        observer_elevation_m=obs_elev,
         prediction=pred,
         aircraft_altitude_m=ac.altitude,
     )
@@ -287,6 +297,7 @@ async def _environment(user: dict, ac, pred, spot: dict) -> dict:
         prediction=pred,
         observer_lat=lat,
         observer_lon=lon,
+        observer_elevation_m=obs_elev,
         low_horizon_advisory=low_horizon_note,
     )
     celestial = celestial_positions(lat, lon)
@@ -386,8 +397,8 @@ def _accepted_latest(sample: HistorySample, history: list[HistorySample]) -> boo
         return False
     latest = history[-1]
     return (
-        abs(latest.timestamp - sample.timestamp) <= 0.2
-        and haversine(latest.latitude, latest.longitude, sample.latitude, sample.longitude) <= 0.02
+        abs(latest.timestamp - sample.timestamp) <= 0.25
+        and haversine(latest.latitude, latest.longitude, sample.latitude, sample.longitude) <= 0.25
     )
 
 
@@ -661,6 +672,15 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
             and terrain_eval is not None
             and terrain_eval.status == "blocked"
         )
+        route_lookup_pending_hold = bool(
+            live_qualifies
+            and not active
+            and route_suppressed
+            and not terrain_suppressed
+            and reactivation_allowed
+            and route_gate is not None
+            and "lookup pending" in str(getattr(route_gate, "reason", "") or "").lower()
+        )
         qualifies = live_qualifies and not route_suppressed and not terrain_suppressed and reactivation_allowed
         route_state = {
             "config_key": config_key,
@@ -706,7 +726,7 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
             live_route_reason=route_gate.reason if route_gate else "",
             initial_confirmations_pending=(
                 max(0, INITIAL_ALERT_CONFIRMATIONS_REQUIRED - int((old or {}).get("initial_confirmation_count") or 0))
-                if qualifies and not active
+                if (qualifies or route_lookup_pending_hold) and not active
                 else 0
             ),
             terrain_cache=eff_terrain_cache,
@@ -897,25 +917,43 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                 )
             else:
                 if old and not old.get("message_id"):
-                    await states.update_one(
-                        {"_id": old["_id"]},
-                        {"$set": {
-                            "active": False,
-                            "stage": "candidate",
-                            "aircraft_type": typ,
-                            "projected_closest_km": pred.projected_closest_km,
-                            "time_to_cpa_s": pred.time_to_cpa_s,
-                            "prediction_at": datetime.now(timezone.utc),
-                            "confidence": pred.confidence,
-                            "updated_at": datetime.now(timezone.utc),
-                            "initial_confirmation_count": 0,
-                            "terrain_cpa_pending_held": 0,
-                            **route_state,
-                        }, "$unset": {
-                            "initial_candidate_projected_closest_km": "",
-                            "initial_candidate_time_to_cpa_s": "",
-                        }},
-                    )
+                    if route_lookup_pending_hold:
+                        await states.update_one(
+                            {"_id": old["_id"]},
+                            {"$set": {
+                                "active": bool(old.get("active")),
+                                "stage": old.get("stage") or "candidate",
+                                "aircraft_type": typ,
+                                "projected_closest_km": pred.projected_closest_km,
+                                "time_to_cpa_s": pred.time_to_cpa_s,
+                                "prediction_at": datetime.now(timezone.utc),
+                                "confidence": pred.confidence,
+                                "updated_at": datetime.now(timezone.utc),
+                                "initial_confirmation_count": int(old.get("initial_confirmation_count") or 0),
+                                "terrain_cpa_pending_held": int(old.get("terrain_cpa_pending_held") or 0),
+                                **route_state,
+                            }},
+                        )
+                    else:
+                        await states.update_one(
+                            {"_id": old["_id"]},
+                            {"$set": {
+                                "active": False,
+                                "stage": "candidate",
+                                "aircraft_type": typ,
+                                "projected_closest_km": pred.projected_closest_km,
+                                "time_to_cpa_s": pred.time_to_cpa_s,
+                                "prediction_at": datetime.now(timezone.utc),
+                                "confidence": pred.confidence,
+                                "updated_at": datetime.now(timezone.utc),
+                                "initial_confirmation_count": 0,
+                                "terrain_cpa_pending_held": 0,
+                                **route_state,
+                            }, "$unset": {
+                                "initial_candidate_projected_closest_km": "",
+                                "initial_candidate_time_to_cpa_s": "",
+                            }},
+                        )
                 supp_decision, supp_reason = classify_suppression_reason_code(
                     prediction=pred,
                     live_qualifies=live_qualifies,
@@ -992,7 +1030,11 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                         route_state["terrain_cpa_pending_held"] = 1
 
         env = None
-        cam = await _camera(uid, ac, pred, user, spot, None)
+        cam = None
+        try:
+            cam = await _camera(uid, ac, pred, user, spot, None)
+        except Exception:
+            logger.exception("camera_recommendation_failed user=%s icao=%s", uid, ac.icao24)
         decision = decide_lifecycle(pred, cam.best_window_start_s if cam else None, cam.best_window_end_s if cam else None)
         stage = decision.stage
         if stage in {"prepare", "camera_ready", "photo_now"}:

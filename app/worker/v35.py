@@ -188,13 +188,33 @@ class SharedRegionPoller:
                 self._provider_cursor.pop(key, None)
                 self._locks.pop(key, None)
 
-    def _next_public_provider(self, key: str) -> str:
+    def _ensure_cursor(self, key: str) -> int:
         cursor = self._provider_cursor.get(key)
         if cursor is None:
-            cursor = int(hashlib.sha1(key.encode("utf-8"), usedforsecurity=False).hexdigest()[:4], 16)
-        name = PUBLIC_PROVIDERS[cursor % len(PUBLIC_PROVIDERS)]
-        self._provider_cursor[key] = cursor + 1
+            cursor = int(hashlib.sha1(key.encode("utf-8"), usedforsecurity=False).hexdigest()[:4], 16) % len(PUBLIC_PROVIDERS)
+            self._provider_cursor[key] = cursor
+        return cursor % len(PUBLIC_PROVIDERS)
+
+    def _next_public_provider(self, key: str) -> str:
+        cursor = self._ensure_cursor(key)
+        name = PUBLIC_PROVIDERS[cursor]
+        self._provider_cursor[key] = (cursor + 1) % len(PUBLIC_PROVIDERS)
         return name
+
+    def _ordered_public_providers(self, key: str) -> list[str]:
+        cursor = self._ensure_cursor(key)
+        rotated = [
+            PUBLIC_PROVIDERS[(cursor + offset) % len(PUBLIC_PROVIDERS)]
+            for offset in range(len(PUBLIC_PROVIDERS))
+        ]
+        provider_map = getattr(monitor._provider_manager, "_provider_by_name", None)
+        if isinstance(provider_map, dict) and provider_map:
+            return [
+                name
+                for name in rotated
+                if (provider_map.get(name) is None or provider_map[name].can_request_now())
+            ]
+        return rotated
 
     async def _query_one(self, region: SharedPollRegion, provider_name: str):
         return await monitor._provider_manager.query_providers(
@@ -240,19 +260,37 @@ class SharedRegionPoller:
             by_provider: dict[str, list[Any]] = {}
             selected = ""
 
-            # Normal cycles query one public feed. A second public feed is used
-            # only if the first is blank/failing, avoiding 4x provider traffic.
-            for _ in range(2):
-                provider_name = self._next_public_provider(region.key)
+            # Stay sticky per region on the active healthy public provider so
+            # source-switch confirmation guards never suffer alternating-poll
+            # blackouts. Skip circuit-open/unrunnable providers and rotate to
+            # healthy fallbacks when a provider fails or returns empty.
+            provider_map = getattr(monitor._provider_manager, "_provider_by_name", None)
+            candidates = self._ordered_public_providers(region.key)
+            healthy_empty_attempts = 0
+            raw_nonempty_provider = ""
+            for provider_name in candidates:
                 if provider_name in attempts:
                     continue
                 attempts.append(provider_name)
+                provider_obj = provider_map.get(provider_name) if isinstance(provider_map, dict) else None
+                prev_errors = getattr(provider_obj, "error_count", 0) if provider_obj is not None else 0
                 result, provider_result = await self._query_one(region, provider_name)
                 by_provider.update(provider_result)
                 if result:
                     aircraft = result
                     selected = provider_name
+                    self._provider_cursor[region.key] = PUBLIC_PROVIDERS.index(provider_name)
                     break
+                provider_errored = (
+                    (provider_obj is not None and getattr(provider_obj, "error_count", 0) > prev_errors)
+                    or (provider_name not in provider_result)
+                )
+                if not provider_errored:
+                    if provider_result.get(provider_name) and not raw_nonempty_provider:
+                        raw_nonempty_provider = provider_name
+                    healthy_empty_attempts += 1
+                    if healthy_empty_attempts >= 2:
+                        break
 
             # Authenticated OpenSky is a last hedge, not a parallel every-cycle
             # request. This protects free/public feeds and preserves key quota.
@@ -318,7 +356,20 @@ class SharedRegionPoller:
             # A genuinely empty region is also a cacheable result. Without this,
             # sparse/empty skies would retry two public providers (+ OpenSky)
             # every five-second scheduler tick and waste more quota than busy
-            # regions. Cache emptiness at the 15-second discovery cadence.
+            # regions. Cache emptiness at the 15-second discovery cadence unless
+            # a source failover was merely held by the switch guard.
+            if raw_nonempty_provider:
+                self._provider_cursor[region.key] = PUBLIC_PROVIDERS.index(raw_nonempty_provider)
+                guard_states = getattr(monitor._provider_manager, "_position_source_guard_v589", None)
+                if isinstance(guard_states, dict) and any(
+                    int((guard_states.get(str(getattr(ac, "icao24", "") or "").lower().strip()) or {}).get("pending_count") or 0) > 0
+                    for items in by_provider.values()
+                    for ac in items
+                ):
+                    return PollResult([], by_provider, True, False, len(attempts), "source_guard_hold", 0.0)
+            elif attempts:
+                self._provider_cursor[region.key] = (self._ensure_cursor(region.key) + 1) % len(PUBLIC_PROVIDERS)
+
             empty_snapshot = SharedSnapshot(
                 fetched_mono=now_mono,
                 fetched_wall=now_wall,

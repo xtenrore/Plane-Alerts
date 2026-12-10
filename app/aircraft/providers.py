@@ -62,6 +62,9 @@ class AircraftDataProvider(abc.ABC):
     failure_threshold = 3
     base_cooldown_s = 10.0
     max_cooldown_s = 120.0
+    auth_base_cooldown_s = 60.0
+    auth_extended_cooldown_s = 300.0
+    auth_max_cooldown_s = 1800.0
     request_timeout_s = 1.7
 
     def __init__(self) -> None:
@@ -126,7 +129,7 @@ class AircraftDataProvider(abc.ABC):
             else:
                 self.unknown_freshness_count += 1
 
-    def record_failure(self, reason: str, *, timeout: bool = False, malformed: bool = False, rate_limited: bool = False, retry_after_s: float | None = None) -> None:
+    def record_failure(self, reason: str, *, timeout: bool = False, malformed: bool = False, rate_limited: bool = False, auth_rejected: bool = False, retry_after_s: float | None = None) -> None:
         self.error_count += 1
         self.last_error = reason
         self.consecutive_failures += 1
@@ -137,13 +140,20 @@ class AircraftDataProvider(abc.ABC):
             self.malformed_response_count += 1
         if rate_limited:
             self.rate_limit_count += 1
-        should_open = rate_limited or self.consecutive_failures >= self.failure_threshold
+        should_open = rate_limited or auth_rejected or self.consecutive_failures >= self.failure_threshold
         if not should_open:
             return
-        exponent = max(0, self.consecutive_failures - self.failure_threshold)
-        cooldown = min(self.max_cooldown_s, self.base_cooldown_s * (2**exponent))
+        if auth_rejected:
+            if self.consecutive_failures <= 1:
+                cooldown = self.auth_base_cooldown_s
+            else:
+                cooldown = min(self.auth_max_cooldown_s, self.auth_extended_cooldown_s * (2 ** (self.consecutive_failures - 2)))
+        else:
+            exponent = max(0, self.consecutive_failures - self.failure_threshold)
+            cooldown = min(self.max_cooldown_s, self.base_cooldown_s * (2**exponent))
         if retry_after_s is not None:
-            cooldown = max(cooldown, min(self.max_cooldown_s, max(1.0, retry_after_s)))
+            max_cap = self.auth_max_cooldown_s if auth_rejected else self.max_cooldown_s
+            cooldown = max(cooldown, min(max_cap, max(1.0, retry_after_s)))
         self.circuit_state = "open"
         self._cooldown_until_mono = time.monotonic() + cooldown
 
@@ -367,8 +377,10 @@ class OpenSkyProvider(AircraftDataProvider):
                 if observed_at is not None and observed_at > received_at + 5.0:
                     observed_at = None
                 age = max(0.0, received_at - observed_at) if observed_at is not None else None
-                values = {"callsign": sv[1], "origin_country": sv[2], "latitude": latitude, "longitude": longitude, "altitude": sv[7], "velocity": sv[9], "heading": sv[10], "vertical_rate_mps": sv[11]}
-                out.append(NormalizedAircraft(icao24=(sv[0] or "").lower().strip(), callsign=(sv[1] or "").strip(), origin_country=sv[2] or "", latitude=latitude, longitude=longitude, altitude=_number(sv[7]), velocity=_number(sv[9]), heading=_number(sv[10]), vertical_rate_mps=_number(sv[11]), position_age_s=age, source_freshness_s=age, data_quality=_quality(age, sv[9], sv[10]), aircraft_type="", timestamp=observed_at, observed_at=observed_at, received_at=received_at, source="opensky", field_provenance=_provenance_for_values("opensky", values), source_candidates=["opensky"]))
+                raw_alt = _number(sv[7])
+                on_ground = sv[8] if isinstance(sv[8], bool) else (False if raw_alt is not None else None)
+                values = {"callsign": sv[1], "origin_country": sv[2], "latitude": latitude, "longitude": longitude, "altitude": sv[7], "on_ground": on_ground, "velocity": sv[9], "heading": sv[10], "vertical_rate_mps": sv[11]}
+                out.append(NormalizedAircraft(icao24=(sv[0] or "").lower().strip(), callsign=(sv[1] or "").strip(), origin_country=sv[2] or "", latitude=latitude, longitude=longitude, altitude=raw_alt, on_ground=on_ground, velocity=_number(sv[9]), heading=_number(sv[10]), vertical_rate_mps=_number(sv[11]), position_age_s=age, source_freshness_s=age, data_quality=_quality(age, sv[9], sv[10]), aircraft_type="", timestamp=observed_at, observed_at=observed_at, received_at=received_at, source="opensky", field_provenance=_provenance_for_values("opensky", values), source_candidates=["opensky"]))
             except Exception:
                 logger.debug("Skipping malformed OpenSky vector: %s", sv[:4])
         return out
@@ -425,7 +437,16 @@ class ProviderManager:
         except MalformedProviderResponse as exc:
             provider.record_failure(str(exc), malformed=True); return []
         except httpx.HTTPStatusError as exc:
-            provider.record_failure(f"HTTP {exc.response.status_code}"); return []
+            status_code = exc.response.status_code
+            provider.record_failure(f"HTTP {status_code}", auth_rejected=status_code in (401, 403))
+            logger.warning(
+                "Provider %s HTTP %d: circuit=%s cooldown_s=%.1f",
+                provider.name,
+                status_code,
+                provider.circuit_state,
+                provider.cooldown_remaining_s,
+            )
+            return []
         except Exception as exc:
             provider.record_failure(type(exc).__name__); logger.warning("Provider %s failed: %s", provider.name, type(exc).__name__); return []
         provider.record_success((time.monotonic() - started) * 1000.0, result)
@@ -478,13 +499,13 @@ class ProviderManager:
                 elif _effective_age(candidate) > _STALE_POSITION_S:
                     notes.append(f"rejected-position:{candidate.source}:stale")
             provenance = dict(primary.field_provenance)
-            for field_name in ("latitude", "longitude", "altitude", "velocity", "heading", "vertical_rate_mps", "callsign", "origin_country", "aircraft_type"):
+            for field_name in ("latitude", "longitude", "altitude", "on_ground", "velocity", "heading", "vertical_rate_mps", "callsign", "origin_country", "aircraft_type"):
                 value = getattr(primary, field_name, None)
                 if value not in (None, "", "UNKNOWN"):
                     provenance.setdefault(field_name, primary.source)
             updates: dict[str, Any] = {"source": primary.source, "source_candidates": sources, "field_provenance": provenance, "merge_notes": notes}
             sorted_records = sorted(records, key=self._provider_rank)
-            for field_name in ("altitude", "velocity", "heading", "vertical_rate_mps"):
+            for field_name in ("altitude", "on_ground", "velocity", "heading", "vertical_rate_mps"):
                 if getattr(primary, field_name) is not None:
                     continue
                 for candidate in sorted_records:
@@ -545,13 +566,25 @@ def _parse_readsb_records(records: list[Any], *, reference_time: float, received
             if seen_pos is not None:
                 if seen_pos > 1_000_000_000:
                     observed_at = _epoch_seconds(seen_pos)
+                elif -2.0 <= seen_pos < 0:
+                    observed_at = min(received_at, reference_time)
                 elif seen_pos >= 0:
                     observed_at = reference_time - seen_pos
             age = max(0.0, received_at - observed_at) if observed_at is not None else None
+            raw_alt_baro = raw.get("alt_baro")
+            alt_baro_m = _feet_to_metres(raw_alt_baro)
+            if isinstance(raw_alt_baro, str) and raw_alt_baro.strip().lower() == "ground":
+                on_ground: bool | None = True
+            elif alt_baro_m is not None:
+                on_ground = False
+            elif isinstance(raw.get("on_ground"), bool):
+                on_ground = raw.get("on_ground")
+            else:
+                on_ground = None
             vertical_fpm = raw.get("baro_rate") if raw.get("baro_rate") is not None else raw.get("geom_rate")
             aircraft_type = str(raw.get("t") or "").strip().upper()
-            values = {"callsign": raw.get("flight"), "latitude": latitude, "longitude": longitude, "altitude": raw.get("alt_baro"), "velocity": raw.get("gs"), "heading": raw.get("track"), "vertical_rate_mps": vertical_fpm, "aircraft_type": aircraft_type}
-            out.append(NormalizedAircraft(icao24=str(raw.get("hex") or "").lower().strip(), callsign=str(raw.get("flight") or "").strip(), origin_country="", latitude=latitude, longitude=longitude, altitude=_feet_to_metres(raw.get("alt_baro")), velocity=_knots_to_ms(raw.get("gs")), heading=_number(raw.get("track")), turn_rate=_number(raw.get("track_rate")) or 0.0, vertical_rate_mps=_fpm_to_mps(vertical_fpm), position_age_s=age, source_freshness_s=age, data_quality=_quality(age, raw.get("gs"), raw.get("track")), aircraft_type=aircraft_type, timestamp=observed_at, observed_at=observed_at, received_at=received_at, source=source, field_provenance=_provenance_for_values(source, values), source_candidates=[source]))
+            values = {"callsign": raw.get("flight"), "latitude": latitude, "longitude": longitude, "altitude": raw_alt_baro, "on_ground": on_ground, "velocity": raw.get("gs"), "heading": raw.get("track"), "vertical_rate_mps": vertical_fpm, "aircraft_type": aircraft_type}
+            out.append(NormalizedAircraft(icao24=str(raw.get("hex") or "").lower().strip(), callsign=str(raw.get("flight") or "").strip(), origin_country="", latitude=latitude, longitude=longitude, altitude=alt_baro_m, on_ground=on_ground, velocity=_knots_to_ms(raw.get("gs")), heading=_number(raw.get("track")), turn_rate=_number(raw.get("track_rate")) or 0.0, vertical_rate_mps=_fpm_to_mps(vertical_fpm), position_age_s=age, source_freshness_s=age, data_quality=_quality(age, raw.get("gs"), raw.get("track")), aircraft_type=aircraft_type, timestamp=observed_at, observed_at=observed_at, received_at=received_at, source=source, field_provenance=_provenance_for_values(source, values), source_candidates=[source]))
         except Exception:
             logger.debug("Skipping malformed aircraft record: %s", raw)
     return out

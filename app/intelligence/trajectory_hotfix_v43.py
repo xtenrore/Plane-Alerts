@@ -47,6 +47,33 @@ def _midpoint_motion_step(
     return next_speed, next_heading, midpoint_speed, midpoint_heading
 
 
+def _interpolate_at_now(
+    shifted_all: list[t.ProjectedPoint],
+    fallback_distance_km: float,
+    fallback_slant_km: float | None,
+    observer_altitude_m: float,
+) -> tuple[float, float | None]:
+    """Interpolate horizontal and slant distance at effective_now (seconds == 0.0)."""
+    if not shifted_all:
+        return fallback_distance_km, fallback_slant_km
+    if shifted_all[0].seconds >= 0.0:
+        slant = shifted_all[0].slant_km if fallback_slant_km is not None else None
+        return shifted_all[0].horizontal_km, slant
+    for prev_pt, curr_pt in zip(shifted_all, shifted_all[1:]):
+        if prev_pt.seconds <= 0.0 <= curr_pt.seconds:
+            dt = curr_pt.seconds - prev_pt.seconds
+            frac = (0.0 - prev_pt.seconds) / dt if dt > 1e-9 else 0.0
+            horiz = prev_pt.horizontal_km + frac * (curr_pt.horizontal_km - prev_pt.horizontal_km)
+            if fallback_slant_km is None:
+                return horiz, None
+            if prev_pt.altitude_m is not None and curr_pt.altitude_m is not None:
+                alt = prev_pt.altitude_m + frac * (curr_pt.altitude_m - prev_pt.altitude_m)
+                return horiz, math.hypot(horiz, abs(float(alt) - observer_altitude_m) / 1000.0)
+            return horiz, prev_pt.slant_km + frac * (curr_pt.slant_km - prev_pt.slant_km)
+    last = shifted_all[-1]
+    return last.horizontal_km, (last.slant_km if fallback_slant_km is not None else None)
+
+
 def predict_trajectory_v43(
     samples: Iterable[t.HistorySample],
     user_lat: float,
@@ -119,7 +146,7 @@ def predict_trajectory_v43(
         slant = (
             math.hypot(
                 horizontal,
-                max(0.0, float(point.altitude_m) - legacy_observer_altitude_m) / 1000.0,
+                abs(float(point.altitude_m) - legacy_observer_altitude_m) / 1000.0,
             )
             if point.altitude_m is not None
             else horizontal
@@ -155,15 +182,16 @@ def predict_trajectory_v43(
             cpa_altitude = path[idx].altitude_m
             closest_slant = math.hypot(
                 closest_h,
-                max(0.0, float(cpa_altitude if cpa_altitude is not None else legacy_observer_altitude_m) - legacy_observer_altitude_m) / 1000.0,
+                abs(float(cpa_altitude if cpa_altitude is not None else legacy_observer_altitude_m) - legacy_observer_altitude_m) / 1000.0,
             )
 
     # Match the authoritative base predictor: provider-reported position age is
     # real observation latency even when the local timestamp is current. Using
     # wall-clock age alone made midpoint ETA systematically late on delayed
     # provider samples (retired external agent seq 140).
+    raw_cpa_t = cpa_t
     age = max(float(latest.position_age_s or 0.0), max(0.0, effective_now - latest.timestamp))
-    cpa_t = max(0.0, cpa_t - age)
+    cpa_t = max(0.0, raw_cpa_t - age)
     shifted_all = [replace(point, seconds=point.seconds - age) for point in path]
     if entry_t is not None:
         if entry_t > 0.0:
@@ -204,9 +232,29 @@ def predict_trajectory_v43(
         and receding_heading
     )
 
+    effective_current_km = base.current_distance_km
+    effective_current_slant_km = base.current_slant_km
+    if (
+        not base.stale
+        and not already_passed
+        and raw_cpa_t > 0.0
+        and cpa_t == 0.0
+        and closest_h <= float(alert_radius_km)
+        and base.current_distance_km > float(alert_radius_km)
+    ):
+        now_h, now_slant = _interpolate_at_now(
+            shifted_all,
+            base.current_distance_km,
+            base.current_slant_km,
+            legacy_observer_altitude_m,
+        )
+        if now_h <= float(alert_radius_km):
+            effective_current_km = now_h
+            effective_current_slant_km = now_slant
+
     directly_inside = (
         not base.stale
-        and base.current_distance_km <= float(alert_radius_km)
+        and effective_current_km <= float(alert_radius_km)
         and not single_sample_receding
     )
     if directly_inside and not already_passed:
@@ -259,14 +307,20 @@ def predict_trajectory_v43(
         reason = "robust midpoint-projected path enters the configured radius"
     elif increasing:
         state = "Moving away"
-        reason = f"projected closest pass remains outside {alert_radius_km:.1f} km"
+        reason = t._non_entering_reason(
+            closest_h, alert_radius_km, increasing=True, horizon_edge=horizon_edge
+        )
     else:
         state = "Will not approach"
-        reason = f"projected closest pass remains outside {alert_radius_km:.1f} km"
+        reason = t._non_entering_reason(
+            closest_h, alert_radius_km, increasing=False, horizon_edge=horizon_edge
+        )
 
     return replace(
         base,
         state=state,
+        current_distance_km=effective_current_km,
+        current_slant_km=effective_current_slant_km,
         projected_closest_km=closest_h,
         projected_closest_slant_km=closest_slant,
         time_to_cpa_s=cpa_t,

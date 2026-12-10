@@ -12,7 +12,7 @@ import {
   diagnoseEtaCpaV6,
 } from "../src/lib/planeAlertsV6Engine.ts";
 
-assert.equal(VERSION, "6.4.0");
+assert.equal(VERSION, "6.5.0");
 assert.equal(PREDICTION_VERSION, "5.3-3d-proximity-age-aware");
 assert.equal(ROLLBACK_TARGET_RELEASE, "v5.5.3");
 assert.equal(COMMUNITY_ROLLBACK_RELEASE, "v5.5.3");
@@ -27,7 +27,7 @@ for (const requiredFile of [
   "app/intelligence/airport_arrival_v6.py",
   "app/intelligence/terrain_visibility_v6.py",
   "app/intelligence/eta_cpa_v6.py",
-  "docs/releases/v6.4.0.md",
+  "docs/releases/v6.5.0.md",
   "requirements.lock",
 ]) {
   assert.ok(fs.existsSync(requiredFile), `Missing required file: ${requiredFile}`);

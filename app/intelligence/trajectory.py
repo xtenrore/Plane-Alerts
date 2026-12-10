@@ -70,6 +70,7 @@ class HistorySample:
     heading_deg: float | None = None
     vertical_rate_mps: float | None = None
     position_age_s: float = 0.0
+    on_ground: bool | None = None
 
 
 @dataclass(slots=True)
@@ -152,7 +153,9 @@ class TrajectoryHistoryStore:
             return list(q)
         if not q or sample.timestamp > q[-1].timestamp + 0.15:
             q.append(sample)
-        elif sample.timestamp >= q[-1].timestamp:
+        elif sample.timestamp >= q[-1].timestamp - 0.25:
+            # Accept small plausible cross-provider out-of-order jitter instead
+            # of dropping the fresher observation and leaving a stale q[-1].
             q[-1] = sample
         cutoff = sample.timestamp - self.max_age_s
         while q and q[0].timestamp < cutoff:
@@ -333,6 +336,22 @@ def _estimate_speed_heading(samples: list[HistorySample]) -> tuple[float | None,
     return speed, heading
 
 
+def _non_entering_reason(
+    closest_h: float,
+    alert_radius_km: float,
+    *,
+    increasing: bool,
+    horizon_edge: bool,
+) -> str:
+    if closest_h > alert_radius_km:
+        return f"projected closest pass remains outside {alert_radius_km:.1f} km"
+    if horizon_edge:
+        return f"marginal approach near {alert_radius_km:.1f} km at projection horizon"
+    if increasing:
+        return f"aircraft is moving away after passing inside {alert_radius_km:.1f} km"
+    return f"aircraft is already at or past closest approach inside {alert_radius_km:.1f} km"
+
+
 def predict_trajectory(
     samples: Iterable[HistorySample],
     user_lat: float,
@@ -466,9 +485,15 @@ def predict_trajectory(
     elif enters:
         state, reason = "Approaching", "robust projected path enters the configured radius"
     elif increasing:
-        state, reason = "Moving away", f"projected closest pass remains outside {alert_radius_km:.1f} km"
+        state = "Moving away"
+        reason = _non_entering_reason(
+            closest_h, alert_radius_km, increasing=True, horizon_edge=horizon_edge
+        )
     else:
-        state, reason = "Will not approach", f"projected closest pass remains outside {alert_radius_km:.1f} km"
+        state = "Will not approach"
+        reason = _non_entering_reason(
+            closest_h, alert_radius_km, increasing=False, horizon_edge=horizon_edge
+        )
 
     prediction = TrajectoryPrediction(
         state, confidence, score, current, cur_slant, trend, closest_h,

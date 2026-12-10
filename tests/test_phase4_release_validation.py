@@ -572,6 +572,6 @@ async def test_phase4_candidate_beats_pinned_main_without_missing_visible_passes
     assert cand.delivery_cancellation_error_rate == 0.0
     assert cand.monitoring_loop_healthy is True
     assert PREDICTION_VERSION == "5.3-3d-proximity-age-aware"
-    assert VERSION in {"6.0.0", "6.0.1", "6.1.0", "6.2.0", "6.3.0", "6.4.0"}
+    assert VERSION in {"6.0.0", "6.0.1", "6.1.0", "6.2.0", "6.3.0", "6.4.0", "6.5.0"}
     assert len(PINNED_MAIN_SHA) == 40
     assert ROLLBACK_TARGET_RELEASE in {"v5.5.3", "v5.8.8"}
