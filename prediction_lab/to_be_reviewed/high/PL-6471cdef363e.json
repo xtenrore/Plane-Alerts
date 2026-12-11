@@ -1,32 +1,32 @@
 {
-  "created_at": "2026-12-01T09:42:29+00:00",
+  "created_at": "2026-12-11T10:45:57+00:00",
   "false_unhelpful_check": null,
   "fingerprint": "6471cdef363e",
   "id": "PL-6471cdef363e",
   "kind": "trajectory_changed",
-  "occurrences": 1751,
+  "occurrences": 714,
   "priority": "high",
   "repo_path": "prediction_lab/to_be_reviewed/high/PL-6471cdef363e.json",
   "root_cause_hypothesis": "",
   "sample_record": {
-    "callsign": "THY7SB",
-    "case_id": "case-06eff19844d8eb8ace0ac6b2",
-    "event_id": "evt-f693dea19d3f8b3a7c591e7e44bc316f"
+    "case_id": "case-2204b9746343e009b2266881",
+    "eta_error_s": 172.105317,
+    "event_id": "evt-005c321eef5ecf3e5b34a509acd9ee6e"
   },
   "source_files": [
-    "raw/2026-11-30/bundle-5bb54aad8d9cae2b0a105d21-01812.ndjson",
-    "raw/2026-11-30/bundle-85da7cdf01f5e09fb5a3e854-01747.ndjson",
-    "raw/2026-11-30/bundle-93205782aa4c16e17637fa71-01651.ndjson",
-    "raw/2026-11-30/bundle-a35834e7b15f522c9e503185-01797.ndjson",
-    "raw/2026-11-30/bundle-a3e3fed77c1e49b3038a575f-01768.ndjson",
-    "raw/2026-11-30/bundle-acafdb035bfdb1031456367b-01685.ndjson",
-    "raw/2026-11-30/bundle-df6b1aafc14e6bec9461899a-01711.ndjson",
-    "raw/2026-11-30/evt-0532923c8be714abb36a8de956e0897f.json",
-    "raw/2026-11-30/evt-05fbafb0585aa9f1c9784c16d7a10600.json",
-    "raw/2026-11-30/evt-0634786aab116cd0b79ebc6ce4ffc56f.json"
+    "raw/2026-12-11/evt-005c321eef5ecf3e5b34a509acd9ee6e.json",
+    "raw/2026-12-11/evt-00642550ba33afe21b37b06791ec3de9.json",
+    "raw/2026-12-11/evt-0110e48225983c1e6e15449aa085c7dc.json",
+    "raw/2026-12-11/evt-019306c703b7aa46f68c09215426160a.json",
+    "raw/2026-12-11/evt-01c0f94aa9aa2313ca2f0e26b7efc6b6.json",
+    "raw/2026-12-11/evt-01dea4237505a6e56727bfb812b1d0d7.json",
+    "raw/2026-12-11/evt-026cebde8ae3978f52dcb8c639a29033.json",
+    "raw/2026-12-11/evt-0270fb0baf1cbce751661042868acdde.json",
+    "raw/2026-12-11/evt-02a08291d24b718eebb7a19bdcef1147.json",
+    "raw/2026-12-11/evt-02dcb8d0362a80b2f9c6fd95d8e6ab83.json"
   ],
   "status": "waiting",
   "suspected_files": [],
-  "title": "Trajectory shift (ETA/CPA drift): THY7SB",
-  "updated_at": "2026-12-01T09:42:29+00:00"
+  "title": "Trajectory shift (ETA/CPA drift): Aircraft",
+  "updated_at": "2026-12-11T10:45:57+00:00"
 }
