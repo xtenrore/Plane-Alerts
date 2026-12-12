@@ -218,7 +218,7 @@ async def test_eula_terms_disclosure_and_command() -> None:
 
 def test_publish_release_documentation_sync_gate() -> None:
     repo = Path(__file__).resolve().parent.parent
-    assert VERSION == "6.7.0"
+    assert VERSION == "6.8.0"
     tag = f"v{VERSION}"
     notes = (repo / "docs" / "releases" / f"{tag}.md").read_text(encoding="utf-8")
     assert f"Plane Alerts v{VERSION}" in (repo / "README.md").read_text(encoding="utf-8")

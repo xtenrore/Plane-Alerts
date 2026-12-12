@@ -1,6 +1,6 @@
 # Self-hosting Plane Alerts
 
-Plane Alerts v6.7.0 supports guided and manual self-hosting on Linux x86-64, Linux ARM64, Raspberry Pi 4/5 with a 64-bit OS, Windows x64 and Windows ARM64. The alert-critical prediction path remains the same deterministic/statistical code used in production.
+Plane Alerts v6.8.0 supports guided and manual self-hosting on Linux x86-64, Linux ARM64, Raspberry Pi 4/5 with a 64-bit OS, Windows x64 and Windows ARM64. The alert-critical prediction path remains the same deterministic/statistical code used in production.
 
 Host-level settings (anonymous community telemetry on/off, overnight auto-updates on/off, update check interval `1/3/7` days, preferred overnight hour, and Prediction Lab FIFO storage cap) can be managed directly from the terminal via `python -m app.settings_cli` (or `./scripts/plane-alerts-settings.sh`) as well as in `.env`.
 
