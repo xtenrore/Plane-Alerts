@@ -2,6 +2,10 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v6.8.0
+
+- Prediction Lab v6.7.0 evidence triage (84,078 raw files, 0 flagged feedback cases, 127 passed / 48 cancelled outcomes), 12/12 randomized real-airport replays, and full CI & documentation sync for `v6.8.0`.
+
 ## v6.7.0 — Community Telemetry, Terminal Settings CLI, Auto-Update Controls & EULA
 
 - **Fail-Silent Instant Community Telemetry (`app/telemetry_v67.py`):** Enabled by default with zero PII (anonymous random `install_uuid`, coordinates/Telegram IDs/IPs/secrets stripped). Performs non-blocking instant pushes for `trajectory_cancelled`, `trajectory_updated` (with `pre_change_mistake` attribution), and `👎` unhelpful reports (respecting the 3-wrong-markings-in-3-days -> 30-day unhelpful mute while keeping `trajectory_changed` active), plus a 15-minute aggregate summary heartbeat. Uses exponential backoff (`5m -> 15m -> 1h -> 6h -> 24h`) and a bounded FIFO retry outbox (`<= 500` events / `20 MiB`) so an unreachable collector never throws errors or spams logs.

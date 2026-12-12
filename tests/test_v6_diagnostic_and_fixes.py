@@ -121,7 +121,7 @@ def _sample_ltfm_geometry() -> AirportGeometry:
 
 
 def test_phase0_main_pin_backup_and_rollback_readiness() -> None:
-    assert VERSION == "6.7.0"
+    assert VERSION == "6.8.0"
     assert PREDICTION_VERSION == "5.3-3d-proximity-age-aware"
     raw_cfg = {
         "DATABASE_BACKEND": "sqlite",
