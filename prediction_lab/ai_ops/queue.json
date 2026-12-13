@@ -3940,13 +3940,13 @@
     "waiting_to_be_fixed": 128
   },
   "last_triage": {
-    "ai_model": "gemini-4-hydrogen",
-    "ai_provider": "gemini",
-    "deleted_raw_files": 217,
-    "scanned_files": 217,
-    "scanned_records": 217
+    "ai_model": "",
+    "ai_provider": "deterministic",
+    "deleted_raw_files": 0,
+    "scanned_files": 0,
+    "scanned_records": 0
   },
   "schema": "plane-alerts-private-ai-ops-queue-v2",
-  "updated_at": "2026-12-13T07:29:58+00:00",
+  "updated_at": "2026-12-13T08:58:33+00:00",
   "version": "6.3.0"
 }
