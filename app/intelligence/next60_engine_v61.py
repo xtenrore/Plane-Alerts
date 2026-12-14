@@ -670,6 +670,91 @@ async def build_departure_and_arrival_docs(
                         "source_detail": f"Inbound regional track ({dist_obs_km:.0f} km out)",
                     })
 
+    # v6.8 Route History Oracle curved-path projection & turn-away filter (ETA remains backbone!)
+    try:
+        from app.intelligence.route_oracle_client_v68 import route_oracle_client
+        from app.route_oracle.models import Next60AircraftInput
+
+        oracle_inputs: list[Next60AircraftInput] = []
+        for ac in live_traffic:
+            if not getattr(ac, "has_position", False):
+                continue
+            cs_norm = normalize_flight_key(getattr(ac, "callsign", ""))
+            ac_type = str(getattr(ac, "aircraft_type", "") or "").upper().strip()
+            if not cs_norm or not _matches_user_watch(ac_type, watched_prefixes):
+                continue
+            ac_lat, ac_lon = float(ac.latitude), float(ac.longitude)
+            d_km = haversine(observer_lat, observer_lon, ac_lat, ac_lon)
+            if not (15.0 <= d_km <= 420.0):
+                continue
+            alt_m = getattr(ac, "altitude", None)
+            if alt_m is None:
+                alt_m = getattr(ac, "altitude_m", None)
+            vr_mps = getattr(ac, "vertical_rate_mps", None)
+            gs_kt = float(getattr(ac, "ground_speed", None) or getattr(ac, "ground_speed_kts", None) or 0.0)
+            oracle_inputs.append(
+                Next60AircraftInput(
+                    callsign=cs_norm,
+                    icao24=str(getattr(ac, "icao24", "") or "").lower(),
+                    aircraft_type=ac_type,
+                    latitude=ac_lat,
+                    longitude=ac_lon,
+                    altitude_ft=(float(alt_m) * 3.28084) if alt_m is not None else None,
+                    ground_speed_kt=gs_kt if gs_kt > 0.0 else None,
+                    track_deg=getattr(ac, "heading", None),
+                    vertical_rate_fpm=(float(vr_mps) * 196.850394) if vr_mps is not None else None,
+                    on_ground=gs_kt <= 45.0,
+                )
+            )
+
+        if oracle_inputs:
+            projs, _cadences = await route_oracle_client.project_next60(
+                user_lat=observer_lat,
+                user_lon=observer_lon,
+                alert_radius_km=radius_km,
+                now_utc=now.timestamp(),
+                aircraft_list=oracle_inputs[:60],
+                include_corridor_cadence=False,
+            )
+            suppressed_cs = {p.callsign for p in projs if p.suppressed_by_turn}
+            if suppressed_cs:
+                candidates = [c for c in candidates if c.get("callsign") not in suppressed_cs]
+            existing_by_cs = {c["callsign"]: c for c in candidates if c.get("callsign")}
+            for p in projs:
+                if not p.will_cross_radius:
+                    continue
+                if p.callsign in existing_by_cs:
+                    # Fuse historical curved-path ETA smoothly with live ETA candidate
+                    cur = existing_by_cs[p.callsign]
+                    fused_eta = round(0.65 * float(cur["prediction_horizon_s"]) + 0.35 * float(p.projected_eta_s), 1)
+                    cpa_at = now + timedelta(seconds=fused_eta)
+                    cur["prediction_horizon_s"] = fused_eta
+                    cur["predicted_cpa_at"] = cpa_at
+                    cur["window_start"] = cpa_at - timedelta(minutes=4)
+                    cur["window_end"] = cpa_at + timedelta(minutes=4)
+                    cur["predicted_closest_km"] = round(min(float(cur["predicted_closest_km"]), float(p.projected_cpa_km)), 2)
+                    if p.hit_probability >= 0.75:
+                        cur["confidence"] = "High"
+                    cur["source_detail"] = f"{cur['source_detail']} · {p.detail}"
+                elif 180.0 <= p.projected_eta_s <= 3600.0 and p.hit_probability >= 0.55:
+                    cpa_at = now + timedelta(seconds=p.projected_eta_s)
+                    candidates.append({
+                        "callsign": p.callsign,
+                        "aircraft_icao24": p.icao24,
+                        "aircraft_type": p.aircraft_type,
+                        "predicted_cpa_at": cpa_at,
+                        "window_start": cpa_at - timedelta(minutes=4),
+                        "window_end": cpa_at + timedelta(minutes=5),
+                        "prediction_horizon_s": round(p.projected_eta_s, 1),
+                        "predicted_closest_km": round(p.projected_cpa_km, 2),
+                        "confidence": "High" if p.hit_probability >= 0.80 else "Medium",
+                        "stage": "inbound",
+                        "source": "route_oracle",
+                        "source_detail": p.detail,
+                    })
+    except Exception:
+        logger.debug("next60_route_oracle_projection_failed", exc_info=True)
+
     candidates.sort(key=lambda d: d["predicted_cpa_at"])
     return candidates
 
@@ -742,6 +827,42 @@ async def build_next60_engine_docs(user_id: int, now: datetime) -> list[dict[str
     merged: dict[str, dict[str, Any]] = {}
     for doc in seasonal_docs:
         merged[doc["callsign"]] = doc
+
+    # Zero-cold-start historical corridor cadence from Route Oracle when local passes are sparse
+    if len(seasonal_docs) < 6:
+        try:
+            from app.intelligence.route_oracle_client_v68 import route_oracle_client
+
+            _, oracle_cadences = await route_oracle_client.project_next60(
+                user_lat=ulat,
+                user_lon=ulon,
+                alert_radius_km=radius,
+                now_utc=now.timestamp(),
+                aircraft_list=[],
+                include_corridor_cadence=True,
+                timeout_s=2.0,
+            )
+            for cad in oracle_cadences:
+                if cad.callsign in merged:
+                    continue
+                cpa_at = now + timedelta(seconds=cad.expected_eta_s)
+                merged[cad.callsign] = {
+                    "callsign": cad.callsign,
+                    "aircraft_icao24": "",
+                    "aircraft_type": "",
+                    "predicted_cpa_at": cpa_at,
+                    "window_start": cpa_at - timedelta(minutes=6),
+                    "window_end": cpa_at + timedelta(minutes=6),
+                    "prediction_horizon_s": round(cad.expected_eta_s, 1),
+                    "predicted_closest_km": round(cad.expected_cpa_km, 2),
+                    "confidence": "Medium" if cad.sample_count >= 4 else "Low",
+                    "stage": "scheduled",
+                    "source": "route_oracle_cadence",
+                    "source_detail": cad.detail,
+                }
+        except Exception:
+            logger.debug("next60_oracle_cadence_failed", exc_info=True)
+
     # Live departures/arrivals override static historical schedule for the same callsign
     for doc in dep_arr_docs:
         merged[doc["callsign"]] = doc

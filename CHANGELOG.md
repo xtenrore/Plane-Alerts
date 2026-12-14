@@ -2,9 +2,10 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
-## v6.8.0
+## v6.8.0 — ADSB.lol Cloud-Streamed Route History & Trajectory Branching Oracle
 
-- Prediction Lab v6.7.0 evidence triage (84,078 raw files, 0 flagged feedback cases, 127 passed / 48 cancelled outcomes), 12/12 randomized real-airport replays, and full CI & documentation sync for `v6.8.0`.
+- **ADSB.lol Cloud-Streamed Route History & Trajectory Branching Oracle (`app/route_oracle/`, `app/intelligence/route_oracle_client_v68.py`, `app/intelligence/route_oracle_fallback_v68.py`):** Dynamically discovers `adsb.lol` yearly repositories (`globe_history` redirect + `orgs/adsblol/repos` year rollover), streams split `.tar.aa`/`.tar.ab` archives straight through memory with zero raw `.tar` files saved on disk, segments callsign-keyed flight legs with UTC-midnight stitching and go-around/holding anomaly detection, and solves multi-branch route futures across a 7d → 30d → rolling 365d waterfall (callsign-first with O→D corridor fallback), timezone-aware active-flight exclusion, Last Turn Point (`T_last`) holding, live ETA fusion, dynamic ETA-aware timeout, radius-entry override, immediate trajectory-change cancellation, `/next60` curved-path projection, and automatic community local regional fallback (450 km bbox, 30d / 500 MB default cap, opt-in up to 365d via `app/settings_cli.py`).
+- Prediction Lab v6.7.0 evidence triage (84,078 raw files, 0 flagged feedback cases, 127 passed / 48 cancelled outcomes), 12/12 randomized real-airport replays, and full CI & documentation sync for `v6.8.0`. Details: `docs/releases/v6.8.0.md`.
 
 ## v6.7.0 — Community Telemetry, Terminal Settings CLI, Auto-Update Controls & EULA
 
