@@ -45,6 +45,13 @@ class Settings(BaseSettings):
     route_history_days: int = 3
     route_sample_interval_seconds: int = 30
 
+    route_oracle_enabled: bool = True
+    route_oracle_url: str = "https://routes.xtenrore.com"
+    route_oracle_local_fallback_enabled: bool = True
+    route_oracle_local_max_days: int = 30
+    route_oracle_local_max_mb: int = 500
+    route_oracle_local_radius_km: float = 450.0
+
     gemini_api_key: str = ""
     gemini_api_key_2: str = ""
     gemini_model_primary: str = "gemini-4-neon"

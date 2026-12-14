@@ -179,6 +179,9 @@ def _approach_text(
     if conditions_text:
         lines.append(conditions_text)
 
+    if environment and environment.get("route_oracle_hint"):
+        lines.append(f"🗺 {escape(str(environment['route_oracle_hint']))}")
+
     if prediction_changed:
         lines.append("🔄 Trajectory updated")
 

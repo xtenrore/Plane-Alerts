@@ -32,6 +32,8 @@ from app.intelligence.celestial import positions as celestial_positions
 from app.intelligence.elevation_v51 import resolve_observer_elevation
 from app.intelligence.environment import detect_crossing, estimate_atmosphere, estimate_contrail, interpolate_flight_level
 from app.intelligence.route_history import route_history_service
+from app.intelligence.route_oracle_client_v68 import route_oracle_client
+from app.route_oracle.models import LiveSampleInput, RouteOracleQuery
 from app.intelligence.trajectory import HistorySample, TrajectoryHistoryStore, predict_trajectory
 from app.intelligence.contrails_v61 import (
     estimate_contrail_sac,
@@ -646,6 +648,79 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                 route_suppressed = not active and pred.current_distance_km > radius
                 logger.exception("route_gate_failed callsign=%s icao=%s user=%s", ac.callsign, ac.icao24, uid)
 
+        # v6.8 ADSB.lol Cloud-Streamed Route History & Branching Oracle
+        # - Cancels any in-flight search immediately when live trajectory turns away
+        # - Immediately overrides & notifies when aircraft enters user's alert radius
+        # - Holds until Last Turn Point (T_last) when historical branches diverge
+        oracle_poll = None
+        oracle_decision = None
+        oracle_suppressed = False
+        oracle_pending_hold = False
+        if not live_qualifies and not active:
+            route_oracle_client.cancel_search(uid, ac.icao24)
+        elif live_qualifies and not active and not route_suppressed:
+            try:
+                live_eta_radius_s = None
+                if pred.current_distance_km > radius and getattr(ac, "ground_speed", None):
+                    gs_kms = max(0.05, float(ac.ground_speed) * 0.0005144444444444444)
+                    live_eta_radius_s = max(0.0, (pred.current_distance_km - radius) / gs_kms)
+                elif pred.time_to_cpa_s is not None:
+                    live_eta_radius_s = float(pred.time_to_cpa_s)
+
+                alt_ft = (float(ac.altitude) * 3.28084) if getattr(ac, "altitude", None) is not None else None
+                vr_fpm = (
+                    (float(ac.vertical_rate_mps) * 196.850394)
+                    if getattr(ac, "vertical_rate_mps", None) is not None
+                    else None
+                )
+                o_dest = str(getattr(route_gate, "destination_code", "") or "") if route_gate is not None else ""
+                o_samples = [
+                    LiveSampleInput(
+                        timestamp=float(s.timestamp),
+                        latitude=float(s.latitude),
+                        longitude=float(s.longitude),
+                        altitude_ft=(float(s.altitude_m) * 3.28084) if getattr(s, "altitude_m", None) is not None else None,
+                        ground_speed_kt=getattr(s, "ground_speed_kts", None),
+                        track_deg=getattr(s, "heading_deg", None),
+                    )
+                    for s in (hist[-12:] if hist else [])
+                ]
+                o_query = RouteOracleQuery(
+                    callsign=str(ac.callsign or ""),
+                    icao24=str(ac.icao24 or ""),
+                    now_utc=float(observed_at),
+                    latitude=float(ac.latitude),
+                    longitude=float(ac.longitude),
+                    altitude_ft=alt_ft,
+                    ground_speed_kt=getattr(ac, "ground_speed", None),
+                    track_deg=getattr(ac, "heading", None),
+                    vertical_rate_fpm=vr_fpm,
+                    user_lat=float(lat),
+                    user_lon=float(lon),
+                    alert_radius_km=float(radius),
+                    live_eta_to_cpa_s=pred.time_to_cpa_s,
+                    live_eta_to_radius_s=live_eta_radius_s,
+                    live_projected_cpa_km=pred.projected_closest_km,
+                    live_current_distance_km=pred.current_distance_km,
+                    dest_icao=o_dest,
+                    recent_samples=o_samples,
+                )
+                oracle_poll = await route_oracle_client.poll_or_start_evaluation(
+                    user_id=uid,
+                    query=o_query,
+                )
+                if oracle_poll.status == "PENDING":
+                    oracle_pending_hold = True
+                    oracle_suppressed = True
+                elif oracle_poll.status == "READY" and oracle_poll.decision is not None:
+                    oracle_decision = oracle_poll.decision
+                    if oracle_decision.action in {"HOLD_UNTIL_LAST_TURN", "SUPPRESS_TURN_EXPECTED"}:
+                        oracle_suppressed = True
+                        if oracle_decision.action == "HOLD_UNTIL_LAST_TURN":
+                            oracle_pending_hold = True
+            except Exception:
+                logger.debug("route_oracle_eval_failed user=%s icao=%s", uid, ac.icao24, exc_info=True)
+
         reactivation_allowed = cancelled_latch_allows_reactivation(
             (old or {}).get("stage"),
             bool((old or {}).get("active")),
@@ -683,13 +758,24 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
         route_lookup_pending_hold = bool(
             live_qualifies
             and not active
-            and route_suppressed
+            and (route_suppressed or oracle_pending_hold)
             and not terrain_suppressed
             and reactivation_allowed
-            and route_gate is not None
-            and "lookup pending" in str(getattr(route_gate, "reason", "") or "").lower()
+            and (
+                oracle_pending_hold
+                or (
+                    route_gate is not None
+                    and "lookup pending" in str(getattr(route_gate, "reason", "") or "").lower()
+                )
+            )
         )
-        qualifies = live_qualifies and not route_suppressed and not terrain_suppressed and reactivation_allowed
+        qualifies = (
+            live_qualifies
+            and not route_suppressed
+            and not oracle_suppressed
+            and not terrain_suppressed
+            and reactivation_allowed
+        )
         route_state = {
             "config_key": config_key,
             "last_observation_at": observed_at,
@@ -717,6 +803,26 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                 "route_expected_turn_pending": route_gate.expected_turn_pending,
                 **{key: getattr(route_gate, key, None) for key in ("qualification_state", "terminal_arrival_state", "ensemble_pass_score", "live_pass_score", "expected_turn_state", "airport_path_cpa_km")},
             })
+        if oracle_decision is not None:
+            route_state.update({
+                "route_oracle_action": oracle_decision.action,
+                "route_oracle_tier": oracle_decision.tier_used,
+                "route_oracle_match_mode": oracle_decision.match_mode,
+                "route_oracle_matched_legs": oracle_decision.matched_leg_count,
+                "route_oracle_hit_prob": oracle_decision.weighted_hit_probability,
+                "route_oracle_isolated_go_arounds": oracle_decision.isolated_go_around_count,
+                "route_oracle_live_go_around": oracle_decision.live_go_around_detected,
+                "route_oracle_reason_code": oracle_decision.reason_code,
+                "route_oracle_source": oracle_decision.oracle_source,
+                "route_oracle_fused_eta_s": oracle_decision.fused_eta_to_cpa_s,
+                "route_oracle_last_turn_km": (
+                    oracle_decision.last_turn_point.distance_from_aircraft_km
+                    if oracle_decision.last_turn_point is not None
+                    else None
+                ),
+            })
+        elif oracle_poll is not None and oracle_poll.status in {"PENDING", "OVERRIDE_RADIUS_ENTRY", "TIMEOUT_FAIL_OPEN"}:
+            route_state["route_oracle_poll_status"] = oracle_poll.status
 
         diag_ctx = prepare_phase1_evaluation_context(
             user_id=uid,
@@ -1127,6 +1233,12 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                 stage = decide_lifecycle(pred, cam.best_window_start_s if cam else None, cam.best_window_end_s if cam else None).stage
             except Exception:
                 logger.exception("spotting_environment_failed user=%s icao=%s", uid, ac.icao24)
+            if oracle_decision is not None and oracle_decision.telegram_hint:
+                if env is None:
+                    env = {}
+                else:
+                    env = dict(env)
+                env["route_oracle_hint"] = oracle_decision.telegram_hint
         if active:
             from app.intelligence.lifecycle import stabilize_lifecycle_stage
             stage = stabilize_lifecycle_stage(

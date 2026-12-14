@@ -27,6 +27,7 @@ from typing import Any
 from app.telemetry_v67 import DEFAULT_TELEMETRY_ENDPOINT
 from app.version import VERSION
 
+DEFAULT_ROUTE_ORACLE_URL = "https://routes.xtenrore.com"
 ALLOWED_UPDATE_INTERVALS = (1, 3, 7)
 
 
@@ -38,6 +39,11 @@ class HostSettings:
     update_interval_days: int = 1
     update_hour: int = 4
     prediction_lab_max_gb: float = 2.0
+    route_oracle_enabled: bool = True
+    route_oracle_url: str = DEFAULT_ROUTE_ORACLE_URL
+    route_oracle_local_fallback_enabled: bool = True
+    route_oracle_local_max_days: int = 30
+    route_oracle_local_max_mb: int = 500
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -47,6 +53,11 @@ class HostSettings:
             "update_interval_days": self.update_interval_days,
             "update_hour": self.update_hour,
             "prediction_lab_max_gb": self.prediction_lab_max_gb,
+            "route_oracle_enabled": self.route_oracle_enabled,
+            "route_oracle_url": self.route_oracle_url,
+            "route_oracle_local_fallback_enabled": self.route_oracle_local_fallback_enabled,
+            "route_oracle_local_max_days": self.route_oracle_local_max_days,
+            "route_oracle_local_max_mb": self.route_oracle_local_max_mb,
         }
 
 
@@ -160,6 +171,18 @@ def load_host_settings(root: Path) -> HostSettings:
     except ValueError:
         max_gb = 2.0
 
+    ro_enabled = _parse_bool(env_vals.get("ROUTE_ORACLE_ENABLED"), True)
+    ro_url = (env_vals.get("ROUTE_ORACLE_URL") or "").strip() or DEFAULT_ROUTE_ORACLE_URL
+    ro_fb_enabled = _parse_bool(env_vals.get("ROUTE_ORACLE_LOCAL_FALLBACK_ENABLED"), True)
+    try:
+        ro_max_days = max(1, min(365, int(env_vals.get("ROUTE_ORACLE_LOCAL_MAX_DAYS") or "30")))
+    except ValueError:
+        ro_max_days = 30
+    try:
+        ro_max_mb = max(64, min(20480, int(env_vals.get("ROUTE_ORACLE_LOCAL_MAX_MB") or "500")))
+    except ValueError:
+        ro_max_mb = 500
+
     return HostSettings(
         telemetry_enabled=tel_enabled,
         telemetry_endpoint=tel_endpoint,
@@ -167,6 +190,11 @@ def load_host_settings(root: Path) -> HostSettings:
         update_interval_days=interval,
         update_hour=hour,
         prediction_lab_max_gb=round(max_gb, 2),
+        route_oracle_enabled=ro_enabled,
+        route_oracle_url=ro_url,
+        route_oracle_local_fallback_enabled=ro_fb_enabled,
+        route_oracle_local_max_days=ro_max_days,
+        route_oracle_local_max_mb=ro_max_mb,
     )
 
 
@@ -175,6 +203,9 @@ def save_host_settings(root: Path, cfg: HostSettings) -> HostSettings:
     hour = max(0, min(23, int(cfg.update_hour)))
     max_gb = max(0.25, round(float(cfg.prediction_lab_max_gb), 2))
     endpoint = (cfg.telemetry_endpoint or "").strip() or DEFAULT_TELEMETRY_ENDPOINT
+    ro_url = (cfg.route_oracle_url or "").strip() or DEFAULT_ROUTE_ORACLE_URL
+    ro_max_days = max(1, min(365, int(cfg.route_oracle_local_max_days)))
+    ro_max_mb = max(64, min(20480, int(cfg.route_oracle_local_max_mb)))
     normalized = HostSettings(
         telemetry_enabled=bool(cfg.telemetry_enabled),
         telemetry_endpoint=endpoint,
@@ -182,6 +213,11 @@ def save_host_settings(root: Path, cfg: HostSettings) -> HostSettings:
         update_interval_days=interval,
         update_hour=hour,
         prediction_lab_max_gb=max_gb,
+        route_oracle_enabled=bool(cfg.route_oracle_enabled),
+        route_oracle_url=ro_url,
+        route_oracle_local_fallback_enabled=bool(cfg.route_oracle_local_fallback_enabled),
+        route_oracle_local_max_days=ro_max_days,
+        route_oracle_local_max_mb=ro_max_mb,
     )
     _write_env_updates(
         root / ".env",
@@ -192,6 +228,11 @@ def save_host_settings(root: Path, cfg: HostSettings) -> HostSettings:
             "PLANE_ALERTS_UPDATE_INTERVAL_DAYS": str(normalized.update_interval_days),
             "PLANE_ALERTS_UPDATE_HOUR": str(normalized.update_hour),
             "PREDICTION_LAB_MAX_GB": str(normalized.prediction_lab_max_gb),
+            "ROUTE_ORACLE_ENABLED": "true" if normalized.route_oracle_enabled else "false",
+            "ROUTE_ORACLE_URL": normalized.route_oracle_url,
+            "ROUTE_ORACLE_LOCAL_FALLBACK_ENABLED": "true" if normalized.route_oracle_local_fallback_enabled else "false",
+            "ROUTE_ORACLE_LOCAL_MAX_DAYS": str(normalized.route_oracle_local_max_days),
+            "ROUTE_ORACLE_LOCAL_MAX_MB": str(normalized.route_oracle_local_max_mb),
         },
     )
     _sync_installation_json(root, normalized)
@@ -208,6 +249,8 @@ def _format_table(cfg: HostSettings, root: Path) -> str:
         f"  3. Update Check Interval : every {cfg.update_interval_days} day(s)",
         f"  4. Overnight Update Hour : {cfg.update_hour:02d}:00 UTC",
         f"  5. Prediction Lab Cap    : {cfg.prediction_lab_max_gb:.2f} GiB (oldest-first FIFO)",
+        f"  6. Route History Oracle  : {'ENABLED' if cfg.route_oracle_enabled else 'DISABLED'} ({cfg.route_oracle_url})",
+        f"  7. Local Oracle Fallback : {'ENABLED' if cfg.route_oracle_local_fallback_enabled else 'DISABLED'} ({cfg.route_oracle_local_max_days}d / {cfg.route_oracle_local_max_mb} MB cap)",
         "-" * 62,
         "Changes are written to .env and .community/installation.json.",
         "Restart the Plane Alerts service after changing settings.",
@@ -287,6 +330,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--update-interval", type=int, choices=list(ALLOWED_UPDATE_INTERVALS), help="Update interval in days (1, 3, 7)")
     parser.add_argument("--update-hour", type=int, help="Preferred overnight update hour UTC (0-23)")
     parser.add_argument("--prediction-lab-max-gb", type=float, help="Prediction Lab FIFO storage cap in GiB")
+    parser.add_argument("--route-oracle", choices=["on", "off"], help="Enable or disable Route History Oracle")
+    parser.add_argument("--route-oracle-url", help="Override Route History Oracle URL")
+    parser.add_argument("--route-oracle-local-fallback", choices=["on", "off"], help="Enable or disable automatic local regional fallback")
+    parser.add_argument("--route-oracle-local-max-days", type=int, help="Local regional fallback retention days (1-365; default 30)")
+    parser.add_argument("--route-oracle-local-max-mb", type=int, help="Local regional fallback FIFO storage cap in MB (64-20480)")
     args = parser.parse_args(argv)
 
     root = Path(args.root).expanduser().resolve()
@@ -314,6 +362,25 @@ def main(argv: list[str] | None = None) -> int:
         if args.prediction_lab_max_gb < 0.25:
             parser.error("--prediction-lab-max-gb must be at least 0.25")
         cfg.prediction_lab_max_gb = round(float(args.prediction_lab_max_gb), 2)
+        mutated = True
+    if args.route_oracle is not None:
+        cfg.route_oracle_enabled = args.route_oracle == "on"
+        mutated = True
+    if args.route_oracle_url is not None:
+        cfg.route_oracle_url = args.route_oracle_url.strip() or DEFAULT_ROUTE_ORACLE_URL
+        mutated = True
+    if args.route_oracle_local_fallback is not None:
+        cfg.route_oracle_local_fallback_enabled = args.route_oracle_local_fallback == "on"
+        mutated = True
+    if args.route_oracle_local_max_days is not None:
+        if not (1 <= args.route_oracle_local_max_days <= 365):
+            parser.error("--route-oracle-local-max-days must be between 1 and 365")
+        cfg.route_oracle_local_max_days = int(args.route_oracle_local_max_days)
+        mutated = True
+    if args.route_oracle_local_max_mb is not None:
+        if not (64 <= args.route_oracle_local_max_mb <= 20480):
+            parser.error("--route-oracle-local-max-mb must be between 64 and 20480")
+        cfg.route_oracle_local_max_mb = int(args.route_oracle_local_max_mb)
         mutated = True
 
     if mutated:
