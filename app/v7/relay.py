@@ -14,6 +14,7 @@ from fastapi import WebSocket
 from app.v7.channels.base import FlightAlertPayload
 from app.v7.channels.dispatcher import notification_dispatcher
 from app.v7.db import V7Database, utc_now_iso, v7_db
+from app.v7.rarity import record_spotted_pass
 from app.v7.security import sha256_hex
 
 logger = logging.getLogger(__name__)
@@ -347,6 +348,23 @@ class NodeRelayHub:
                 extra={"source_node_id": node_id},
             )
             dispatch_res = await notification_dispatcher.dispatch_to_user(user_id, alert)
+            # Record pass for user's daily rare-planes summary (non-blocking best-effort)
+            if alert.icao_hex or alert.aircraft_type:
+                try:
+                    record_spotted_pass(
+                        user_id=user_id,
+                        node_id=node_id,
+                        icao_hex=alert.icao_hex or "000000",
+                        callsign=alert.callsign,
+                        registration=alert.registration,
+                        aircraft_type=alert.aircraft_type,
+                        category=alert.category,
+                        cpa_km=alert.cpa_km,
+                        min_alt_ft=alert.altitude_ft,
+                        db=self._db,
+                    )
+                except Exception:
+                    pass
             if dispatch_res["total_delivered"] > 0:
                 await self._db.aexecute(
                     "UPDATE node_leaderboard_stats SET total_alerts_delivered = total_alerts_delivered + 1, updated_at = ? WHERE node_id = ?",

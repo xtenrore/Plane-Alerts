@@ -8,12 +8,16 @@ from app.v7.auth_routes import router as v7_auth_router
 from app.v7.node_routes import router as v7_node_router
 from app.v7.push_routes import admin_push_router as v7_admin_push_router
 from app.v7.push_routes import router as v7_push_router
+from app.v7.user_routes import admin_phase3_router as v7_admin_phase3_router
+from app.v7.user_routes import router as v7_user_router
 
 router = APIRouter(prefix="/api/v7")
 router.include_router(v7_auth_router)
+router.include_router(v7_user_router)
 router.include_router(v7_push_router)
 router.include_router(v7_node_router)
 router.include_router(v7_admin_router)
 router.include_router(v7_admin_push_router)
+router.include_router(v7_admin_phase3_router)
 
 __all__ = ["router"]
