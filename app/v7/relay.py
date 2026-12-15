@@ -149,7 +149,7 @@ class NodeRelayHub:
                 self._connections.pop(node_id, None)
                 should_mark_offline = True
         if should_mark_offline:
-            await self._db.aexecute(
+            self._db.execute(
                 "UPDATE linked_nodes SET is_online = 0, updated_at = ? WHERE id = ?",
                 (utc_now_iso(), node_id),
             )

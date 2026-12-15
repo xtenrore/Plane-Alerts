@@ -1,0 +1,82 @@
+/* Plane Alerts v7.0 Service Worker — Native iOS PWA, Android & Desktop Web Push */
+"use strict";
+
+const CACHE_NAME = "plane-alerts-v7-shell-v1";
+
+self.addEventListener("install", (event) => {
+  self.skipWaiting();
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(["/", "/manifest.webmanifest"]).catch(() => {}))
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    Promise.all([
+      self.clients.claim(),
+      caches.keys().then((keys) =>
+        Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      ),
+    ])
+  );
+});
+
+self.addEventListener("push", (event) => {
+  let payload = {
+    title: "Plane Alerts",
+    body: "Aircraft approaching overhead.",
+    url: "/app",
+    tag: "pa-alert",
+    icon: "/icons/icon-192.png",
+    badge: "/icons/badge-72.png",
+    actions: [{ action: "view", title: "View Flight" }],
+    data: { url: "/app" },
+  };
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      payload = { ...payload, ...parsed, data: { url: parsed.url || "/app", ...(parsed.data || {}) } };
+    } catch {
+      payload.body = event.data.text();
+    }
+  }
+
+  const options = {
+    body: payload.body,
+    icon: payload.icon || "/icons/icon-192.png",
+    badge: payload.badge || "/icons/badge-72.png",
+    tag: payload.tag || "pa-alert",
+    renotify: true,
+    vibrate: [140, 60, 140],
+    data: payload.data || { url: payload.url || "/app" },
+    actions: Array.isArray(payload.actions) ? payload.actions.slice(0, 2) : [],
+  };
+
+  event.waitUntil(self.registration.showNotification(payload.title || "Plane Alerts", options));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const data = event.notification.data || {};
+  let targetUrl = data.url || "/app";
+  if (event.action === "view" && data.adsb_url) {
+    targetUrl = data.adsb_url;
+  } else if (event.action === "not_helpful" && data.icao_hex) {
+    targetUrl = `/app?feedback=not_helpful&icao=${encodeURIComponent(data.icao_hex)}`;
+  }
+
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if ("focus" in client && client.url.startsWith(self.location.origin)) {
+          client.navigate(targetUrl).catch(() => {});
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return undefined;
+    })
+  );
+});

@@ -26,6 +26,7 @@ from app.admin.ai_ops_routes_v63 import ai_ops_scheduler_loop, router as ai_ops_
 from app.v7.daily_summary import daily_summary_scheduler_loop
 from app.v7.db import v7_db
 from app.v7.email.manager import email_manager
+from app.v7.frontend_routes import frontend_router, has_built_frontend, serve_spa_index
 from app.v7.router import router as v7_router
 from app.v7.verification_dispatcher import register_email_sender
 from app.aircraft.api_keys import opensky_key_manager
@@ -271,6 +272,7 @@ app.include_router(admin_router, prefix="/admin", tags=["admin"])
 app.include_router(admin_v36_router, prefix="/admin", tags=["admin-v3.6"])
 app.include_router(ai_ops_router)
 app.include_router(v7_router)
+app.include_router(frontend_router)
 
 
 @app.get("/next60-ui", response_class=HTMLResponse)
@@ -322,7 +324,10 @@ async def next60_api(request: Request) -> Response:
 
 
 @app.api_route("/", methods=["GET", "HEAD"], response_class=Response)
-async def root_health_check() -> Response:
+async def root_health_check(request: Request) -> Response:
+    accept = (request.headers.get("accept") or "").lower()
+    if request.method == "GET" and "text/html" in accept and has_built_frontend():
+        return serve_spa_index()
     return Response(content="OK", media_type="text/plain", status_code=status.HTTP_200_OK)
 
 

@@ -1,0 +1,88 @@
+@import "tailwindcss";
+@import "../scrollcraft/scrollcraft.css";
+
+@theme {
+  --font-display: "Archivo", system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-brand-400: #38bdf8;
+  --color-brand-500: #0ea5e9;
+  --color-brand-600: #0284c7;
+  --color-canvas: #080d18;
+  --color-surface: #0f172a;
+  --color-surface-raised: #162238;
+  --color-border-subtle: #1e2d45;
+  --color-ink: #eef4fb;
+  --color-ink-soft: #9cb3cc;
+}
+
+:root {
+  --sc-bg: #080d18;
+  --sc-surface: #0f172a;
+  --sc-ink: #eef4fb;
+  --sc-ink-soft: #9cb3cc;
+  --sc-accent: #38bdf8;
+  --sc-accent-ink: #04131f;
+  --sc-font-display: var(--font-display);
+  --sc-font-body: var(--font-sans);
+  color-scheme: dark;
+}
+
+html {
+  background-color: var(--sc-bg);
+  color: var(--sc-ink);
+  font-family: var(--font-sans);
+  scroll-behavior: smooth;
+}
+
+h1, h2, h3, .font-display {
+  font-family: var(--font-display);
+  text-wrap: balance;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+/* Native <dialog> modern-web-guidance containment */
+dialog:modal {
+  overscroll-behavior: contain;
+  margin: auto;
+  max-height: min(90dvh, 840px);
+  max-width: min(94vw, 720px);
+  width: 100%;
+  border: 1px solid #243652;
+  border-radius: 1rem;
+  background: #0d1526;
+  color: #eef4fb;
+  padding: 0;
+  box-shadow: 0 28px 80px -18px rgba(0, 0, 0, 0.78);
+}
+
+dialog::backdrop {
+  background: rgba(4, 8, 17, 0.78);
+  backdrop-filter: blur(6px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Scrollcraft landing page refinements */
+.pa-sc-hero-grid {
+  background-image:
+    radial-gradient(circle at 75% 38%, rgba(56, 189, 248, 0.11), transparent 46%),
+    linear-gradient(to right, rgba(30, 45, 69, 0.25) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(30, 45, 69, 0.25) 1px, transparent 1px);
+  background-size: auto, 48px 48px, 48px 48px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pa-pulse-dot {
+    animation: paPulse 2.4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  }
+}
+
+@keyframes paPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.86); }
+}
