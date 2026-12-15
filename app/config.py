@@ -86,6 +86,14 @@ class Settings(BaseSettings):
     relearn_plane_count: int = 25
     admin_telegram_id: int | None = None
     admin_password: str = ""
+    v7_sqlite_path: str = ""
+    v7_master_key: str = ""
+    v7_cookie_secure: str = "auto"
+    v7_session_ttl_days: int = 30
+    v7_verification_code_ttl_minutes: int = 15
+    v7_public_base_url: str = ""
+    v7_exposure_mode: str = "lan_only"
+    v7_dev_return_verification_code: bool = False
     host: str = "0.0.0.0"
     port: int = 8000
     log_level: str = "INFO"

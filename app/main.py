@@ -23,6 +23,8 @@ from app.admin.auth import DelegatedAdminMiddleware
 from app.admin.routes import router as admin_router
 from app.admin.v36_routes import router as admin_v36_router
 from app.admin.ai_ops_routes_v63 import ai_ops_scheduler_loop, router as ai_ops_router
+from app.v7.db import v7_db
+from app.v7.router import router as v7_router
 from app.aircraft.api_keys import opensky_key_manager
 from app.aircraft.providers import close_http_client
 from app.bot.handlers import register_handlers
@@ -102,6 +104,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     configure_secure_logging()
     logger.info("Initializing Plane Alerts v%s reliability runtime...", VERSION)
+    try:
+        await v7_db.ainit()
+    except Exception as exc:
+        logger.warning("v7 relational SQLite initialization deferred: %s", exc)
 
     db_reconnect_task: asyncio.Task | None = None
     monitor_task: asyncio.Task | None = None
@@ -258,6 +264,7 @@ app.add_middleware(DelegatedAdminMiddleware)
 app.include_router(admin_router, prefix="/admin", tags=["admin"])
 app.include_router(admin_v36_router, prefix="/admin", tags=["admin-v3.6"])
 app.include_router(ai_ops_router)
+app.include_router(v7_router)
 
 
 @app.get("/next60-ui", response_class=HTMLResponse)

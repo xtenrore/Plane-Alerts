@@ -53,6 +53,7 @@ def configure_secure_logging() -> None:
             settings.groq_api_key,
             settings.webhook_secret,
             settings.admin_password,
+            settings.v7_master_key,
             settings.opensky_credentials_json,
         )
     )
