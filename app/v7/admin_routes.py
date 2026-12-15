@@ -30,6 +30,7 @@ from app.intelligence.diagnostics_v6 import DEFAULT_DIAGNOSTIC_COLLECTOR_V6
 from app.v7.auth_routes import _issue_verification_code
 from app.v7.db import DEFAULT_SYSTEM_SETTINGS, utc_now_iso, v7_db
 from app.v7.migration_v6 import import_telegram_profiles_to_v7_user, inspect_v6_legacy_summary
+from app.v7.relay import relay_hub
 from app.v7.security import (
     AuthContext,
     client_ip,
@@ -1477,6 +1478,7 @@ async def admin_delete_node(
     removed = await v7_db.aexecute("DELETE FROM linked_nodes WHERE id = ?", (node_id,))
     if removed == 0:
         raise HTTPException(status_code=404, detail="Paired node not found.")
+    await relay_hub.disconnect_node(node_id, reason="Revoked by administrator")
     v7_db.write_audit(
         action="admin_revoke_node",
         actor_user_id=ctx.user_id,

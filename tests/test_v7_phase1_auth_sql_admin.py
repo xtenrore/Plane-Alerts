@@ -98,9 +98,10 @@ def test_sql_migrations_permissions_and_crypto(v7_env):
         assert mode == 0o600
 
     # Idempotent re-initialization
+    before_count = len(v7_db.applied_migrations())
     v7_db.initialize()
     migrations = v7_db.applied_migrations()
-    assert len(migrations) == 1
+    assert len(migrations) == before_count and len(migrations) >= 1
     assert migrations[0]["version"] == 1
     assert migrations[0]["name"] == "initial_v7"
 

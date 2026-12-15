@@ -5,9 +5,15 @@ from fastapi import APIRouter
 
 from app.v7.admin_routes import router as v7_admin_router
 from app.v7.auth_routes import router as v7_auth_router
+from app.v7.node_routes import router as v7_node_router
+from app.v7.push_routes import admin_push_router as v7_admin_push_router
+from app.v7.push_routes import router as v7_push_router
 
 router = APIRouter(prefix="/api/v7")
 router.include_router(v7_auth_router)
+router.include_router(v7_push_router)
+router.include_router(v7_node_router)
 router.include_router(v7_admin_router)
+router.include_router(v7_admin_push_router)
 
 __all__ = ["router"]
