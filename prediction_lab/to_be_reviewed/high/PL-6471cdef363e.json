@@ -1,32 +1,36 @@
 {
-  "created_at": "2026-12-12T21:00:38+00:00",
+  "created_at": "2026-12-15T15:13:14+00:00",
   "false_unhelpful_check": null,
   "fingerprint": "6471cdef363e",
   "id": "PL-6471cdef363e",
   "kind": "trajectory_changed",
-  "occurrences": 217,
+  "occurrences": 34,
   "priority": "high",
   "repo_path": "prediction_lab/to_be_reviewed/high/PL-6471cdef363e.json",
-  "root_cause_hypothesis": "High-frequency ETA/CPA drift (sample eta_error_s ~129.9s across 217 occurrences) indicates the trajectory/CPA predictor is diverging from actual aircraft motion, likely due to unmodeled turns/speed/altitude changes, stale ADS-B state vectors, or overly simplistic linear extrapolation.",
+  "root_cause_hypothesis": "Significant ETA/CPA drift (~107.8s ETA error across 34 occurrences) indicates the trajectory prediction model is lagging behind recent aircraft state updates (speed, heading, or climb/descent rate changes) or lacks sufficient smoothing/re-evaluation frequency when track vectors shift.",
   "sample_record": {
-    "case_id": "case-0a776ccb4c5cb3246764e80d",
-    "eta_error_s": 129.9335901958771,
-    "event_id": "evt-003d301b6b10779d6759093741a7acca"
+    "case_id": "case-119c01812f44cebbfea3caba",
+    "eta_error_s": 107.84459836569215,
+    "event_id": "evt-00575b7281fd32c434b102c8a0b573d7"
   },
   "source_files": [
-    "raw/2026-12-12/evt-003d301b6b10779d6759093741a7acca.json",
-    "raw/2026-12-12/evt-006bf930e5d660b28591b82b90179437.json",
-    "raw/2026-12-12/evt-01af5dfca3bc2b38c5dbceed029e1bc8.json",
-    "raw/2026-12-12/evt-0316ba20e9d3b92873debda761182f5e.json",
-    "raw/2026-12-12/evt-031c6d37e0d2315ad81e428aedaae445.json",
-    "raw/2026-12-12/evt-044cbffe43a2bdc10a568e7678b95c53.json",
-    "raw/2026-12-12/evt-04edca384bb3c52cb136421032fdbe01.json",
-    "raw/2026-12-12/evt-064cf29e8b8db6e2d14e8a745f1a7770.json",
-    "raw/2026-12-12/evt-0786a77b4143e5559071f2f9b56c3cf4.json",
-    "raw/2026-12-12/evt-07c1e1be0c5831a4b7910d2c59e695b1.json"
+    "raw/2026-12-14/evt-00575b7281fd32c434b102c8a0b573d7.json",
+    "raw/2026-12-14/evt-0dc9fe4bb3253537db553db771985c43.json",
+    "raw/2026-12-14/evt-1967096f6c392276c020fee5a9b98012.json",
+    "raw/2026-12-14/evt-1e381abf7012582c763bbce4e5359c39.json",
+    "raw/2026-12-14/evt-2b1b74e8a4a2528bad12c81731ce4ccf.json",
+    "raw/2026-12-14/evt-33716e96876e426c4b0a5bf5fca3a26d.json",
+    "raw/2026-12-14/evt-3f8c2dc198290a0fca13b600a3e040fa.json",
+    "raw/2026-12-14/evt-53b9af7f91ecca61bdff5d9eeb3dfc14.json",
+    "raw/2026-12-14/evt-53bf00dfab11ca4d02587c2e92be0926.json",
+    "raw/2026-12-14/evt-5c2df1038f5c9be487510af2ed85b276.json"
   ],
   "status": "waiting",
-  "suspected_files": [],
+  "suspected_files": [
+    "trajectory/predictor.py",
+    "trajectory/eta_cpa.py",
+    "alerts/evaluator.py"
+  ],
   "title": "Trajectory shift (ETA/CPA drift): Aircraft",
-  "updated_at": "2026-12-12T21:00:38+00:00"
+  "updated_at": "2026-12-15T15:13:14+00:00"
 }
