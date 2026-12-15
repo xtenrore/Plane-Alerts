@@ -8,7 +8,50 @@ AI is not part of the live qualification path. It does not decide trajectory, CP
 
 **Current prediction version: `5.3-3d-proximity-age-aware`**
 
-Telegram: **[@planebotnotifierbot](https://t.me/planebotnotifierbot)**
+Telegram: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v6.8.0 — ADSB.lol Cloud-Streamed Route History & Trajectory Branching Oracle
+
+- Adds the ADSB.lol Cloud-Streamed Route History & Trajectory Branching Oracle (`app/route_oracle/`, `app/intelligence/route_oracle_client_v68.py`, `app/intelligence/route_oracle_fallback_v68.py`) with dynamic year-rollover discovery (`globe_history` redirect + `orgs/adsblol/repos`), zero-disk streaming `.tar.aa`/`.tar.ab` ingestion, callsign-keyed leg segmentation with UTC-midnight stitching, and go-around/holding anomaly detection.
+- Solves multi-branch route futures across a rolling 7d → 30d → 365d waterfall (callsign-first with O→D corridor fallback), timezone-aware active-flight exclusion, Last Turn Point (`T_last`) holding, live ETA fusion, dynamic ETA-aware timeout, radius-entry override, immediate trajectory-change cancellation, `/next60` curved-path projection, and an automatic community local regional fallback (450 km bbox, 30d / 500 MB default FIFO cap, opt-in up to 365d via `app/settings_cli.py`).
+- See [release notes](docs/releases/v6.8.0.md).
+
+## v6.7.0 — Community Telemetry, Terminal Settings CLI, Auto-Update Controls & EULA
+
+- Adds fail-silent instant anonymous community telemetry (`app/telemetry_v67.py`) with zero PII, exponential backoff (`5m -> 24h`), bounded FIFO retry outbox, and 15-minute aggregate summary heartbeats.
+- Adds the interactive Terminal Settings CLI (`app/settings_cli.py`, `scripts/plane-alerts-settings.sh`) for telemetry, overnight auto-update interval/enable controls, and Prediction Lab storage caps, plus the `/terms` EULA disclosure command.
+- See [release notes](docs/releases/v6.7.0.md).
+
+## v6.6.0 — Deep Engine Weak-Points Audit & Prediction Lab Expansion
+
+- Delivers permanent root-cause fixes across ETA/CPA/trajectory/turn/3D/geo/history, `v35` failover livelock, custom radii, alert lifecycle, airport go-around/analytic rollout CPA, terrain 429/horizon rings, weather, and Next-60.
+- Adds `app/prediction_lab_v66.py` with pre-change trajectory mistake attribution, immediate `👎` logging with replay side-clues & 3-strike unhelpful mute, hourly `.ndjson.gz` compaction, oldest-first FIFO storage governing, and repeated-issue clustering.
+- See [release notes](docs/releases/v6.6.0.md).
+
+## v6.5.0 — Prediction Lab Triage Bug Fixes & Resilience Update
+
+- Fixes 12 root-cause issues across Sentinel Network failover, v35 ADS-B polling, data freshness/jitter, `alt_baro="ground"`, trajectory CPA/slant/reasons/confidence, airport runway heading recovery / landing-threshold containment / high-QNH negative baro AGL, terrain horizon mask profiles, weather MSL-to-AGL conversion, pending-route confirmation, and camera zero-slant safety.
+- See [release notes](docs/releases/v6.5.0.md).
+
+## v6.4.0 — Private AI Ops Bug Fixes Update
+
+- Merges Main Admin's live `/100` Prediction Lab triage queue directly into `/ai-ops`, adds GitHub API diagnostics and Railway background execution fallback, filters routine no-error passes out of `prediction-lab-data` sync, and adds AI legit-issue review with non-blocking same-condition side clues.
+- See [release notes](docs/releases/v6.4.0.md).
+
+## v6.3.0 — Private AI Ops v2
+
+- Introduces the data-only `prediction-lab-data` branch, `ALL_KEYS` multi-provider key router, Private AI Ops v2 triage and false-unhelpful investigation, exact + CSPRNG multi-location parallel-geometry replay verification, autonomous execution with daily backups, and the `/ai-ops` dashboard.
+- See [release notes](docs/releases/v6.3.0.md).
+
+## v6.2.0 — Bug Fixes Update
+
+- Adds a process-wide Open-Meteo 429 circuit breaker with keyless MET Norway Locationforecast 2.0 + NOAA METAR fallback, deduplicates per-cell weather/cloud fetches, and cuts upper-air Open-Meteo quota usage by >75%.
+- See [release notes](docs/releases/v6.2.0.md).
+
+## v6.1.0 — Spotting Intelligence, Seasonal `/next60`, Triage & Railway Storage Update
+
+- Recalibrates deterministic camera exposure, switches external aircraft links to unfiltered `globe.adsb.fi`, adds persistent 360° observer terrain horizon masks, multi-layer cloud + METAR ceiling visibility advisories, Google Contrails API + SAC fallback, free seasonal `/next60` forecasting, deterministic Prediction Lab bug fingerprinting, and tiered low-storage plane-data eviction.
+- See [release notes](docs/releases/v6.1.0.md).
 
 ## v6.0.1 — Main-Based Live Diagnostic & Verified Prediction Fixes
 
