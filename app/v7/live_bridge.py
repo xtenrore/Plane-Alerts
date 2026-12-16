@@ -41,6 +41,16 @@ def get_v7_binding(user_id: int) -> dict[str, Any] | None:
     return _synthetic_to_v7.get(int(user_id))
 
 
+def invalidate_live_v7_monitor_cache() -> None:
+    """Trigger immediate refresh of the in-process v4.8 storage runtime when v7 profiles change."""
+    try:
+        from app.storage_runtime_v48 import storage_runtime
+
+        storage_runtime.invalidate_user_config()
+    except Exception:
+        logger.debug("v7_storage_runtime_invalidate_skipped", exc_info=True)
+
+
 def normalize_profile_filter(raw: dict[str, Any] | None, *, default_all: bool = False) -> dict[str, list[str]]:
     """Normalize a v7 profile aircraft filter into canonical categories/custom/disabled lists."""
     src = raw if isinstance(raw, dict) else {}
@@ -150,6 +160,22 @@ def load_active_v7_monitor_users(db: V7Database = v7_db) -> list[dict[str, Any]]
         }
 
         rev = str(row.get("updated_at") or "v7")
+        is_all = "All Aircraft" in flt["selected_categories"]
+        disabled_set = {c.upper() for c in flt["disabled_types"]}
+        expanded_selected_types: set[str] = set()
+        if not is_all:
+            for code in flt["custom_aircraft"]:
+                expanded_selected_types.add(code.upper())
+            for cat_name in flt["selected_categories"]:
+                for code in AIRCRAFT_CATEGORIES.get(cat_name, []):
+                    expanded_selected_types.add(str(code).upper())
+            expanded_selected_types -= disabled_set
+        explicit_filter = {
+            "mode": "all" if is_all else "selected",
+            "selected_categories": [],
+            "selected_types": sorted(expanded_selected_types),
+            "excluded_types": sorted(disabled_set),
+        }
         out.append(
             {
                 "user_id": synth_uid,
@@ -167,11 +193,13 @@ def load_active_v7_monitor_users(db: V7Database = v7_db) -> list[dict[str, Any]]
                     "selected_categories": flt["selected_categories"],
                     "custom_aircraft": flt["custom_aircraft"],
                     "disabled_types": flt["disabled_types"],
+                    "aircraft_filter": explicit_filter,
                     "min_alt_ft": row.get("min_alt_ft"),
                     "max_alt_ft": row.get("max_alt_ft"),
                     "min_elevation_deg": row.get("min_elevation_deg"),
                     "config_revision": rev,
                 },
+                "admin_control": {},
             }
         )
 
@@ -319,3 +347,34 @@ async def dispatch_v7_approach_notification(
     if delivered:
         return int(message_id) if message_id is not None else (abs(hash(notification_id or icao_hex)) % 2_000_000_000 + 1)
     return int(message_id) if message_id is not None else None
+
+
+async def dispatch_v7_basic_notification(
+    synthetic_user_id: int,
+    aircraft: Any,
+    distance_km: float,
+    notification_id: str = "",
+    eta_seconds: float | None = None,
+    *,
+    db: V7Database = v7_db,
+) -> bool:
+    """Fallback v7 Web Push dispatch when basic send_aircraft_notification is invoked."""
+    from types import SimpleNamespace
+
+    pred = SimpleNamespace(
+        projected_closest_km=float(distance_km),
+        current_distance_km=float(distance_km),
+        time_to_cpa_s=eta_seconds,
+        state="Approaching",
+        confidence="High",
+    )
+    msg_id = await dispatch_v7_approach_notification(
+        synthetic_user_id,
+        aircraft,
+        pred,
+        "prepare",
+        notification_id or f"basic-{getattr(aircraft, 'icao24', '')}",
+        None,
+        db=db,
+    )
+    return msg_id is not None

@@ -15,6 +15,7 @@ from app.v7.channels.webpush import (
     webpush_channel,
 )
 from app.v7.db import utc_now_iso, v7_db
+from app.v7.live_bridge import invalidate_live_v7_monitor_cache
 from app.v7.security import (
     AuthContext,
     client_ip,
@@ -218,6 +219,7 @@ async def subscribe_push_device(
         """,
         (sub_id,),
     )
+    invalidate_live_v7_monitor_cache()
     return {"subscription": row}
 
 
@@ -232,6 +234,7 @@ async def delete_push_subscription(
     )
     if removed == 0:
         raise HTTPException(status_code=404, detail="Push subscription not found.")
+    invalidate_live_v7_monitor_cache()
     return {"ok": True, "deleted_subscription_id": sub_id}
 
 
@@ -284,6 +287,7 @@ async def toggle_my_legacy_telegram(
             status_code=404,
             detail="No Legacy Telegram account is linked to your profile yet.",
         )
+    invalidate_live_v7_monitor_cache()
     return {"ok": True, "enabled": payload.enabled}
 
 

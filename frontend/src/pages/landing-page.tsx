@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import {
   ArrowRight,
   BellRinging01,
@@ -102,6 +102,7 @@ const CAPABILITY_CARDS = [
 
 export function LandingPage() {
   const { user, config } = useAuth();
+  const location = useLocation();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const heroActRef = useRef<HTMLElement | null>(null);
   const panViewportRef = useRef<HTMLDivElement | null>(null);
@@ -173,6 +174,19 @@ export function LandingPage() {
     }
   }, [loadingLb, leaders.length]);
 
+  // Smoothly jump to hash targets (e.g. /#leaderboard) after SPA route navigation
+  useEffect(() => {
+    if (!location.hash) return;
+    const id = location.hash.replace(/^#/, "");
+    const timer = window.setTimeout(() => {
+      const target = document.getElementById(id);
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [location.hash]);
+
   useEffect(() => {
     let active = true;
     setLoadingLb(true);
@@ -222,7 +236,7 @@ export function LandingPage() {
             </span>
             <span className="font-display text-base font-bold tracking-tight">Plane Alerts</span>
             <Badge tone="brand" className="hidden sm:inline-flex">
-              v7.1
+              v{config?.version || "7.2"}
             </Badge>
           </Link>
 
@@ -705,7 +719,7 @@ export function LandingPage() {
         </div>
 
         <footer className="mx-auto mt-12 flex max-w-7xl flex-wrap items-center justify-between gap-4 border-t border-[#18253a] px-5 pt-6 text-xs text-[#7d95b2] sm:px-8">
-          <div>Plane Alerts v7.1 · Deterministic ADS-B Spotting Intelligence</div>
+          <div>Plane Alerts v{config?.version || "7.2"} · Deterministic ADS-B Spotting Intelligence</div>
           <div>Legacy Telegram Bot: @PlaneSpotterXYZBot (Opt-in)</div>
         </footer>
       </section>

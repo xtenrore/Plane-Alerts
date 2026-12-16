@@ -14,7 +14,7 @@ from app.v7.daily_summary import generate_and_deliver_summary_for_user, run_due_
 from app.v7.db import utc_now_iso, v7_db
 from app.v7.email.manager import email_manager
 from app.v7.email.providers import DEFAULT_SUMMARY_FROM, EmailMessagePayload
-from app.v7.live_bridge import normalize_profile_filter
+from app.v7.live_bridge import invalidate_live_v7_monitor_cache, normalize_profile_filter
 from app.v7.rarity import get_user_rarity_config, record_spotted_pass
 from app.v7.security import (
     AuthContext,
@@ -29,7 +29,7 @@ from app.v7.security import (
 router = APIRouter(prefix="/me", tags=["v7-user-settings"])
 admin_phase3_router = APIRouter(prefix="/admin", tags=["v7-admin-email-summary"])
 
-_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$")
 _VALID_PRESETS = {"ultra_rare", "military_heavy", "rare_and_first_time", "custom"}
 _VALID_USER_EMAIL_TYPES = {"custom_smtp", "resend", "brevo", "local_smtp"}
 
@@ -219,6 +219,7 @@ async def create_my_profile(
         )
     row = await v7_db.afetch_one("SELECT * FROM user_profiles WHERE id = ?", (pid,))
     assert row is not None
+    invalidate_live_v7_monitor_cache()
     return {"profile": _decode_profile(row)}
 
 
@@ -257,6 +258,7 @@ async def update_my_profile(
 
     row = await v7_db.afetch_one("SELECT * FROM user_profiles WHERE id = ?", (profile_id,))
     assert row is not None
+    invalidate_live_v7_monitor_cache()
     return {"profile": _decode_profile(row)}
 
 
@@ -271,6 +273,7 @@ async def activate_my_profile(
     with v7_db.connection(write=True) as conn:
         conn.execute("UPDATE user_profiles SET is_active = 0 WHERE user_id = ?", (ctx.user_id,))
         conn.execute("UPDATE user_profiles SET is_active = 1, updated_at = ? WHERE id = ?", (utc_now_iso(), profile_id))
+    invalidate_live_v7_monitor_cache()
     return {"ok": True, "active_profile_id": profile_id}
 
 
@@ -282,6 +285,7 @@ async def delete_my_profile(
     removed = await v7_db.aexecute("DELETE FROM user_profiles WHERE id = ? AND user_id = ?", (profile_id, ctx.user_id))
     if removed == 0:
         raise HTTPException(status_code=404, detail="Profile not found.")
+    invalidate_live_v7_monitor_cache()
     return {"ok": True, "deleted_profile_id": profile_id}
 
 
@@ -433,9 +437,11 @@ async def update_my_daily_summary_settings(
 ) -> dict[str, Any]:
     cur = (await get_my_daily_summary_settings(ctx))["settings"]
     enabled = payload.enabled if payload.enabled is not None else cur["enabled"]
-    send_time = payload.send_local_time.strip() if payload.send_local_time is not None else cur["send_local_time"]
-    if not _HHMM_RE.fullmatch(send_time):
+    send_time_raw = payload.send_local_time.strip() if payload.send_local_time is not None else cur["send_local_time"]
+    m_time = _HHMM_RE.fullmatch(send_time_raw)
+    if not m_time:
         raise HTTPException(status_code=400, detail="send_local_time must be in 24-hour HH:MM format (e.g. 08:00).")
+    send_time = f"{m_time.group(1)}:{m_time.group(2)}"
     tz_raw = payload.timezone if payload.timezone is not None else cur["timezone"]
     try:
         tz = validate_timezone(tz_raw)
@@ -475,6 +481,7 @@ async def update_my_daily_summary_settings(
             utc_now_iso(),
         ),
     )
+    invalidate_live_v7_monitor_cache()
     return await get_my_daily_summary_settings(ctx)
 
 

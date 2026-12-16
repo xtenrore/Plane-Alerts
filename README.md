@@ -4,11 +4,17 @@ Plane Alerts is an aircraft spotting alert platform with native **Android, iPhon
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v7.1.0**
+**Current code version: Plane Alerts v7.2.0**
 
 **Current prediction version: `5.3-3d-proximity-age-aware`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Legacy Telegram: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v7.2.0 — Full End-to-End Playtest Bug Fixes, Viewport-Fixed Save Feedback & Live v7 Monitor Pipeline Fix
+
+- Fixes bottom-of-page Save buttons appearing unresponsive across `Rarity & Daily AI Summary`, `Locations & Profiles`, `Email & SMTP`, and Admin by introducing a viewport-fixed **`ToastBanner`** (`bottom-right`) + inline per-button saving/saved confirmation badges, browser `HH:MM:SS` time normalization, FastAPI `422` validation message parsing, `try/catch` protection across all async handlers, zero-keystroke-storm Admin search, deep route tab mapping (`/summaries`, `/settings/*`), `/#leaderboard` hash scrolling, Owner bootstrap redirect, and `aria-label` forwarding.
+- Fixes `StorageRuntimeV48` & `cadence_guard_v423` so active v7 Web Push profiles are always polled by the live 5-second ADS-B loop (even with zero legacy Telegram users), enforces `excluded_types` under `All Aircraft`, and fixes `SQLiteCollection.count_documents(..., limit=1)` startup crashes.
+- See [release notes](docs/releases/v7.2.0.md).
 
 ## v7.1.0 — ScrollCraft & Mobile Scrolling Fixes, Per-Profile Plane Alert Selection & Live Web Push Monitor Bridge
 

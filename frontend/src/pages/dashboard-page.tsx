@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   BellRinging01,
   Check,
@@ -24,10 +24,69 @@ import {
 } from "@untitledui/icons";
 import { apiDelete, apiGet, apiPatch, apiPost, urlBase64ToUint8Array } from "@/utils/api-client";
 import { useAuth } from "@/providers/auth-context";
-import { Badge, Button, Card, ToggleSwitch } from "@/components/base/ui-primitives";
+import { Badge, Button, Card, ToastBanner, ToggleSwitch } from "@/components/base/ui-primitives";
 import { PushGuideModal } from "@/components/application/push-guide-modal";
 
 type TabId = "overview" | "profiles" | "push" | "summary" | "nodes" | "email";
+
+const VALID_TABS: TabId[] = ["overview", "profiles", "push", "summary", "nodes", "email"];
+
+const COMMON_IANA_TIMEZONES = [
+  "UTC",
+  "Europe/Istanbul",
+  "Europe/London",
+  "Europe/Berlin",
+  "Europe/Paris",
+  "Europe/Amsterdam",
+  "Europe/Madrid",
+  "Europe/Rome",
+  "Europe/Warsaw",
+  "America/New_York",
+  "America/Chicago",
+  "America/Denver",
+  "America/Los_Angeles",
+  "America/Toronto",
+  "America/Sao_Paulo",
+  "Asia/Dubai",
+  "Asia/Riyadh",
+  "Asia/Kolkata",
+  "Asia/Singapore",
+  "Asia/Tokyo",
+  "Asia/Seoul",
+  "Australia/Sydney",
+  "Pacific/Auckland",
+];
+
+function resolveTabFromRoute(pathname: string, tabParam: string | null): TabId {
+  if (tabParam && VALID_TABS.includes(tabParam as TabId)) {
+    return tabParam as TabId;
+  }
+  const p = pathname.toLowerCase();
+  if (p.startsWith("/summaries") || p.startsWith("/settings/rarity") || p.startsWith("/settings/summary")) {
+    return "summary";
+  }
+  if (p.startsWith("/settings/profiles") || p.startsWith("/settings/location")) {
+    return "profiles";
+  }
+  if (p.startsWith("/settings/push") || p.startsWith("/settings/telegram")) {
+    return "push";
+  }
+  if (p.startsWith("/settings/nodes")) {
+    return "nodes";
+  }
+  if (p.startsWith("/settings/email") || p.startsWith("/settings/smtp")) {
+    return "email";
+  }
+  return "overview";
+}
+
+function formatSavedTime(): string {
+  try {
+    return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  } catch {
+    return "just now";
+  }
+}
 
 interface ProfileFilterConfig {
   selected_categories: string[];
@@ -152,11 +211,15 @@ interface UserEmailProvRow {
 export function DashboardPage() {
   const { user, loading, logout, refresh } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialTab = (searchParams.get("tab") as TabId) || "overview";
-  const [tab, setTab] = useState<TabId>(initialTab);
-  const [toast, setToast] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+  const [tab, setTab] = useState<TabId>(() => resolveTabFromRoute(location.pathname, searchParams.get("tab")));
+  const [toast, setToast] = useState<{ id: number; tone: "success" | "error"; text: string } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [modalFeedback, setModalFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+  const [dataLoading, setDataLoading] = useState(true);
+  const [dataError, setDataError] = useState("");
 
   // Data slices
   const [profiles, setProfiles] = useState<ProfileRow[]>([]);
@@ -209,11 +272,43 @@ export function DashboardPage() {
 
   const [enablingPush, setEnablingPush] = useState(false);
   const [testingPush, setTestingPush] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [planeFilterSavedMsg, setPlaneFilterSavedMsg] = useState("");
+  const [savingSummary, setSavingSummary] = useState(false);
+  const [summarySavedMsg, setSummarySavedMsg] = useState("");
+  const [previewingSummary, setPreviewingSummary] = useState(false);
+  const [sendingSummary, setSendingSummary] = useState(false);
+  const [savingRarity, setSavingRarity] = useState(false);
+  const [raritySavedMsg, setRaritySavedMsg] = useState("");
+  const [pairingNode, setPairingNode] = useState(false);
+  const [savingEmail, setSavingEmail] = useState(false);
+  const [emailSavedMsg, setEmailSavedMsg] = useState("");
+  const [testingEmail, setTestingEmail] = useState(false);
+  const [busyRowId, setBusyRowId] = useState<string | null>(null);
 
   const notify = useCallback((tone: "success" | "error", text: string) => {
-    setToast({ tone, text });
-    window.setTimeout(() => setToast((cur) => (cur?.text === text ? null : cur)), 4500);
+    const id = Date.now() + Math.random();
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast({ id, tone, text });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((cur) => (cur?.id === id ? null : cur));
+      toastTimerRef.current = null;
+    }, 5200);
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setTab(resolveTabFromRoute(location.pathname, searchParams.get("tab")));
+  }, [location.pathname, searchParams]);
 
   const hydrateProfileFilter = useCallback((prof: ProfileRow | null) => {
     if (!prof) {
@@ -239,18 +334,24 @@ export function DashboardPage() {
   }, []);
 
   const loadAll = useCallback(async () => {
-    try {
-      const [pRes, subRes, tgRes, rRes, sRes, hRes, passRes, nRes, eRes] = await Promise.all([
-        apiGet<{ profiles: ProfileRow[]; available_categories: string[]; category_catalog?: CategoryCatalogItem[] }>("/api/v7/me/profiles"),
-        apiGet<{ subscriptions: PushSubRow[] }>("/api/v7/push/subscriptions"),
-        apiGet<{ linked: boolean; enabled: boolean; link?: { telegram_username: string; telegram_user_id: number } }>("/api/v7/push/legacy-telegram"),
-        apiGet<{ rarity: RarityConfig }>("/api/v7/me/rarity"),
-        apiGet<{ settings: SummaryConfig }>("/api/v7/me/daily-summary"),
-        apiGet<{ items: SummaryArchiveRow[] }>("/api/v7/me/daily-summary/history"),
-        apiGet<{ items: PassRow[] }>("/api/v7/me/passes?limit=25"),
-        apiGet<{ nodes: NodeRow[] }>("/api/v7/nodes"),
-        apiGet<{ providers: UserEmailProvRow[]; hosted_default_from: string }>("/api/v7/me/email-providers"),
-      ]);
+    setDataLoading(true);
+    setDataError("");
+    const results = await Promise.allSettled([
+      apiGet<{ profiles: ProfileRow[]; available_categories: string[]; category_catalog?: CategoryCatalogItem[] }>("/api/v7/me/profiles"),
+      apiGet<{ subscriptions: PushSubRow[] }>("/api/v7/push/subscriptions"),
+      apiGet<{ linked: boolean; enabled: boolean; link?: { telegram_username: string; telegram_user_id: number } }>("/api/v7/push/legacy-telegram"),
+      apiGet<{ rarity: RarityConfig }>("/api/v7/me/rarity"),
+      apiGet<{ settings: SummaryConfig }>("/api/v7/me/daily-summary"),
+      apiGet<{ items: SummaryArchiveRow[] }>("/api/v7/me/daily-summary/history"),
+      apiGet<{ items: PassRow[] }>("/api/v7/me/passes?limit=25"),
+      apiGet<{ nodes: NodeRow[] }>("/api/v7/nodes"),
+      apiGet<{ providers: UserEmailProvRow[]; hosted_default_from: string }>("/api/v7/me/email-providers"),
+    ]);
+
+    const [pR, subR, tgR, rR, sR, hR, passR, nR, eR] = results;
+
+    if (pR.status === "fulfilled") {
+      const pRes = pR.value;
       const loadedProfiles = pRes.profiles || [];
       setProfiles(loadedProfiles);
       setAvailableCategories(pRes.available_categories || []);
@@ -276,20 +377,28 @@ export function DashboardPage() {
         }
         return null;
       });
-      setSubs(subRes.subscriptions || []);
-      setLegacyTg(tgRes);
-      setRarity(rRes.rarity);
-      setAlwaysRareInput((rRes.rarity.always_rare_types || []).join(", "));
-      setIgnoreInput((rRes.rarity.ignore_types || []).join(", "));
-      setSummaryCfg(sRes.settings);
-      setSummaryHistory(hRes.items || []);
-      setPasses(passRes.items || []);
-      setNodes(nRes.nodes || []);
-      setEmailProvs(eRes.providers || []);
-      setHostedFrom(eRes.hosted_default_from || "planealerts-summary@mail.xtenrore.com");
-    } catch {
-      // Handled by auth guard
     }
+    if (subR.status === "fulfilled") setSubs(subR.value.subscriptions || []);
+    if (tgR.status === "fulfilled") setLegacyTg(tgR.value);
+    if (rR.status === "fulfilled") {
+      setRarity(rR.value.rarity);
+      setAlwaysRareInput((rR.value.rarity.always_rare_types || []).join(", "));
+      setIgnoreInput((rR.value.rarity.ignore_types || []).join(", "));
+    }
+    if (sR.status === "fulfilled") setSummaryCfg(sR.value.settings);
+    if (hR.status === "fulfilled") setSummaryHistory(hR.value.items || []);
+    if (passR.status === "fulfilled") setPasses(passR.value.items || []);
+    if (nR.status === "fulfilled") setNodes(nR.value.nodes || []);
+    if (eR.status === "fulfilled") {
+      setEmailProvs(eR.value.providers || []);
+      setHostedFrom(eR.value.hosted_default_from || "planealerts-summary@mail.xtenrore.com");
+    }
+
+    const failures = results.filter((r) => r.status === "rejected");
+    if (failures.length === results.length) {
+      setDataError("Could not reach Plane Alerts server. Check your connection and retry.");
+    }
+    setDataLoading(false);
   }, [hydrateProfileFilter]);
 
   useEffect(() => {
@@ -302,11 +411,16 @@ export function DashboardPage() {
 
   const switchTab = (next: TabId) => {
     setTab(next);
-    setSearchParams({ tab: next }, { replace: true });
+    if (location.pathname !== "/app") {
+      navigate(`/app?tab=${next}`, { replace: true });
+    } else {
+      setSearchParams({ tab: next }, { replace: true });
+    }
   };
 
   const handleEnablePush = async () => {
     setEnablingPush(true);
+    setModalFeedback(null);
     try {
       if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
         throw new Error("This browser does not support Web Push. Open our Guide Me Through steps.");
@@ -330,10 +444,14 @@ export function DashboardPage() {
         endpoint: json.endpoint,
         keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
       });
-      notify("success", "Native push notifications enabled on this device!");
+      const msg = "Native push notifications enabled on this device!";
+      notify("success", msg);
+      setModalFeedback({ tone: "success", text: msg });
       await Promise.all([loadAll(), refresh()]);
     } catch (err) {
-      notify("error", err instanceof Error ? err.message : "Could not subscribe to push.");
+      const msg = err instanceof Error ? err.message : "Could not subscribe to push.";
+      notify("error", msg);
+      setModalFeedback({ tone: "error", text: msg });
     } finally {
       setEnablingPush(false);
     }
@@ -341,16 +459,23 @@ export function DashboardPage() {
 
   const handleTestPush = async () => {
     setTestingPush(true);
+    setModalFeedback(null);
     try {
       const res = await apiPost<{ ok: boolean; result: { delivered: number; failed: number } }>("/api/v7/push/test", {});
       if (res.ok) {
-        notify("success", `Test push delivered to ${res.result.delivered} device(s).`);
+        const msg = `Test push delivered to ${res.result.delivered} device(s).`;
+        notify("success", msg);
+        setModalFeedback({ tone: "success", text: msg });
       } else {
-        notify("error", "Push test did not reach an active device. Check your push guide.");
+        const msg = "Push test did not reach an active device. Check your push guide.";
+        notify("error", msg);
+        setModalFeedback({ tone: "error", text: msg });
       }
       await loadAll();
     } catch (err) {
-      notify("error", err instanceof Error ? err.message : "Test push failed.");
+      const msg = err instanceof Error ? err.message : "Test push failed.";
+      notify("error", msg);
+      setModalFeedback({ tone: "error", text: msg });
     } finally {
       setTestingPush(false);
     }
@@ -410,22 +535,36 @@ export function DashboardPage() {
 
   const handleCreateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    const latNum = parseFloat(newProfLat);
+    const lonNum = parseFloat(newProfLon);
+    const radNum = parseFloat(newProfRadius);
+    if (Number.isNaN(latNum) || latNum < -90 || latNum > 90) {
+      notify("error", "Latitude must be a number between -90 and 90.");
+      return;
+    }
+    if (Number.isNaN(lonNum) || lonNum < -180 || lonNum > 180) {
+      notify("error", "Longitude must be a number between -180 and 180.");
+      return;
+    }
+    setSavingProfile(true);
     try {
       const res = await apiPost<{ profile: ProfileRow }>("/api/v7/me/profiles", {
-        name: newProfName,
-        latitude: parseFloat(newProfLat),
-        longitude: parseFloat(newProfLon),
-        radius_km: parseFloat(newProfRadius),
+        name: newProfName.trim(),
+        latitude: latNum,
+        longitude: lonNum,
+        radius_km: Number.isNaN(radNum) ? 15 : radNum,
         ...buildFilterPayload(),
         activate: true,
       });
       if (res.profile) {
         hydrateProfileFilter(res.profile);
       }
-      notify("success", `Profile "${newProfName}" saved & activated with your plane filter.`);
+      notify("success", `Profile "${newProfName.trim()}" saved & activated with your plane filter.`);
       await loadAll();
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Could not save profile.");
+    } finally {
+      setSavingProfile(false);
     }
   };
 
@@ -440,11 +579,14 @@ export function DashboardPage() {
       return;
     }
     setSavingPlaneFilter(true);
+    setPlaneFilterSavedMsg("");
     try {
       const res = await apiPatch<{ profile: ProfileRow }>(`/api/v7/me/profiles/${targetId}`, buildFilterPayload());
       if (res.profile) {
         hydrateProfileFilter(res.profile);
       }
+      const msg = `Saved at ${formatSavedTime()}`;
+      setPlaneFilterSavedMsg(msg);
       notify("success", `Aircraft alert filter saved for "${res.profile?.name || "profile"}".`);
       await loadAll();
     } catch (err) {
@@ -455,47 +597,114 @@ export function DashboardPage() {
   };
 
   const handleSaveRarity = async (nextRarity: RarityConfig) => {
+    setSavingRarity(true);
+    setRaritySavedMsg("");
     try {
-      const parsedAlways = alwaysRareInput.split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
-      const parsedIgnore = ignoreInput.split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
+      const parsedAlways = alwaysRareInput
+        .split(/[\s,;]+/)
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+      const parsedIgnore = ignoreInput
+        .split(/[\s,;]+/)
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
       const res = await apiPatch<{ rarity: RarityConfig }>("/api/v7/me/rarity", {
-        ...nextRarity,
+        preset: nextRarity.preset,
+        min_rarity_score: nextRarity.min_rarity_score,
+        categories: nextRarity.categories,
         always_rare_types: parsedAlways,
+        always_rare_prefixes: nextRarity.always_rare_prefixes || [],
         ignore_types: parsedIgnore,
+        novelty_window_days: nextRarity.novelty_window_days || 30,
       });
       setRarity(res.rarity);
-      notify("success", "Rarity rules updated.");
+      setAlwaysRareInput((res.rarity.always_rare_types || []).join(", "));
+      setIgnoreInput((res.rarity.ignore_types || []).join(", "));
+      setRaritySavedMsg(`Saved at ${formatSavedTime()}`);
+      notify("success", "Per-user rarity rules saved.");
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Could not save rarity rules.");
+    } finally {
+      setSavingRarity(false);
     }
   };
 
   const handleUpdateSummary = async (patch: Partial<SummaryConfig>) => {
+    setSavingSummary(true);
+    setSummarySavedMsg("");
     try {
-      const res = await apiPatch<{ settings: SummaryConfig }>("/api/v7/me/daily-summary", patch);
+      const cleanPayload: Record<string, unknown> = {};
+      if (patch.enabled !== undefined) cleanPayload.enabled = patch.enabled;
+      if (patch.send_local_time !== undefined) {
+        cleanPayload.send_local_time = String(patch.send_local_time).trim().slice(0, 5);
+      }
+      if (patch.timezone !== undefined) cleanPayload.timezone = String(patch.timezone).trim();
+      if (patch.deliver_push !== undefined) cleanPayload.deliver_push = patch.deliver_push;
+      if (patch.deliver_email !== undefined) cleanPayload.deliver_email = patch.deliver_email;
+      if (patch.max_planes !== undefined) cleanPayload.max_planes = patch.max_planes;
+      if (patch.include_ai_narrative !== undefined) cleanPayload.include_ai_narrative = patch.include_ai_narrative;
+
+      const res = await apiPatch<{ settings: SummaryConfig }>("/api/v7/me/daily-summary", cleanPayload);
       setSummaryCfg(res.settings);
-      notify("success", "Daily summary schedule saved.");
+      setSummarySavedMsg(`Saved (${res.settings.send_local_time} · ${res.settings.timezone}) at ${formatSavedTime()}`);
+      notify(
+        "success",
+        res.settings.enabled
+          ? `Daily summary schedule saved (${res.settings.send_local_time} ${res.settings.timezone}).`
+          : "Daily summary disabled."
+      );
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Could not save summary settings.");
+    } finally {
+      setSavingSummary(false);
     }
   };
 
   const handlePreviewSummary = async (deliver: boolean) => {
+    if (deliver) setSendingSummary(true);
+    else setPreviewingSummary(true);
     try {
-      const res = await apiPost<{ summary: { narrative: string; plane_count: number; local_date: string } }>(
-        "/api/v7/me/daily-summary/preview",
-        { deliver }
-      );
+      const res = await apiPost<{
+        summary: {
+          narrative: string;
+          plane_count: number;
+          local_date: string;
+          push_status?: string;
+          email_status?: string;
+          email_error?: string;
+        };
+      }>("/api/v7/me/daily-summary/preview", { deliver });
       setPreviewResult(res.summary);
-      notify("success", deliver ? "Daily summary generated & delivered!" : "Live summary preview ready.");
-      if (deliver) await loadAll();
+      if (deliver) {
+        const pushSt = res.summary.push_status || "skipped";
+        const emailSt = res.summary.email_status || "skipped";
+        if (emailSt === "failed" || pushSt === "failed") {
+          notify(
+            "error",
+            `Summary generated (${res.summary.plane_count} rare) · Push: ${pushSt}, Email: ${emailSt}${res.summary.email_error ? ` (${res.summary.email_error})` : ""}`
+          );
+        } else {
+          notify("success", `Daily summary sent! Push: ${pushSt} · Email: ${emailSt}.`);
+        }
+        await loadAll();
+      } else {
+        notify("success", `Live preview ready (${res.summary.plane_count} rare plane(s)).`);
+      }
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Could not generate summary.");
+    } finally {
+      if (deliver) setSendingSummary(false);
+      else setPreviewingSummary(false);
     }
   };
 
   const handlePairNode = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (pairCode.trim().length !== 6) {
+      notify("error", "Enter the 6-digit pairing code shown on your local Plane Alerts node.");
+      return;
+    }
+    setPairingNode(true);
     try {
       await apiPost("/api/v7/nodes/pair", {
         pairing_code: pairCode.trim(),
@@ -508,30 +717,50 @@ export function DashboardPage() {
       await Promise.all([loadAll(), refresh()]);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Pairing failed.");
+    } finally {
+      setPairingNode(false);
     }
   };
 
   const handleAddEmailProvider = async (e: React.FormEvent) => {
     e.preventDefault();
+    setEmailSavedMsg("");
+    const portNum = parseInt(smtpPort || "587", 10);
+    if (smtpType === "custom_smtp" && (Number.isNaN(portNum) || portNum < 1 || portNum > 65535)) {
+      notify("error", "SMTP port must be a valid number between 1 and 65535 (e.g. 587, 465, or 2525).");
+      return;
+    }
+    if (!smtpName.trim() || !smtpFrom.trim() || !smtpSecret.trim()) {
+      notify("error", "Label, From Email, and API Key / SMTP Password are required.");
+      return;
+    }
+    if (smtpType === "custom_smtp" && !smtpHost.trim()) {
+      notify("error", "SMTP Host is required for Custom SMTP.");
+      return;
+    }
+    setSavingEmail(true);
     try {
       const config =
         smtpType === "custom_smtp"
-          ? { host: smtpHost, port: parseInt(smtpPort || "587", 10), username: smtpUser, starttls: smtpPort !== "465" }
+          ? { host: smtpHost.trim(), port: portNum, username: smtpUser.trim(), starttls: portNum !== 465 }
           : {};
       const secrets = smtpType === "custom_smtp" ? { password: smtpSecret } : { api_key: smtpSecret };
       await apiPost("/api/v7/me/email-providers", {
-        name: smtpName,
+        name: smtpName.trim(),
         provider_type: smtpType,
-        from_email: smtpFrom,
+        from_email: smtpFrom.trim(),
         config,
         secrets,
         enabled: true,
       });
       setSmtpSecret("");
+      setEmailSavedMsg(`Saved at ${formatSavedTime()}`);
       notify("success", "Custom email provider saved (AES-256-GCM encrypted in SQL).");
       await loadAll();
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Could not add email provider.");
+    } finally {
+      setSavingEmail(false);
     }
   };
 
@@ -588,21 +817,8 @@ export function DashboardPage() {
         </div>
       </header>
 
-      {/* Toast feedback */}
-      {toast ? (
-        <div className="mx-auto max-w-7xl px-5 pt-4 sm:px-8">
-          <div
-            className={`flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm ${
-              toast.tone === "success"
-                ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-200"
-                : "border-rose-500/40 bg-rose-500/12 text-rose-200"
-            }`}
-          >
-            <CheckCircle className="size-4 shrink-0" aria-hidden="true" />
-            <span>{toast.text}</span>
-          </div>
-        </div>
-      ) : null}
+      {/* Viewport-fixed toast feedback (always visible even when scrolled down) */}
+      <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
 
       <div className="mx-auto grid max-w-7xl gap-6 px-5 py-6 sm:px-8 lg:grid-cols-12">
         {/* Sidebar Navigation */}
@@ -749,9 +965,9 @@ export function DashboardPage() {
                       />
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      <Button type="submit">
+                      <Button type="submit" disabled={savingProfile}>
                         <Plus className="size-4" aria-hidden="true" />
-                        Save &amp; Activate Profile
+                        {savingProfile ? "Saving Profile..." : "Save & Activate Profile"}
                       </Button>
                       <Button
                         variant="secondary"
@@ -841,23 +1057,39 @@ export function DashboardPage() {
                                   <Button
                                     size="sm"
                                     variant="secondary"
+                                    disabled={busyRowId === p.id}
                                     onClick={async () => {
-                                      await apiPost(`/api/v7/me/profiles/${p.id}/activate`);
-                                      notify("success", `Activated "${p.name}".`);
-                                      await loadAll();
+                                      setBusyRowId(p.id);
+                                      try {
+                                        await apiPost(`/api/v7/me/profiles/${p.id}/activate`);
+                                        notify("success", `Activated "${p.name}".`);
+                                        await loadAll();
+                                      } catch (err) {
+                                        notify("error", err instanceof Error ? err.message : "Could not activate profile.");
+                                      } finally {
+                                        setBusyRowId(null);
+                                      }
                                     }}
                                   >
-                                    Activate
+                                    {busyRowId === p.id ? "Activating..." : "Activate"}
                                   </Button>
                                 ) : null}
                                 <Button
                                   size="sm"
                                   variant="ghost"
+                                  disabled={busyRowId === p.id}
                                   aria-label={`Delete profile ${p.name}`}
                                   onClick={async () => {
-                                    await apiDelete(`/api/v7/me/profiles/${p.id}`);
-                                    notify("success", "Profile removed.");
-                                    await loadAll();
+                                    setBusyRowId(p.id);
+                                    try {
+                                      await apiDelete(`/api/v7/me/profiles/${p.id}`);
+                                      notify("success", `Profile "${p.name}" removed.`);
+                                      await loadAll();
+                                    } catch (err) {
+                                      notify("error", err instanceof Error ? err.message : "Could not delete profile.");
+                                    } finally {
+                                      setBusyRowId(null);
+                                    }
                                   }}
                                 >
                                   <Trash01 className="size-4 text-rose-400" aria-hidden="true" />
@@ -1169,17 +1401,25 @@ export function DashboardPage() {
                       description="Pause alerts for this profile anytime without deleting your filter."
                       onChange={setFilterAlertsEnabled}
                     />
-                    <Button
-                      onClick={() => void handleSavePlaneFilter()}
-                      disabled={savingPlaneFilter || profiles.length === 0}
-                    >
-                      <CheckCircle className="size-4" aria-hidden="true" />
-                      {savingPlaneFilter
-                        ? "Saving..."
-                        : selectedProfileId
-                          ? `Save Plane Alerts for "${profiles.find((p) => p.id === selectedProfileId)?.name || "Profile"}"`
-                          : "Create a Location Profile Above First"}
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <Button
+                        onClick={() => void handleSavePlaneFilter()}
+                        disabled={savingPlaneFilter || profiles.length === 0}
+                      >
+                        <CheckCircle className="size-4" aria-hidden="true" />
+                        {savingPlaneFilter
+                          ? "Saving..."
+                          : selectedProfileId
+                            ? `Save Plane Alerts for "${profiles.find((p) => p.id === selectedProfileId)?.name || "Profile"}"`
+                            : "Create a Location Profile Above First"}
+                      </Button>
+                      {planeFilterSavedMsg ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-300">
+                          <CheckCircle className="size-3.5" aria-hidden="true" />
+                          {planeFilterSavedMsg}
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
                 </Card>
               </div>
@@ -1233,10 +1473,19 @@ export function DashboardPage() {
                         <Button
                           size="sm"
                           variant="ghost"
+                          disabled={busyRowId === s.id}
+                          aria-label={`Disconnect ${s.device_label}`}
                           onClick={async () => {
-                            await apiDelete(`/api/v7/push/subscriptions/${s.id}`);
-                            notify("success", "Device disconnected.");
-                            await Promise.all([loadAll(), refresh()]);
+                            setBusyRowId(s.id);
+                            try {
+                              await apiDelete(`/api/v7/push/subscriptions/${s.id}`);
+                              notify("success", "Device disconnected.");
+                              await Promise.all([loadAll(), refresh()]);
+                            } catch (err) {
+                              notify("error", err instanceof Error ? err.message : "Could not disconnect device.");
+                            } finally {
+                              setBusyRowId(null);
+                            }
                           }}
                         >
                           <Trash01 className="size-4 text-rose-400" aria-hidden="true" />
@@ -1266,9 +1515,13 @@ export function DashboardPage() {
                       label={`Mirror alerts to Legacy Telegram (@${legacyTg.link?.telegram_username || legacyTg.link?.telegram_user_id})`}
                       description="Native Web Push always stays your primary alert delivery channel."
                       onChange={async (next) => {
-                        await apiPatch("/api/v7/push/legacy-telegram", { enabled: next });
-                        setLegacyTg((cur) => ({ ...cur, enabled: next }));
-                        notify("success", next ? "Legacy Telegram mirroring enabled." : "Legacy Telegram disabled.");
+                        try {
+                          await apiPatch("/api/v7/push/legacy-telegram", { enabled: next });
+                          setLegacyTg((cur) => ({ ...cur, enabled: next }));
+                          notify("success", next ? "Legacy Telegram mirroring enabled." : "Legacy Telegram disabled.");
+                        } catch (err) {
+                          notify("error", err instanceof Error ? err.message : "Could not update Legacy Telegram setting.");
+                        }
                       }}
                     />
                   ) : (
@@ -1281,11 +1534,32 @@ export function DashboardPage() {
             </div>
           ) : null}
 
-          {tab === "summary" && summaryCfg && rarity ? (
+          {tab === "summary" ? (
+            !summaryCfg || !rarity ? (
+              <Card>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-lg font-bold">
+                      {dataLoading ? "Loading Rarity & Daily AI Summary..." : "Could not load summary settings"}
+                    </h2>
+                    <p className="mt-1 text-xs text-[#9cb3cc]">
+                      {dataError || "Fetching your personal rarity thresholds and daily briefing schedule."}
+                    </p>
+                  </div>
+                  {!dataLoading ? (
+                    <Button variant="secondary" size="sm" onClick={() => void loadAll()}>
+                      <RefreshCw01 className="size-3.5" aria-hidden="true" />
+                      Retry
+                    </Button>
+                  ) : null}
+                </div>
+              </Card>
+            ) : (
             <div className="space-y-6">
               <Card>
                 <ToggleSwitch
                   checked={summaryCfg.enabled}
+                  disabled={savingSummary}
                   label="Enable Daily AI Summary of Rarest Planes"
                   description="Receive a daily AI-written briefing showing when the rarest planes passed your location."
                   onChange={(next) => void handleUpdateSummary({ enabled: next })}
@@ -1301,18 +1575,37 @@ export function DashboardPage() {
                       <input
                         type="time"
                         className={inputCls}
-                        value={summaryCfg.send_local_time}
-                        onChange={(e) => setSummaryCfg({ ...summaryCfg, send_local_time: e.target.value })}
+                        value={(summaryCfg.send_local_time || "08:00").slice(0, 5)}
+                        onChange={(e) => setSummaryCfg({ ...summaryCfg, send_local_time: e.target.value.slice(0, 5) })}
                       />
                     </div>
                     <div>
-                      <label className="text-xs font-medium text-[#b9cde3]">IANA Timezone (DST-Safe)</label>
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-medium text-[#b9cde3]">IANA Timezone (DST-Safe)</label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+                            setSummaryCfg({ ...summaryCfg, timezone: tz });
+                            notify("success", `Detected browser timezone: ${tz}. Click Save Daily Schedule to persist.`);
+                          }}
+                          className="text-[11px] font-medium text-[#38bdf8] hover:underline cursor-pointer"
+                        >
+                          Use Browser TZ
+                        </button>
+                      </div>
                       <input
+                        list="pa-iana-timezones"
                         className={inputCls}
                         value={summaryCfg.timezone}
                         onChange={(e) => setSummaryCfg({ ...summaryCfg, timezone: e.target.value })}
                         placeholder="Europe/Istanbul"
                       />
+                      <datalist id="pa-iana-timezones">
+                        {COMMON_IANA_TIMEZONES.map((tz) => (
+                          <option key={tz} value={tz} />
+                        ))}
+                      </datalist>
                     </div>
                     <ToggleSwitch
                       checked={summaryCfg.deliver_push}
@@ -1338,21 +1631,34 @@ export function DashboardPage() {
                         max="20"
                         value={summaryCfg.max_planes}
                         onChange={(e) => setSummaryCfg({ ...summaryCfg, max_planes: parseInt(e.target.value, 10) })}
-                        className="mt-2 w-full accent-[#38bdf8]"
+                        className="mt-2 w-full cursor-pointer accent-[#38bdf8]"
                       />
                     </div>
-                    <div className="flex flex-wrap gap-2 sm:col-span-2">
-                      <Button onClick={() => void handleUpdateSummary(summaryCfg)}>Save Daily Schedule</Button>
-                      <Button variant="secondary" onClick={() => void handlePreviewSummary(false)}>
-                        Preview Summary Now
+                    <div className="flex flex-wrap items-center gap-2.5 sm:col-span-2">
+                      <Button disabled={savingSummary} onClick={() => void handleUpdateSummary(summaryCfg)}>
+                        <CheckCircle className="size-4" aria-hidden="true" />
+                        {savingSummary ? "Saving Schedule..." : "Save Daily Schedule"}
                       </Button>
-                      <Button variant="secondary" onClick={() => void handlePreviewSummary(true)}>
+                      <Button variant="secondary" disabled={previewingSummary || sendingSummary} onClick={() => void handlePreviewSummary(false)}>
+                        {previewingSummary ? "Generating Preview..." : "Preview Summary Now"}
+                      </Button>
+                      <Button variant="secondary" disabled={sendingSummary || previewingSummary} onClick={() => void handlePreviewSummary(true)}>
                         <Send01 className="size-4" aria-hidden="true" />
-                        Send Now
+                        {sendingSummary ? "Sending..." : "Send Now"}
                       </Button>
+                      {summarySavedMsg ? (
+                        <span data-pa-inline-saved="summary" className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-300">
+                          <CheckCircle className="size-3.5" aria-hidden="true" />
+                          {summarySavedMsg}
+                        </span>
+                      ) : null}
                     </div>
                   </div>
-                ) : null}
+                ) : (
+                  <p className="mt-3 text-xs text-[#8ea7c4]">
+                    Toggle this switch on to configure your local send time, timezone, and push/email channels.
+                  </p>
+                )}
 
                 {previewResult ? (
                   <div className="mt-4 rounded-xl border border-[#38bdf8]/35 bg-[#0c1a30] p-4">
@@ -1391,7 +1697,7 @@ export function DashboardPage() {
                       max="95"
                       value={rarity.min_rarity_score}
                       onChange={(e) => setRarity({ ...rarity, min_rarity_score: parseInt(e.target.value, 10) })}
-                      className="mt-2.5 w-full accent-[#38bdf8]"
+                      className="mt-2.5 w-full cursor-pointer accent-[#38bdf8]"
                     />
                   </div>
                   <div>
@@ -1410,6 +1716,19 @@ export function DashboardPage() {
                       value={ignoreInput}
                       onChange={(e) => setIgnoreInput(e.target.value)}
                       placeholder="A320, B738, A21N"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-[#b9cde3]">
+                      First-Time Visitor Lookback Window: <span className="font-mono text-[#38bdf8]">{rarity.novelty_window_days} days</span>
+                    </label>
+                    <input
+                      type="range"
+                      min="7"
+                      max="180"
+                      value={rarity.novelty_window_days || 30}
+                      onChange={(e) => setRarity({ ...rarity, novelty_window_days: parseInt(e.target.value, 10) })}
+                      className="mt-2.5 w-full cursor-pointer accent-[#38bdf8]"
                     />
                   </div>
                   <div className="sm:col-span-2">
@@ -1441,8 +1760,17 @@ export function DashboardPage() {
                       })}
                     </div>
                   </div>
-                  <div className="sm:col-span-2">
-                    <Button onClick={() => void handleSaveRarity(rarity)}>Save Rarity Rules</Button>
+                  <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
+                    <Button disabled={savingRarity} onClick={() => void handleSaveRarity(rarity)}>
+                      <CheckCircle className="size-4" aria-hidden="true" />
+                      {savingRarity ? "Saving Rules..." : "Save Rarity Rules"}
+                    </Button>
+                    {raritySavedMsg ? (
+                      <span data-pa-inline-saved="rarity" className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-300">
+                        <CheckCircle className="size-3.5" aria-hidden="true" />
+                        {raritySavedMsg}
+                      </span>
+                    ) : null}
                   </div>
                 </div>
               </Card>
@@ -1470,6 +1798,7 @@ export function DashboardPage() {
                 </div>
               </Card>
             </div>
+            )
           ) : null}
 
           {tab === "nodes" ? (
@@ -1503,9 +1832,9 @@ export function DashboardPage() {
                     <ToggleSwitch checked={pairPublic} onChange={setPairPublic} label="Show on Public Leaderboard" />
                   </div>
                   <div className="sm:col-span-2">
-                    <Button type="submit" disabled={pairCode.length !== 6}>
+                    <Button type="submit" disabled={pairingNode || pairCode.length !== 6}>
                       <Server01 className="size-4" aria-hidden="true" />
-                      Pair Local Node
+                      {pairingNode ? "Pairing Node..." : "Pair Local Node"}
                     </Button>
                   </div>
                 </form>
@@ -1542,10 +1871,18 @@ export function DashboardPage() {
                           <Button
                             size="sm"
                             variant="secondary"
+                            disabled={busyRowId === n.id}
                             onClick={async () => {
-                              await apiPatch(`/api/v7/nodes/${n.id}`, { public_opt_in: !n.public_opt_in });
-                              notify("success", "Leaderboard visibility updated.");
-                              await loadAll();
+                              setBusyRowId(n.id);
+                              try {
+                                await apiPatch(`/api/v7/nodes/${n.id}`, { public_opt_in: !n.public_opt_in });
+                                notify("success", n.public_opt_in ? "Node hidden from public leaderboard." : "Node added to public leaderboard.");
+                                await loadAll();
+                              } catch (err) {
+                                notify("error", err instanceof Error ? err.message : "Could not update leaderboard visibility.");
+                              } finally {
+                                setBusyRowId(null);
+                              }
                             }}
                           >
                             {n.public_opt_in ? "Hide from Board" : "Join Board"}
@@ -1553,10 +1890,19 @@ export function DashboardPage() {
                           <Button
                             size="sm"
                             variant="ghost"
+                            disabled={busyRowId === n.id}
+                            aria-label={`Unpair node ${n.node_name}`}
                             onClick={async () => {
-                              await apiDelete(`/api/v7/nodes/${n.id}`);
-                              notify("success", "Node unpaired.");
-                              await loadAll();
+                              setBusyRowId(n.id);
+                              try {
+                                await apiDelete(`/api/v7/nodes/${n.id}`);
+                                notify("success", `Node "${n.node_name}" unpaired.`);
+                                await Promise.all([loadAll(), refresh()]);
+                              } catch (err) {
+                                notify("error", err instanceof Error ? err.message : "Could not unpair node.");
+                              } finally {
+                                setBusyRowId(null);
+                              }
                             }}
                           >
                             <Trash01 className="size-4 text-rose-400" aria-hidden="true" />
@@ -1583,18 +1929,22 @@ export function DashboardPage() {
                   <Button
                     variant="secondary"
                     size="sm"
+                    disabled={testingEmail}
                     onClick={async () => {
+                      setTestingEmail(true);
                       try {
                         const r = await apiPost<{ ok: boolean; provider_type: string; error?: string }>("/api/v7/me/email-providers/test");
                         if (r.ok) notify("success", `Test email sent via ${r.provider_type}!`);
                         else notify("error", r.error || "Test email failed.");
                       } catch (err) {
                         notify("error", err instanceof Error ? err.message : "Test email failed.");
+                      } finally {
+                        setTestingEmail(false);
                       }
                     }}
                   >
                     <Send01 className="size-4" aria-hidden="true" />
-                    Send Test Email
+                    {testingEmail ? "Sending Test..." : "Send Test Email"}
                   </Button>
                 </div>
 
@@ -1637,26 +1987,47 @@ export function DashboardPage() {
                     </label>
                     <input className={inputCls} type="password" required value={smtpSecret} onChange={(e) => setSmtpSecret(e.target.value)} />
                   </div>
-                  <div className="sm:col-span-2">
-                    <Button type="submit">Save Encrypted Email Provider</Button>
+                  <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
+                    <Button type="submit" disabled={savingEmail}>
+                      <CheckCircle className="size-4" aria-hidden="true" />
+                      {savingEmail ? "Encrypting & Saving..." : "Save Encrypted Email Provider"}
+                    </Button>
+                    {emailSavedMsg ? (
+                      <span data-pa-inline-saved="email" className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-300">
+                        <CheckCircle className="size-3.5" aria-hidden="true" />
+                        {emailSavedMsg}
+                      </span>
+                    ) : null}
                   </div>
                 </form>
 
                 {emailProvs.length > 0 ? (
                   <div className="mt-5 space-y-2 border-t border-[#1d2d47] pt-4">
                     {emailProvs.map((p) => (
-                      <div key={p.id} className="flex items-center justify-between rounded-xl border border-[#1d2d47] bg-[#0a1222] px-4 py-2.5">
-                        <div>
-                          <div className="text-sm font-semibold text-[#eef4fb]">{p.name} <Badge tone="brand">{p.provider_type}</Badge></div>
-                          <div className="text-xs text-[#8ea7c4]">From: {p.from_email} · Encrypted secret stored: {p.has_secrets ? "Yes" : "No"}</div>
+                      <div key={p.id} className="flex items-center justify-between gap-2 rounded-xl border border-[#1d2d47] bg-[#0a1222] px-4 py-2.5">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[#eef4fb]">
+                            <span>{p.name}</span>
+                            <Badge tone="brand">{p.provider_type}</Badge>
+                          </div>
+                          <div className="truncate text-xs text-[#8ea7c4]">From: {p.from_email} · Encrypted secret stored: {p.has_secrets ? "Yes" : "No"}</div>
                         </div>
                         <Button
                           size="sm"
                           variant="ghost"
+                          disabled={busyRowId === p.id}
+                          aria-label={`Remove email provider ${p.name}`}
                           onClick={async () => {
-                            await apiDelete(`/api/v7/me/email-providers/${p.id}`);
-                            notify("success", "Removed custom provider (using hosted default).");
-                            await loadAll();
+                            setBusyRowId(p.id);
+                            try {
+                              await apiDelete(`/api/v7/me/email-providers/${p.id}`);
+                              notify("success", "Removed custom provider (using hosted default).");
+                              await loadAll();
+                            } catch (err) {
+                              notify("error", err instanceof Error ? err.message : "Could not remove email provider.");
+                            } finally {
+                              setBusyRowId(null);
+                            }
                           }}
                         >
                           <Trash01 className="size-4 text-rose-400" aria-hidden="true" />
@@ -1673,12 +2044,16 @@ export function DashboardPage() {
 
       <PushGuideModal
         open={guideOpen}
-        onClose={() => setGuideOpen(false)}
+        onClose={() => {
+          setGuideOpen(false);
+          setModalFeedback(null);
+        }}
         onEnablePush={handleEnablePush}
         onSendTestPush={handleTestPush}
         enabling={enablingPush}
         testing={testingPush}
         activeCount={activeSubsCount}
+        feedback={modalFeedback}
       />
     </div>
   );

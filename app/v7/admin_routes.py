@@ -53,7 +53,7 @@ _BOOT_TIME = time.time()
 _VALID_EMAIL_MODES = {"local_smtp", "resend", "custom_smtp", "auto_failover", "cloudflare_worker"}
 _VALID_EXPOSURE_MODES = {"lan_only", "lan_plus_cloud", "hosted"}
 _VALID_PROVIDER_TYPES = {"local_smtp", "resend", "custom_smtp", "brevo", "cloudflare_worker"}
-_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$")
 
 
 class AdminSettingsPatch(BaseModel):
@@ -506,8 +506,11 @@ async def admin_patch_settings(
         raise HTTPException(status_code=400, detail=f"Invalid active_email_mode: {raw['active_email_mode']}")
     if "exposure_mode" in raw and raw["exposure_mode"] not in _VALID_EXPOSURE_MODES:
         raise HTTPException(status_code=400, detail=f"Invalid exposure_mode: {raw['exposure_mode']}")
-    if "default_summary_local_time" in raw and not _HHMM_RE.fullmatch(str(raw["default_summary_local_time"])):
-        raise HTTPException(status_code=400, detail="default_summary_local_time must be HH:MM (24-hour).")
+    if "default_summary_local_time" in raw:
+        m_time = _HHMM_RE.fullmatch(str(raw["default_summary_local_time"]).strip())
+        if not m_time:
+            raise HTTPException(status_code=400, detail="default_summary_local_time must be HH:MM (24-hour).")
+        raw["default_summary_local_time"] = f"{m_time.group(1)}:{m_time.group(2)}"
     if "allowed_email_domains" in raw:
         raw["allowed_email_domains"] = _clean_domains(raw["allowed_email_domains"])
     if "blocked_email_domains" in raw:

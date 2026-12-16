@@ -4,7 +4,14 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-VERSION = "7.1.0"
+VERSION = "7.2.0"
+# v7.2.0: Exhaustive end-to-end playtest bug-fix release — viewport-fixed ToastBanner &
+# per-button inline saving/saved feedback across Dashboard & Admin (fixing silent bottom
+# Save buttons in Mail/Rarity Summary, Profiles, and Email), v4.8/v4.23 live monitor
+# bridge fix so v7 Web Push users are polled with or without Telegram, v4.3 excluded_types
+# enforcement under All Aircraft, SQLiteCollection.count_documents(limit=...), HH:MM:SS
+# normalization, FastAPI 422 array formatting, zero-keystroke-storm Admin search, deep
+# route tab sync (/summaries, /settings/*), /#leaderboard hash scroll, and bootstrap redirect.
 # v7.1.0: Fixed ScrollCraft runtime mount (`window.ScrollCraft.mount`) & Tailwind v4 CSS
 # layering/responsive pinning, fixed mobile dashboard grid horizontal overflow (`min-w-0`),
 # added full per-profile "Which Planes You Want Alerted" editor below Location Selection,

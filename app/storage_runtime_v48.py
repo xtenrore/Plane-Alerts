@@ -112,32 +112,40 @@ class StorageRuntimeV48:
             uid = int(row["user_id"])
             ids.append(uid)
             controls[uid] = dict(row.get("admin_controls") or {})
-        if not ids:
-            return {}
-
-        locations: dict[int, dict[str, Any]] = {}
-        preferences: dict[int, dict[str, Any]] = {}
-        async for row in db["locations"].find({"user_id": {"$in": ids}}):
-            locations[int(row["user_id"])] = row
-        async for row in db["preferences"].find({"user_id": {"$in": ids}}):
-            preferences[int(row["user_id"])] = row
-
         out: dict[int, dict[str, Any]] = {}
-        for uid in ids:
-            loc = locations.get(uid)
-            prefs = preferences.get(uid)
-            if not loc or not prefs:
-                continue
-            # Profiles are materialized atomically with one shared revision.
-            # Never publish a mixed old/new location-preference pair.
-            if loc.get("config_revision") != prefs.get("config_revision"):
-                continue
-            out[uid] = {
-                "user_id": uid,
-                "location": loc,
-                "preferences": prefs,
-                "admin_control": controls.get(uid, {}),
-            }
+        if ids:
+            locations: dict[int, dict[str, Any]] = {}
+            preferences: dict[int, dict[str, Any]] = {}
+            async for row in db["locations"].find({"user_id": {"$in": ids}}):
+                locations[int(row["user_id"])] = row
+            async for row in db["preferences"].find({"user_id": {"$in": ids}}):
+                preferences[int(row["user_id"])] = row
+
+            for uid in ids:
+                loc = locations.get(uid)
+                prefs = preferences.get(uid)
+                if not loc or not prefs:
+                    continue
+                # Profiles are materialized atomically with one shared revision.
+                # Never publish a mixed old/new location-preference pair.
+                if loc.get("config_revision") != prefs.get("config_revision"):
+                    continue
+                out[uid] = {
+                    "user_id": uid,
+                    "location": loc,
+                    "preferences": prefs,
+                    "admin_control": controls.get(uid, {}),
+                }
+
+        try:
+            from app.v7.live_bridge import load_active_v7_monitor_users
+
+            for v7_user in load_active_v7_monitor_users():
+                v7_uid = int(v7_user["user_id"])
+                v7_user.setdefault("admin_control", {})
+                out[v7_uid] = v7_user
+        except Exception:
+            logger.debug("storage_v48_v7_users_merge_skipped", exc_info=True)
         return out
 
     async def _load_restart_states(self, db: Any) -> list[dict[str, Any]]:
