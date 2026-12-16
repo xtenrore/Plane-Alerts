@@ -166,6 +166,7 @@ export function PushGuideModal({
   enabling,
   testing,
   activeCount,
+  feedback,
 }: {
   open: boolean;
   onClose: () => void;
@@ -174,6 +175,7 @@ export function PushGuideModal({
   enabling: boolean;
   testing: boolean;
   activeCount: number;
+  feedback?: { tone: "success" | "error"; text: string } | null;
 }) {
   const [selected, setSelected] = useState<BrowserGuideId>(() => detectInitialGuide());
   const guide = useMemo(() => GUIDES.find((g) => g.id === selected) || GUIDES[0], [selected]);
@@ -273,6 +275,24 @@ export function PushGuideModal({
       </div>
 
       {/* Live Action Footer */}
+      {feedback ? (
+        <div
+          role={feedback.tone === "error" ? "alert" : "status"}
+          className={`mt-4 flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+            feedback.tone === "success"
+              ? "border-emerald-400/45 bg-emerald-500/12 text-emerald-200"
+              : "border-rose-400/45 bg-rose-500/12 text-rose-200"
+          }`}
+        >
+          {feedback.tone === "success" ? (
+            <CheckCircle className="size-4 shrink-0 text-emerald-400" aria-hidden="true" />
+          ) : (
+            <AlertTriangle className="size-4 shrink-0 text-rose-400" aria-hidden="true" />
+          )}
+          <span>{feedback.text}</span>
+        </div>
+      ) : null}
+
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2">
           <Button onClick={() => void onEnablePush()} disabled={enabling || !isSecure || !hasPush}>

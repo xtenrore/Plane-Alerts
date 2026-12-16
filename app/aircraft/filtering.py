@@ -64,12 +64,12 @@ class CompiledAircraftFilter:
         return self.mode != "all" and not self.selected_categories and not self.selected_types
 
     def type_selected(self, code: str, operator_icao: str | None) -> bool:
+        if code in self.excluded_types:
+            return False
         if self.mode == "all":
             return True
         if code in self.selected_types:
             return True
-        if code in self.excluded_types:
-            return False
         return bool(self.selected_categories.intersection(categories_for(code, _role_operator(operator_icao))))
 
     def resolved_rule(self, code: str, operator_icao: str | None) -> EffectiveRule:

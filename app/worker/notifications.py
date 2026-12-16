@@ -485,6 +485,19 @@ async def send_aircraft_notification(
     notification_id: str = "",
     eta_seconds: float | None = None,
 ) -> bool:
+    if int(user_id) < 0:
+        from app.v7.live_bridge import dispatch_v7_basic_notification, is_v7_synthetic_user
+
+        if is_v7_synthetic_user(int(user_id)):
+            return await dispatch_v7_basic_notification(
+                int(user_id),
+                aircraft,
+                distance_km,
+                notification_id,
+                eta_seconds,
+            )
+        return False
+
     msg = _basic_alert_text(aircraft, distance_km, eta_seconds, notification_id)
     sent = await _send_message(
         user_id,

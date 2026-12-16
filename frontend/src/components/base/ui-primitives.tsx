@@ -1,7 +1,7 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useId, useRef } from "react";
 import { Button as AriaButton, Switch as AriaSwitch } from "react-aria-components";
 import { twMerge } from "tailwind-merge";
-import { XClose } from "@untitledui/icons";
+import { AlertTriangle, CheckCircle, XClose } from "@untitledui/icons";
 
 export interface ButtonProps {
   children: React.ReactNode;
@@ -10,6 +10,7 @@ export interface ButtonProps {
   type?: "button" | "submit" | "reset";
   disabled?: boolean;
   className?: string;
+  "aria-label"?: string;
   onClick?: () => void;
 }
 
@@ -20,6 +21,7 @@ export function Button({
   type = "button",
   disabled = false,
   className,
+  "aria-label": ariaLabel,
   onClick,
 }: ButtonProps) {
   const variants: Record<string, string> = {
@@ -42,6 +44,7 @@ export function Button({
     <AriaButton
       type={type}
       isDisabled={disabled}
+      aria-label={ariaLabel}
       onPress={onClick}
       className={twMerge(
         "inline-flex items-center justify-center whitespace-nowrap transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#38bdf8] disabled:opacity-45 disabled:cursor-not-allowed",
@@ -148,6 +151,7 @@ export function NativeDialog({
   children: React.ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement | null>(null);
+  const titleId = useId();
 
   useEffect(() => {
     const dlg = ref.current;
@@ -169,11 +173,11 @@ export function NativeDialog({
       onClick={(e) => {
         if (e.target === ref.current) onClose();
       }}
-      aria-labelledby="pa-dialog-title"
+      aria-labelledby={titleId}
     >
       <div className="flex items-start justify-between gap-4 border-b border-[#1e2d45] px-6 py-4">
         <div>
-          <h2 id="pa-dialog-title" className="text-lg font-semibold text-[#eef4fb]">
+          <h2 id={titleId} className="text-lg font-semibold text-[#eef4fb]">
             {title}
           </h2>
           {subtitle ? <p className="mt-1 text-xs text-[#9cb3cc]">{subtitle}</p> : null}
@@ -189,5 +193,48 @@ export function NativeDialog({
       </div>
       <div className="max-h-[75dvh] overflow-y-auto px-6 py-5">{children}</div>
     </dialog>
+  );
+}
+
+export function ToastBanner({
+  toast,
+  onDismiss,
+}: {
+  toast: { id?: number; tone: "success" | "error"; text: string } | null;
+  onDismiss: () => void;
+}) {
+  if (!toast) return null;
+  const isSuccess = toast.tone === "success";
+  return (
+    <div
+      role={isSuccess ? "status" : "alert"}
+      aria-live={isSuccess ? "polite" : "assertive"}
+      data-pa-toast={toast.tone}
+      className="fixed right-4 bottom-4 left-4 z-50 flex justify-end pointer-events-none sm:left-auto sm:right-6 sm:bottom-6"
+    >
+      <div
+        className={twMerge(
+          "pointer-events-auto flex w-full max-w-md items-start gap-2.5 rounded-xl border px-4 py-3 text-sm shadow-2xl backdrop-blur-md",
+          isSuccess
+            ? "border-emerald-400/50 bg-[#071f1a]/95 text-emerald-100"
+            : "border-rose-400/55 bg-[#260b12]/95 text-rose-100"
+        )}
+      >
+        {isSuccess ? (
+          <CheckCircle className="mt-0.5 size-4 shrink-0 text-emerald-400" aria-hidden="true" />
+        ) : (
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-rose-400" aria-hidden="true" />
+        )}
+        <span className="min-w-0 flex-1 leading-snug">{toast.text}</span>
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="Dismiss notification"
+          className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-current/70 hover:bg-white/10 hover:text-current cursor-pointer"
+        >
+          <XClose className="size-3.5" aria-hidden="true" />
+        </button>
+      </div>
+    </div>
   );
 }

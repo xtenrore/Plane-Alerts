@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   Activity,
+  AlertTriangle,
   BellRinging01,
   CheckCircle,
   Copy01,
@@ -21,7 +22,7 @@ import {
 } from "@untitledui/icons";
 import { apiDelete, apiGet, apiPatch, apiPost, copyToClipboard } from "@/utils/api-client";
 import { useAuth } from "@/providers/auth-context";
-import { Badge, Button, Card, NativeDialog, ToggleSwitch } from "@/components/base/ui-primitives";
+import { Badge, Button, Card, NativeDialog, ToastBanner, ToggleSwitch } from "@/components/base/ui-primitives";
 
 type AdminTab = "settings" | "users" | "telegram" | "push" | "email" | "ops";
 
@@ -138,7 +139,8 @@ export function AdminPage() {
   const { user, loading } = useAuth();
   const navigate = useNavigate();
   const [tab, setTab] = useState<AdminTab>("settings");
-  const [toast, setToast] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+  const [toast, setToast] = useState<{ id: number; tone: "success" | "error"; text: string } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [sysSettings, setSysSettings] = useState<Record<string, unknown>>({});
@@ -190,43 +192,122 @@ export function AdminPage() {
   const [providersStatus, setProvidersStatus] = useState<Record<string, unknown> | null>(null);
   const [triageQueue, setTriageQueue] = useState<{ issue_id: string; priority_band: string; score: number; title: string; status: string }[]>([]);
 
+  // Per-action busy & modal feedback states
+  const [refreshing, setRefreshing] = useState(false);
+  const [generatingInvite, setGeneratingInvite] = useState(false);
+  const [pruningPush, setPruningPush] = useState(false);
+  const [broadcasting, setBroadcasting] = useState(false);
+  const [diagnosingEmail, setDiagnosingEmail] = useState(false);
+  const [addingProvider, setAddingProvider] = useState(false);
+  const [runningSummaries, setRunningSummaries] = useState(false);
+  const [busyActionId, setBusyActionId] = useState<string | null>(null);
+  const [inspectorFeedback, setInspectorFeedback] = useState<{ tone: "success" | "error"; text: string } | null>(null);
+
+  const userSearchRef = useRef(userSearch);
+  const tgSearchRef = useRef(tgSearch);
+  const pushPlatformRef = useRef(pushPlatform);
+  const auditSearchRef = useRef(auditSearch);
+  userSearchRef.current = userSearch;
+  tgSearchRef.current = tgSearch;
+  pushPlatformRef.current = pushPlatform;
+  auditSearchRef.current = auditSearch;
+
   const notify = useCallback((tone: "success" | "error", text: string) => {
-    setToast({ tone, text });
-    window.setTimeout(() => setToast((cur) => (cur?.text === text ? null : cur)), 4500);
+    const id = Date.now() + Math.random();
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast({ id, tone, text });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((cur) => (cur?.id === id ? null : cur));
+      toastTimerRef.current = null;
+    }, 5200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
   }, []);
 
   const loadCore = useCallback(async () => {
+    setRefreshing(true);
     try {
-      const [ov, st, inv, us, tg, tgn, pd, ep, el, au, op, pl] = await Promise.all([
+      const results = await Promise.allSettled([
         apiGet<OverviewData>("/api/v7/admin/overview"),
         apiGet<{ settings: Record<string, unknown> }>("/api/v7/admin/settings"),
         apiGet<{ invites: InviteRow[] }>("/api/v7/admin/invites"),
-        apiGet<{ items: AdminUserRow[] }>(`/api/v7/admin/users?q=${encodeURIComponent(userSearch)}&limit=100`),
-        apiGet<{ items: TgUserRow[] }>(`/api/v7/admin/telegram/users?search=${encodeURIComponent(tgSearch)}&limit=50`),
+        apiGet<{ items: AdminUserRow[] }>(`/api/v7/admin/users?q=${encodeURIComponent(userSearchRef.current)}&limit=100`),
+        apiGet<{ items: TgUserRow[] }>(`/api/v7/admin/telegram/users?search=${encodeURIComponent(tgSearchRef.current)}&limit=50`),
         apiGet<{ items: { user_id: number; aircraft_icao24: string; aircraft_type: string; distance_km: number; notified_at: string }[] }>("/api/v7/admin/telegram/notifications?limit=25"),
-        apiGet<{ items: PushDevRow[] }>(`/api/v7/admin/push-devices?platform=${encodeURIComponent(pushPlatform)}&limit=100`),
+        apiGet<{ items: PushDevRow[] }>(`/api/v7/admin/push-devices?platform=${encodeURIComponent(pushPlatformRef.current)}&limit=100`),
         apiGet<{ providers: EmailProvRow[] }>("/api/v7/admin/email-providers"),
         apiGet<{ items: EmailLogRow[] }>("/api/v7/admin/email-logs?limit=50"),
-        apiGet<{ items: AuditRow[] }>(`/api/v7/admin/audit?q=${encodeURIComponent(auditSearch)}&limit=50`),
+        apiGet<{ items: AuditRow[] }>(`/api/v7/admin/audit?q=${encodeURIComponent(auditSearchRef.current)}&limit=50`),
         apiGet<Record<string, unknown>>("/api/v7/admin/ops/providers").catch(() => null),
         apiGet<{ issues: { issue_id: string; priority_band: string; score: number; title: string; status: string }[] }>("/api/v7/admin/ops/prediction-lab/queue?limit=30").catch(() => ({ issues: [] })),
       ]);
-      setOverview(ov);
-      setSysSettings(st.settings || {});
-      setInvites(inv.invites || []);
-      setUsers(us.items || []);
-      setTgUsers(tg.items || []);
-      setTgNotifs(tgn.items || []);
-      setPushDevices(pd.items || []);
-      setEmailProviders(ep.providers || []);
-      setEmailLogs(el.items || []);
-      setAuditLogs(au.items || []);
-      setProvidersStatus(op);
-      setTriageQueue(pl.issues || []);
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "Failed to load admin telemetry.");
+      const [ov, st, inv, us, tg, tgn, pd, ep, el, au, op, pl] = results;
+      if (ov.status === "fulfilled") setOverview(ov.value);
+      if (st.status === "fulfilled") setSysSettings(st.value.settings || {});
+      if (inv.status === "fulfilled") setInvites(inv.value.invites || []);
+      if (us.status === "fulfilled") setUsers(us.value.items || []);
+      if (tg.status === "fulfilled") setTgUsers(tg.value.items || []);
+      if (tgn.status === "fulfilled") setTgNotifs(tgn.value.items || []);
+      if (pd.status === "fulfilled") setPushDevices(pd.value.items || []);
+      if (ep.status === "fulfilled") setEmailProviders(ep.value.providers || []);
+      if (el.status === "fulfilled") setEmailLogs(el.value.items || []);
+      if (au.status === "fulfilled") setAuditLogs(au.value.items || []);
+      if (op.status === "fulfilled") setProvidersStatus(op.value);
+      if (pl.status === "fulfilled") setTriageQueue(pl.value.issues || []);
+
+      const coreFailed = results.slice(0, 10).every((r) => r.status === "rejected");
+      if (coreFailed) {
+        notify("error", "Failed to load admin telemetry.");
+      }
+    } finally {
+      setRefreshing(false);
     }
-  }, [userSearch, tgSearch, pushPlatform, auditSearch, notify]);
+  }, [notify]);
+
+  const filterUsers = async (query: string) => {
+    try {
+      const us = await apiGet<{ items: AdminUserRow[] }>(`/api/v7/admin/users?q=${encodeURIComponent(query.trim())}&limit=100`);
+      setUsers(us.items || []);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Could not filter users.");
+    }
+  };
+
+  const filterTelegram = async (query: string) => {
+    try {
+      const tg = await apiGet<{ items: TgUserRow[] }>(`/api/v7/admin/telegram/users?search=${encodeURIComponent(query.trim())}&limit=50`);
+      setTgUsers(tg.items || []);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Could not search legacy Telegram users.");
+    }
+  };
+
+  const filterPushDevices = async (platform: string) => {
+    setPushPlatform(platform);
+    try {
+      const pd = await apiGet<{ items: PushDevRow[] }>(`/api/v7/admin/push-devices?platform=${encodeURIComponent(platform)}&limit=100`);
+      setPushDevices(pd.items || []);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Could not filter push devices.");
+    }
+  };
+
+  const filterAudit = async (query: string) => {
+    try {
+      const au = await apiGet<{ items: AuditRow[] }>(`/api/v7/admin/audit?q=${encodeURIComponent(query.trim())}&limit=50`);
+      setAuditLogs(au.items || []);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Could not filter audit logs.");
+    }
+  };
 
   useEffect(() => {
     if (!loading) {
@@ -302,9 +383,9 @@ export function AdminPage() {
           </form>
 
           <div className="flex items-center gap-2">
-            <Button size="sm" variant="secondary" onClick={() => void loadCore()}>
+            <Button size="sm" variant="secondary" disabled={refreshing} onClick={() => void loadCore()}>
               <RefreshCw01 className="size-3.5" aria-hidden="true" />
-              Refresh
+              {refreshing ? "Refreshing..." : "Refresh"}
             </Button>
             <Link to="/app">
               <Button size="sm" variant="ghost">Back to App</Button>
@@ -313,13 +394,9 @@ export function AdminPage() {
         </div>
       </header>
 
+      <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
+
       <div className="mx-auto max-w-7xl space-y-6 px-5 py-6 sm:px-8">
-        {toast ? (
-          <div className={`flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm ${toast.tone === "success" ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-200" : "border-rose-500/40 bg-rose-500/12 text-rose-200"}`}>
-            <CheckCircle className="size-4 shrink-0" aria-hidden="true" />
-            <span>{toast.text}</span>
-          </div>
-        ) : null}
 
         {/* Global Search Results Drawer */}
         {globalResults ? (
@@ -424,7 +501,7 @@ export function AdminPage() {
         {/* TAB 1: ACCESS, SETTINGS & INVITES */}
         {tab === "settings" ? (
           <div className="grid gap-6 lg:grid-cols-12">
-            <Card className="space-y-4 lg:col-span-7">
+            <Card className="min-w-0 space-y-4 lg:col-span-7">
               <h2 className="font-display text-lg font-bold">Registration, Security &amp; Platform Toggles</h2>
               <ToggleSwitch
                 checked={Boolean(sysSettings.public_signups_enabled)}
@@ -498,7 +575,7 @@ export function AdminPage() {
               </div>
             </Card>
 
-            <Card className="space-y-4 lg:col-span-5">
+            <Card className="min-w-0 space-y-4 lg:col-span-5">
               <h2 className="font-display text-lg font-bold">Invite Code Generator</h2>
               <div className="grid grid-cols-3 gap-2">
                 <input
@@ -518,29 +595,42 @@ export function AdminPage() {
               </div>
               <Button
                 className="w-full"
+                disabled={generatingInvite}
                 onClick={async () => {
-                  const res = await apiPost<{ code: string }>("/api/v7/admin/invites", {
-                    label: newInviteLabel,
-                    max_uses: parseInt(newInviteUses || "1", 10),
-                  });
-                  setFreshInviteCode(res.code);
-                  notify("success", "Invite code created! Copy it now — stored hashed in SQL.");
-                  await loadCore();
+                  const uses = parseInt(newInviteUses || "1", 10);
+                  if (Number.isNaN(uses) || uses < 1 || uses > 1000) {
+                    notify("error", "Max uses must be between 1 and 1000.");
+                    return;
+                  }
+                  setGeneratingInvite(true);
+                  try {
+                    const res = await apiPost<{ code: string }>("/api/v7/admin/invites", {
+                      label: newInviteLabel.trim(),
+                      max_uses: uses,
+                    });
+                    setFreshInviteCode(res.code);
+                    notify("success", "Invite code created! Copy it now — stored hashed in SQL.");
+                    await loadCore();
+                  } catch (err) {
+                    notify("error", err instanceof Error ? err.message : "Could not create invite code.");
+                  } finally {
+                    setGeneratingInvite(false);
+                  }
                 }}
               >
                 <Key01 className="size-4" aria-hidden="true" />
-                Generate Invite Code
+                {generatingInvite ? "Generating..." : "Generate Invite Code"}
               </Button>
 
               {freshInviteCode ? (
                 <div className="flex items-center justify-between gap-2 rounded-xl border border-[#38bdf8]/40 bg-[#0a1a30] px-3.5 py-2.5">
-                  <code className="font-mono text-sm font-bold text-[#38bdf8]">{freshInviteCode}</code>
+                  <code className="truncate font-mono text-sm font-bold text-[#38bdf8]">{freshInviteCode}</code>
                   <Button
                     size="sm"
                     variant="secondary"
                     onClick={async () => {
                       const ok = await copyToClipboard(freshInviteCode);
-                      notify(ok ? "success" : "error", ok ? "Invite code copied!" : "Copy failed.");
+                      notify(ok ? "success" : "error", ok ? "Invite code copied!" : "Copy failed — select and copy manually.");
                     }}
                   >
                     <Copy01 className="size-3.5" aria-hidden="true" />
@@ -552,7 +642,7 @@ export function AdminPage() {
               <div className="space-y-2 border-t border-[#1d2d47] pt-3">
                 {invites.map((inv) => (
                   <div key={inv.id} className="flex items-center justify-between rounded-xl border border-[#1c2c46] bg-[#0a1222] px-3 py-2 text-xs">
-                    <div>
+                    <div className="min-w-0">
                       <span className="font-mono font-semibold text-[#eef4fb]">{inv.code_prefix}</span>{" "}
                       <span className="text-[#8ea7c4]">({inv.label || "Invite"})</span>
                       <div className="text-[11px] text-[#7e98b6]">
@@ -563,10 +653,19 @@ export function AdminPage() {
                       <Button
                         size="sm"
                         variant="ghost"
+                        disabled={busyActionId === inv.id}
+                        aria-label={`Revoke invite ${inv.code_prefix}`}
                         onClick={async () => {
-                          await apiDelete(`/api/v7/admin/invites/${inv.id}`);
-                          notify("success", "Invite revoked.");
-                          await loadCore();
+                          setBusyActionId(inv.id);
+                          try {
+                            await apiDelete(`/api/v7/admin/invites/${inv.id}`);
+                            notify("success", "Invite revoked.");
+                            await loadCore();
+                          } catch (err) {
+                            notify("error", err instanceof Error ? err.message : "Could not revoke invite.");
+                          } finally {
+                            setBusyActionId(null);
+                          }
                         }}
                       >
                         <Trash01 className="size-3.5 text-rose-400" aria-hidden="true" />
@@ -584,15 +683,21 @@ export function AdminPage() {
           <Card>
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <h2 className="font-display text-lg font-bold">v7 Platform Users ({users.length})</h2>
-              <div className="flex items-center gap-2">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void filterUsers(userSearch);
+                }}
+                className="flex items-center gap-2"
+              >
                 <input
                   value={userSearch}
                   onChange={(e) => setUserSearch(e.target.value)}
                   placeholder="Search email, username, ID..."
                   className="rounded-xl border border-[#233654] bg-[#091121] px-3 py-1.5 text-xs text-[#eef4fb]"
                 />
-                <Button size="sm" variant="secondary" onClick={() => void loadCore()}>Filter</Button>
-              </div>
+                <Button type="submit" size="sm" variant="secondary">Filter</Button>
+              </form>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -626,21 +731,38 @@ export function AdminPage() {
                           <Button
                             size="sm"
                             variant="secondary"
+                            disabled={busyActionId === `inspect-${u.id}`}
                             onClick={async () => {
-                              const d = await apiGet<Record<string, unknown>>(`/api/v7/admin/users/${u.id}`);
-                              setInspectData(d);
+                              setBusyActionId(`inspect-${u.id}`);
+                              setInspectorFeedback(null);
+                              try {
+                                const d = await apiGet<Record<string, unknown>>(`/api/v7/admin/users/${u.id}`);
+                                setInspectData(d);
+                              } catch (err) {
+                                notify("error", err instanceof Error ? err.message : "Could not load user details.");
+                              } finally {
+                                setBusyActionId(null);
+                              }
                             }}
                           >
-                            Inspect
+                            {busyActionId === `inspect-${u.id}` ? "Loading..." : "Inspect"}
                           </Button>
                           {!u.is_verified ? (
                             <Button
                               size="sm"
                               variant="secondary"
+                              disabled={busyActionId === `verify-${u.id}`}
                               onClick={async () => {
-                                await apiPatch(`/api/v7/admin/users/${u.id}`, { is_verified: true });
-                                notify("success", `Force-verified ${u.username}.`);
-                                await loadCore();
+                                setBusyActionId(`verify-${u.id}`);
+                                try {
+                                  await apiPatch(`/api/v7/admin/users/${u.id}`, { is_verified: true });
+                                  notify("success", `Force-verified ${u.username}.`);
+                                  await loadCore();
+                                } catch (err) {
+                                  notify("error", err instanceof Error ? err.message : "Could not verify user.");
+                                } finally {
+                                  setBusyActionId(null);
+                                }
                               }}
                             >
                               Verify
@@ -650,10 +772,18 @@ export function AdminPage() {
                             <Button
                               size="sm"
                               variant={u.is_suspended ? "secondary" : "danger"}
+                              disabled={busyActionId === `suspend-${u.id}`}
                               onClick={async () => {
-                                await apiPatch(`/api/v7/admin/users/${u.id}`, { is_suspended: !u.is_suspended });
-                                notify("success", u.is_suspended ? "User unsuspended." : "User suspended & sessions revoked.");
-                                await loadCore();
+                                setBusyActionId(`suspend-${u.id}`);
+                                try {
+                                  await apiPatch(`/api/v7/admin/users/${u.id}`, { is_suspended: !u.is_suspended });
+                                  notify("success", u.is_suspended ? "User unsuspended." : "User suspended & sessions revoked.");
+                                  await loadCore();
+                                } catch (err) {
+                                  notify("error", err instanceof Error ? err.message : "Could not update suspension state.");
+                                } finally {
+                                  setBusyActionId(null);
+                                }
                               }}
                             >
                               {u.is_suspended ? "Unsuspend" : "Suspend"}
@@ -680,15 +810,21 @@ export function AdminPage() {
                     Manage legacy @PlaneSpotterXYZBot priority cadence, evaluation delay, radius, monitoring, and delegated admin directly from v7 Admin.
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void filterTelegram(tgSearch);
+                  }}
+                  className="flex items-center gap-2"
+                >
                   <input
                     value={tgSearch}
                     onChange={(e) => setTgSearch(e.target.value)}
                     placeholder="Search @username, name, Telegram ID..."
                     className="rounded-xl border border-[#233654] bg-[#091121] px-3 py-1.5 text-xs text-[#eef4fb]"
                   />
-                  <Button size="sm" variant="secondary" onClick={() => void loadCore()}>Search</Button>
-                </div>
+                  <Button type="submit" size="sm" variant="secondary">Search</Button>
+                </form>
               </div>
 
               <div className="overflow-x-auto">
@@ -725,12 +861,20 @@ export function AdminPage() {
                               <Button
                                 size="sm"
                                 variant="secondary"
+                                disabled={busyActionId === `tg-prio-${t.user_id}`}
                                 onClick={async () => {
-                                  await apiPatch(`/api/v7/admin/telegram/users/${t.user_id}/controls`, {
-                                    priority_enabled: !t.controls.priority_enabled,
-                                  });
-                                  notify("success", "Telegram priority toggled.");
-                                  await loadCore();
+                                  setBusyActionId(`tg-prio-${t.user_id}`);
+                                  try {
+                                    await apiPatch(`/api/v7/admin/telegram/users/${t.user_id}/controls`, {
+                                      priority_enabled: !t.controls.priority_enabled,
+                                    });
+                                    notify("success", "Telegram priority toggled.");
+                                    await loadCore();
+                                  } catch (err) {
+                                    notify("error", err instanceof Error ? err.message : "Could not toggle Telegram priority.");
+                                  } finally {
+                                    setBusyActionId(null);
+                                  }
                                 }}
                               >
                                 {t.controls.priority_enabled ? "Unset Priority" : "Set Priority"}
@@ -738,12 +882,20 @@ export function AdminPage() {
                               <Button
                                 size="sm"
                                 variant="secondary"
+                                disabled={busyActionId === `tg-mute-${t.user_id}`}
                                 onClick={async () => {
-                                  await apiPatch(`/api/v7/admin/telegram/users/${t.user_id}/controls`, {
-                                    notifications_enabled: !t.controls.notifications_enabled,
-                                  });
-                                  notify("success", "Telegram notification state updated.");
-                                  await loadCore();
+                                  setBusyActionId(`tg-mute-${t.user_id}`);
+                                  try {
+                                    await apiPatch(`/api/v7/admin/telegram/users/${t.user_id}/controls`, {
+                                      notifications_enabled: !t.controls.notifications_enabled,
+                                    });
+                                    notify("success", "Telegram notification state updated.");
+                                    await loadCore();
+                                  } catch (err) {
+                                    notify("error", err instanceof Error ? err.message : "Could not update Telegram mute state.");
+                                  } finally {
+                                    setBusyActionId(null);
+                                  }
                                 }}
                               >
                                 {t.controls.notifications_enabled ? "Mute" : "Unmute"}
@@ -751,10 +903,18 @@ export function AdminPage() {
                               <Button
                                 size="sm"
                                 variant="ghost"
+                                disabled={busyActionId === `tg-reset-${t.user_id}`}
                                 onClick={async () => {
-                                  await apiPost(`/api/v7/admin/telegram/users/${t.user_id}/reset-controls`);
-                                  notify("success", "Telegram controls reset.");
-                                  await loadCore();
+                                  setBusyActionId(`tg-reset-${t.user_id}`);
+                                  try {
+                                    await apiPost(`/api/v7/admin/telegram/users/${t.user_id}/reset-controls`);
+                                    notify("success", "Telegram controls reset.");
+                                    await loadCore();
+                                  } catch (err) {
+                                    notify("error", err instanceof Error ? err.message : "Could not reset Telegram controls.");
+                                  } finally {
+                                    setBusyActionId(null);
+                                  }
                                 }}
                               >
                                 Reset
@@ -790,13 +950,13 @@ export function AdminPage() {
         {/* TAB 4: PUSH DEVICES & SYSTEM BROADCAST */}
         {tab === "push" ? (
           <div className="grid gap-6 lg:grid-cols-12">
-            <Card className="lg:col-span-7">
+            <Card className="min-w-0 lg:col-span-7">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-lg font-bold">Connected Push Devices ({pushDevices.length})</h2>
                 <div className="flex gap-2">
                   <select
                     value={pushPlatform}
-                    onChange={(e) => setPushPlatform(e.target.value)}
+                    onChange={(e) => void filterPushDevices(e.target.value)}
                     className="rounded-xl border border-[#233654] bg-[#091121] px-2.5 py-1.5 text-xs text-[#eef4fb]"
                   >
                     <option value="">All Platforms</option>
@@ -807,13 +967,21 @@ export function AdminPage() {
                   <Button
                     size="sm"
                     variant="secondary"
+                    disabled={pruningPush}
                     onClick={async () => {
-                      const r = await apiPost<{ removed: number }>("/api/v7/admin/push-devices/prune-stale");
-                      notify("success", `Pruned ${r.removed} stale subscription(s).`);
-                      await loadCore();
+                      setPruningPush(true);
+                      try {
+                        const r = await apiPost<{ removed: number }>("/api/v7/admin/push-devices/prune-stale");
+                        notify("success", `Pruned ${r.removed} stale subscription(s).`);
+                        await loadCore();
+                      } catch (err) {
+                        notify("error", err instanceof Error ? err.message : "Could not prune stale subscriptions.");
+                      } finally {
+                        setPruningPush(false);
+                      }
                     }}
                   >
-                    Prune Stale
+                    {pruningPush ? "Pruning..." : "Prune Stale"}
                   </Button>
                 </div>
               </div>
@@ -822,10 +990,10 @@ export function AdminPage() {
                   <p className="text-[#8ea7c4]">No push subscriptions registered yet.</p>
                 ) : (
                   pushDevices.map((d) => (
-                    <div key={d.id} className="flex items-center justify-between rounded-xl border border-[#1d2d47] bg-[#0a1222] px-3.5 py-2.5">
-                      <div>
+                    <div key={d.id} className="flex items-center justify-between gap-2 rounded-xl border border-[#1d2d47] bg-[#0a1222] px-3.5 py-2.5">
+                      <div className="min-w-0">
                         <div className="font-semibold text-[#eef4fb]">{d.device_label} <Badge tone="neutral">{d.platform}</Badge></div>
-                        <div className="text-[#8ea7c4]">{d.username} ({d.email}) · {d.browser}</div>
+                        <div className="truncate text-[#8ea7c4]">{d.username} ({d.email}) · {d.browser}</div>
                       </div>
                       <Badge tone={d.is_active ? "success" : "danger"}>{d.is_active ? "Active" : `Expired (${d.fail_count})`}</Badge>
                     </div>
@@ -834,7 +1002,7 @@ export function AdminPage() {
               </div>
             </Card>
 
-            <Card className="space-y-3.5 lg:col-span-5">
+            <Card className="min-w-0 space-y-3.5 lg:col-span-5">
               <h2 className="font-display text-lg font-bold">System Push Broadcast</h2>
               <div>
                 <label className="text-xs text-[#b9cde3]">Target Audience</label>
@@ -851,37 +1019,52 @@ export function AdminPage() {
                 <label className="text-xs text-[#b9cde3]">Message</label>
                 <textarea className={inputCls} rows={3} value={bcBody} onChange={(e) => setBcBody(e.target.value)} placeholder="Release update or maintenance alert..." />
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <Button
                   variant="secondary"
-                  disabled={!bcBody.trim()}
+                  disabled={broadcasting || !bcBody.trim()}
                   onClick={async () => {
-                    const r = await apiPost<{ target_devices: number }>("/api/v7/admin/push-devices/broadcast", {
-                      title: bcTitle,
-                      body: bcBody,
-                      target: bcTarget,
-                      dry_run: true,
-                    });
-                    setBcPreview(`Dry-run: would reach ${r.target_devices} active device(s).`);
+                    setBroadcasting(true);
+                    try {
+                      const r = await apiPost<{ target_devices: number }>("/api/v7/admin/push-devices/broadcast", {
+                        title: bcTitle.trim() || "Plane Alerts Announcement",
+                        body: bcBody.trim(),
+                        target: bcTarget,
+                        dry_run: true,
+                      });
+                      setBcPreview(`Dry-run: would reach ${r.target_devices} active device(s).`);
+                      notify("success", `Dry-run complete: ${r.target_devices} target device(s).`);
+                    } catch (err) {
+                      notify("error", err instanceof Error ? err.message : "Dry-run preview failed.");
+                    } finally {
+                      setBroadcasting(false);
+                    }
                   }}
                 >
                   Dry-Run Preview
                 </Button>
                 <Button
-                  disabled={!bcBody.trim()}
+                  disabled={broadcasting || !bcBody.trim()}
                   onClick={async () => {
-                    const r = await apiPost<{ delivered: number; failed: number }>("/api/v7/admin/push-devices/broadcast", {
-                      title: bcTitle,
-                      body: bcBody,
-                      target: bcTarget,
-                      dry_run: false,
-                    });
-                    notify("success", `Broadcast sent: ${r.delivered} delivered, ${r.failed} failed.`);
-                    setBcPreview("");
+                    setBroadcasting(true);
+                    try {
+                      const r = await apiPost<{ delivered: number; failed: number }>("/api/v7/admin/push-devices/broadcast", {
+                        title: bcTitle.trim() || "Plane Alerts Announcement",
+                        body: bcBody.trim(),
+                        target: bcTarget,
+                        dry_run: false,
+                      });
+                      notify("success", `Broadcast sent: ${r.delivered} delivered, ${r.failed} failed.`);
+                      setBcPreview("");
+                    } catch (err) {
+                      notify("error", err instanceof Error ? err.message : "Broadcast failed.");
+                    } finally {
+                      setBroadcasting(false);
+                    }
                   }}
                 >
                   <Send01 className="size-4" aria-hidden="true" />
-                  Send Broadcast
+                  {broadcasting ? "Sending..." : "Send Broadcast"}
                 </Button>
               </div>
               {bcPreview ? <p className="text-xs text-[#38bdf8]">{bcPreview}</p> : null}
@@ -898,26 +1081,42 @@ export function AdminPage() {
                   <h2 className="font-display text-lg font-bold">Live Mail &amp; DNS Diagnostics (mail.xtenrore.com)</h2>
                   <p className="text-xs text-[#9cb3cc]">Probes ports 443/587/465/25, verifies DKIM/SPF/MX, and confirms root xtenrore.com iCloud Mail MX is untouched.</p>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <Button
                     variant="secondary"
+                    disabled={diagnosingEmail}
                     onClick={async () => {
-                      const rep = await apiPost<typeof diagReport>("/api/v7/admin/email/diagnose", { domain: "mail.xtenrore.com", send_test: false });
-                      setDiagReport(rep);
-                      notify("success", "Live port & DNS diagnostic complete.");
+                      setDiagnosingEmail(true);
+                      try {
+                        const rep = await apiPost<typeof diagReport>("/api/v7/admin/email/diagnose", { domain: "mail.xtenrore.com", send_test: false });
+                        setDiagReport(rep);
+                        notify("success", "Live port & DNS diagnostic complete.");
+                      } catch (err) {
+                        notify("error", err instanceof Error ? err.message : "Email diagnostic failed.");
+                      } finally {
+                        setDiagnosingEmail(false);
+                      }
                     }}
                   >
-                    Run Port &amp; DNS Check
+                    {diagnosingEmail ? "Probing..." : "Run Port & DNS Check"}
                   </Button>
                   <Button
+                    disabled={diagnosingEmail}
                     onClick={async () => {
-                      const rep = await apiPost<typeof diagReport>("/api/v7/admin/email/diagnose", { domain: "mail.xtenrore.com", send_test: true, test_recipient: user.email });
-                      setDiagReport(rep);
-                      notify(rep?.test_send?.ok ? "success" : "error", rep?.test_send?.ok ? `Live diagnostic email sent via ${rep.test_send.provider_type}!` : rep?.test_send?.error || "Test send failed.");
+                      setDiagnosingEmail(true);
+                      try {
+                        const rep = await apiPost<typeof diagReport>("/api/v7/admin/email/diagnose", { domain: "mail.xtenrore.com", send_test: true, test_recipient: user.email });
+                        setDiagReport(rep);
+                        notify(rep?.test_send?.ok ? "success" : "error", rep?.test_send?.ok ? `Live diagnostic email sent via ${rep.test_send.provider_type}!` : rep?.test_send?.error || "Test send failed.");
+                      } catch (err) {
+                        notify("error", err instanceof Error ? err.message : "Live diagnostic email failed.");
+                      } finally {
+                        setDiagnosingEmail(false);
+                      }
                     }}
                   >
                     <Send01 className="size-4" aria-hidden="true" />
-                    Send Live Test Mail
+                    {diagnosingEmail ? "Sending..." : "Send Live Test Mail"}
                   </Button>
                 </div>
               </div>
@@ -959,7 +1158,7 @@ export function AdminPage() {
             </Card>
 
             <div className="grid gap-6 lg:grid-cols-12">
-              <Card className="space-y-3 lg:col-span-5">
+              <Card className="min-w-0 space-y-3 lg:col-span-5">
                 <h3 className="font-display text-base font-bold">Add Global Failover Email Provider</h3>
                 <select className={inputCls} value={epType} onChange={(e) => setEpType(e.target.value as typeof epType)}>
                   <option value="resend">Resend API (443)</option>
@@ -978,34 +1177,78 @@ export function AdminPage() {
                 <input className={inputCls} type="password" value={epSecret} onChange={(e) => setEpSecret(e.target.value)} placeholder="API Key or SMTP Password (AES-GCM encrypted)" />
                 <Button
                   className="w-full"
+                  disabled={addingProvider}
                   onClick={async () => {
-                    await apiPost("/api/v7/admin/email-providers", {
-                      name: epName,
-                      provider_type: epType,
-                      from_email: epFrom,
-                      config: epType === "custom_smtp" ? { host: epHost, port: parseInt(epPort || "587", 10) } : {},
-                      secrets: epSecret ? (epType === "custom_smtp" ? { password: epSecret } : { api_key: epSecret }) : {},
-                    });
-                    setEpSecret("");
-                    notify("success", "Global email provider added.");
-                    await loadCore();
+                    if (!epName.trim()) {
+                      notify("error", "Enter a provider label before saving.");
+                      return;
+                    }
+                    if (!epFrom.trim() || !epFrom.includes("@")) {
+                      notify("error", "Enter a valid From Email address.");
+                      return;
+                    }
+                    const portNum = parseInt(epPort || "587", 10);
+                    if (epType === "custom_smtp") {
+                      if (!epHost.trim()) {
+                        notify("error", "Enter an SMTP host for Custom SMTP.");
+                        return;
+                      }
+                      if (Number.isNaN(portNum) || portNum < 1 || portNum > 65535) {
+                        notify("error", "Enter a valid SMTP port (e.g. 587, 465, or 2525).");
+                        return;
+                      }
+                    }
+                    setAddingProvider(true);
+                    try {
+                      await apiPost("/api/v7/admin/email-providers", {
+                        name: epName.trim(),
+                        provider_type: epType,
+                        from_email: epFrom.trim(),
+                        config: epType === "custom_smtp" ? { host: epHost.trim(), port: portNum, starttls: portNum !== 465 } : {},
+                        secrets: epSecret ? (epType === "custom_smtp" ? { password: epSecret } : { api_key: epSecret }) : {},
+                      });
+                      setEpSecret("");
+                      notify("success", `Global email provider "${epName.trim()}" added.`);
+                      await loadCore();
+                    } catch (err) {
+                      notify("error", err instanceof Error ? err.message : "Could not add email provider.");
+                    } finally {
+                      setAddingProvider(false);
+                    }
                   }}
                 >
                   <Plus className="size-4" aria-hidden="true" />
-                  Add Provider to Failover Pool
+                  {addingProvider ? "Adding Provider..." : "Add Provider to Failover Pool"}
                 </Button>
               </Card>
 
-              <Card className="lg:col-span-7">
+              <Card className="min-w-0 lg:col-span-7">
                 <h3 className="font-display text-base font-bold">Configured Global Providers ({emailProviders.length})</h3>
                 <div className="mt-3 space-y-2 text-xs">
                   {emailProviders.map((p) => (
-                    <div key={p.id} className="flex items-center justify-between rounded-xl border border-[#1d2d47] bg-[#0a1222] px-3.5 py-2.5">
-                      <div>
+                    <div key={p.id} className="flex items-center justify-between gap-2 rounded-xl border border-[#1d2d47] bg-[#0a1222] px-3.5 py-2.5">
+                      <div className="min-w-0">
                         <div className="font-semibold text-[#eef4fb]">{p.name} <Badge tone="brand">{p.provider_type}</Badge></div>
-                        <div className="text-[#8ea7c4]">{p.from_email} · Sent today: {p.sent_today}{p.daily_limit ? `/${p.daily_limit}` : ""}</div>
+                        <div className="truncate text-[#8ea7c4]">{p.from_email} · Sent today: {p.sent_today}{p.daily_limit ? `/${p.daily_limit}` : ""}</div>
                       </div>
-                      <Button size="sm" variant="ghost" onClick={async () => { await apiDelete(`/api/v7/admin/email-providers/${p.id}`); await loadCore(); }}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busyActionId === `ep-del-${p.id}`}
+                        aria-label={`Delete global email provider ${p.name}`}
+                        onClick={async () => {
+                          setBusyActionId(`ep-del-${p.id}`);
+                          try {
+                            await apiDelete(`/api/v7/admin/email-providers/${p.id}`);
+                            notify("success", `Removed global provider "${p.name}".`);
+                            await loadCore();
+                          } catch (err) {
+                            notify("error", err instanceof Error ? err.message : "Could not remove email provider.");
+                          } finally {
+                            setBusyActionId(null);
+                          }
+                        }}
+                      >
                         <Trash01 className="size-3.5 text-rose-400" aria-hidden="true" />
                       </Button>
                     </div>
@@ -1037,13 +1280,21 @@ export function AdminPage() {
                 </div>
                 <Button
                   size="sm"
+                  disabled={runningSummaries}
                   onClick={async () => {
-                    const r = await apiPost<{ processed: number }>("/api/v7/admin/summaries/run-due");
-                    notify("success", `Processed ${r.processed} due daily summary job(s).`);
-                    await loadCore();
+                    setRunningSummaries(true);
+                    try {
+                      const r = await apiPost<{ processed: number }>("/api/v7/admin/summaries/run-due");
+                      notify("success", `Processed ${r.processed} due daily summary job(s).`);
+                      await loadCore();
+                    } catch (err) {
+                      notify("error", err instanceof Error ? err.message : "Could not run due summaries.");
+                    } finally {
+                      setRunningSummaries(false);
+                    }
                   }}
                 >
-                  Run Due Summaries Now
+                  {runningSummaries ? "Running..." : "Run Due Summaries Now"}
                 </Button>
               </div>
               {providersStatus ? (
@@ -1056,15 +1307,21 @@ export function AdminPage() {
             <Card>
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <h3 className="font-display text-base font-bold">Unified Audit Trail</h3>
-                <div className="flex gap-2">
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void filterAudit(auditSearch);
+                  }}
+                  className="flex gap-2"
+                >
                   <input
                     value={auditSearch}
                     onChange={(e) => setAuditSearch(e.target.value)}
                     placeholder="Filter action, actor, target..."
                     className="rounded-xl border border-[#233654] bg-[#091121] px-3 py-1.5 text-xs text-[#eef4fb]"
                   />
-                  <Button size="sm" variant="secondary" onClick={() => void loadCore()}>Filter</Button>
-                </div>
+                  <Button type="submit" size="sm" variant="secondary">Filter</Button>
+                </form>
               </div>
               <div className="max-h-80 space-y-1.5 overflow-y-auto text-xs">
                 {auditLogs.map((a) => (
@@ -1086,12 +1343,32 @@ export function AdminPage() {
       {/* User Inspector Native Dialog */}
       <NativeDialog
         open={inspectData !== null}
-        onClose={() => setInspectData(null)}
+        onClose={() => {
+          setInspectData(null);
+          setInspectorFeedback(null);
+        }}
         title="User Inspector"
         subtitle="Complete account, devices, profiles, sessions, and legacy Telegram snapshot."
       >
         {inspectData ? (
           <div className="space-y-4 text-xs">
+            {inspectorFeedback ? (
+              <div
+                role={inspectorFeedback.tone === "error" ? "alert" : "status"}
+                className={`flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                  inspectorFeedback.tone === "success"
+                    ? "border-emerald-400/45 bg-emerald-500/12 text-emerald-200"
+                    : "border-rose-400/45 bg-rose-500/12 text-rose-200"
+                }`}
+              >
+                {inspectorFeedback.tone === "success" ? (
+                  <CheckCircle className="size-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                ) : (
+                  <AlertTriangle className="size-4 shrink-0 text-rose-400" aria-hidden="true" />
+                )}
+                <span>{inspectorFeedback.text}</span>
+              </div>
+            ) : null}
             <pre className="max-h-96 overflow-auto rounded-xl border border-[#1d2d47] bg-[#070d1a] p-3 font-mono text-[11px] text-[#bfd0e4]">
               {JSON.stringify(inspectData, null, 2)}
             </pre>
@@ -1099,24 +1376,50 @@ export function AdminPage() {
               <Button
                 size="sm"
                 variant="secondary"
+                disabled={busyActionId === "insp-summary"}
                 onClick={async () => {
-                  const uid = (inspectData.user as { id: string }).id;
-                  await apiPost(`/api/v7/admin/users/${uid}/run-summary`);
-                  notify("success", "Triggered instant daily summary for user.");
+                  setBusyActionId("insp-summary");
+                  setInspectorFeedback(null);
+                  try {
+                    const uid = (inspectData.user as { id: string }).id;
+                    await apiPost(`/api/v7/admin/users/${uid}/run-summary`);
+                    const msg = "Triggered instant daily summary for user.";
+                    setInspectorFeedback({ tone: "success", text: msg });
+                    notify("success", msg);
+                  } catch (err) {
+                    const msg = err instanceof Error ? err.message : "Could not trigger user summary.";
+                    setInspectorFeedback({ tone: "error", text: msg });
+                    notify("error", msg);
+                  } finally {
+                    setBusyActionId(null);
+                  }
                 }}
               >
-                Run Daily Summary Now
+                {busyActionId === "insp-summary" ? "Triggering..." : "Run Daily Summary Now"}
               </Button>
               <Button
                 size="sm"
                 variant="danger"
+                disabled={busyActionId === "insp-revoke"}
                 onClick={async () => {
-                  const uid = (inspectData.user as { id: string }).id;
-                  await apiPost(`/api/v7/admin/users/${uid}/revoke-sessions`);
-                  notify("success", "All active sessions revoked for user.");
+                  setBusyActionId("insp-revoke");
+                  setInspectorFeedback(null);
+                  try {
+                    const uid = (inspectData.user as { id: string }).id;
+                    await apiPost(`/api/v7/admin/users/${uid}/revoke-sessions`);
+                    const msg = "All active sessions revoked for user.";
+                    setInspectorFeedback({ tone: "success", text: msg });
+                    notify("success", msg);
+                  } catch (err) {
+                    const msg = err instanceof Error ? err.message : "Could not revoke sessions.";
+                    setInspectorFeedback({ tone: "error", text: msg });
+                    notify("error", msg);
+                  } finally {
+                    setBusyActionId(null);
+                  }
                 }}
               >
-                Revoke All Sessions
+                {busyActionId === "insp-revoke" ? "Revoking..." : "Revoke All Sessions"}
               </Button>
             </div>
           </div>

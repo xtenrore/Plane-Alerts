@@ -54,6 +54,24 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
       const det = (data as { detail: unknown }).detail;
       if (typeof det === "string") {
         msg = det;
+      } else if (Array.isArray(det) && det.length > 0) {
+        const parts = det
+          .map((item) => {
+            if (typeof item === "string") return item;
+            if (item && typeof item === "object") {
+              const rec = item as { loc?: unknown[]; msg?: unknown };
+              const field = Array.isArray(rec.loc)
+                ? rec.loc.filter((seg) => seg !== "body" && seg !== "query").join(".")
+                : "";
+              const text = rec.msg ? String(rec.msg) : "";
+              return field && text ? `${field}: ${text}` : text || field;
+            }
+            return "";
+          })
+          .filter(Boolean);
+        if (parts.length > 0) {
+          msg = parts.slice(0, 3).join("; ");
+        }
       } else if (det && typeof det === "object" && "message" in det) {
         msg = String((det as { message: unknown }).message);
       }

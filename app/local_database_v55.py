@@ -421,8 +421,11 @@ class SQLiteCollection:
     async def delete_many(self, query: dict[str, Any]) -> Any:
         return await self._database._delete_documents(self.name, query, multi=True)
 
-    async def count_documents(self, query: dict[str, Any]) -> int:
-        return len(await self._database._find_documents(self.name, query))
+    async def count_documents(self, query: dict[str, Any], limit: int | None = None, **_kwargs: Any) -> int:
+        count = len(await self._database._find_documents(self.name, query))
+        if limit is not None and limit >= 0:
+            return min(count, int(limit))
+        return count
 
     async def estimated_document_count(self) -> int:
         return len(await self._database._find_documents(self.name, {}))

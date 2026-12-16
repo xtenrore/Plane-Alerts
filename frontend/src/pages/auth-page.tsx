@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ArrowRight, CheckCircle, Lock01, Mail01, Plane, ShieldTick } from "@untitledui/icons";
 import { ApiError, apiPost } from "@/utils/api-client";
@@ -32,10 +32,11 @@ export function AuthPage() {
   const [notice, setNotice] = useState("");
 
   const detectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const postAuthTargetRef = useRef<string>("/app");
 
   useEffect(() => {
     if (user) {
-      navigate("/app", { replace: true });
+      navigate(postAuthTargetRef.current || "/app", { replace: true });
     }
   }, [user, navigate]);
 
@@ -50,6 +51,7 @@ export function AuthPage() {
     setBusy(true);
     setError("");
     try {
+      postAuthTargetRef.current = "/admin-v7";
       await apiPost("/api/v7/auth/bootstrap-owner", {
         email,
         username,
@@ -60,6 +62,7 @@ export function AuthPage() {
       await refresh();
       navigate("/admin-v7", { replace: true });
     } catch (err) {
+      postAuthTargetRef.current = "/app";
       setError(err instanceof Error ? err.message : "Owner bootstrap failed.");
     } finally {
       setBusy(false);
@@ -194,7 +197,7 @@ export function AuthPage() {
           <Plane className="size-4 text-[#38bdf8]" aria-hidden="true" />
         </span>
         <span className="font-display text-lg font-bold">Plane Alerts</span>
-        <Badge tone="brand">v7.0</Badge>
+        <Badge tone="brand">v{config?.version || "7.2"}</Badge>
       </Link>
 
       <Card className="w-full max-w-md border-[#223554] bg-[#0d1526] p-6 sm:p-7">

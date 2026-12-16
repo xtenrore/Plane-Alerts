@@ -141,27 +141,34 @@ async def _get_active_users_batched() -> list[dict[str, Any]]:
     """Load all active users with three bounded queries instead of 1 + 2N."""
     cursor = monitor.users_col().find({"setup_complete": True}, {"user_id": 1})
     ids = [int(document["user_id"]) async for document in cursor]
-    if not ids:
-        return []
+    out: list[dict[str, Any]] = []
+    if ids:
+        locations: dict[int, dict[str, Any]] = {}
+        preferences: dict[int, dict[str, Any]] = {}
 
-    locations: dict[int, dict[str, Any]] = {}
-    preferences: dict[int, dict[str, Any]] = {}
+        async for document in monitor.locations_col().find({"user_id": {"$in": ids}}):
+            locations[int(document["user_id"])] = document
+        async for document in monitor.preferences_col().find({"user_id": {"$in": ids}}):
+            preferences[int(document["user_id"])] = document
 
-    async for document in monitor.locations_col().find({"user_id": {"$in": ids}}):
-        locations[int(document["user_id"])] = document
-    async for document in monitor.preferences_col().find({"user_id": {"$in": ids}}):
-        preferences[int(document["user_id"])] = document
+        out.extend(
+            {
+                "user_id": user_id,
+                "location": locations[user_id],
+                "preferences": preferences[user_id],
+            }
+            for user_id in ids
+            if user_id in locations and user_id in preferences
+            and locations[user_id].get("config_revision") == preferences[user_id].get("config_revision")
+        )
 
-    return [
-        {
-            "user_id": user_id,
-            "location": locations[user_id],
-            "preferences": preferences[user_id],
-        }
-        for user_id in ids
-        if user_id in locations and user_id in preferences
-        and locations[user_id].get("config_revision") == preferences[user_id].get("config_revision")
-    ]
+    try:
+        from app.v7.live_bridge import load_active_v7_monitor_users
+
+        out.extend(load_active_v7_monitor_users())
+    except Exception:
+        logger.debug("v423_v7_users_merge_skipped", exc_info=True)
+    return out
 
 
 def _continuity_result_after_budget(
