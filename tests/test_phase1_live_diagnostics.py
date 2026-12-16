@@ -659,6 +659,8 @@ asyncio.run(main())
     env["PREDICTION_LAB_ROOT"] = str(tmp_path / "prod_lab")
     env["TELEGRAM_BOT_TOKEN"] = "123456:TEST_TOKEN"
     env["PLANE_DIAGNOSTICS_V6_ENABLED"] = "1"
+    env["ROUTE_ORACLE_ENABLED"] = "false"
+    env["TELEMETRY_ENABLED"] = "false"
 
     proc = subprocess.run(
         [sys.executable, "-c", script],
