@@ -4,7 +4,11 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-VERSION = "7.3.0"
+VERSION = "7.4.0"
+# v7.4.0: Fixed Apple iOS/Safari Web Push `HTTP 400 BadWebPushTopic` (omitting optional
+# `Topic` header on `push.apple.com` endpoints and trimming `len % 4 == 1` base64url
+# topics on non-Apple endpoints), and prevented HTTP 400 request errors from ever
+# auto-deactivating valid user push subscriptions.
 # v7.3.0: Fixed `storage_guard_v48._load_active_users_coherent()` monkey-patch so live
 # production 5-second ADS-B cycles always merge active v7 Web Push profiles alongside (or
 # independently of) legacy Telegram users, completing end-to-end live Web Push alerts &

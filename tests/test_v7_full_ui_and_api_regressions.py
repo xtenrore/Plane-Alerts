@@ -237,3 +237,108 @@ def test_compiled_v72_frontend_contains_fixed_toast_and_inline_save_markers():
     assert "data-pa-inline-saved" in bundle
     assert "Use Browser TZ" in bundle
     assert "/summaries" in bundle
+
+
+@pytest.mark.asyncio
+async def test_apple_webpush_omits_topic_and_400_never_deactivates_subscription(tmp_path: Path):
+    """Apple APNs rejects len%4==1 Topic with BadWebPushTopic; omit Topic on Apple and never deactivate on HTTP 400."""
+    import os
+    import httpx
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from app.v7.channels.base import FlightAlertPayload
+    from app.v7.channels.webpush import VapidKeyManager, WebPushChannel, b64url_encode
+    from app.v7.security import SecretVault
+
+    db = V7Database(tmp_path / "v7_apple_push.db")
+    db.initialize()
+    vault = SecretVault(db)
+    vapid = VapidKeyManager(db, vault)
+
+    # Generate valid browser-side P-256 subscription keypair & auth secret
+    ua_priv = ec.generate_private_key(ec.SECP256R1())
+    ua_pub_bytes = ua_priv.public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+    )
+    p256dh = b64url_encode(ua_pub_bytes)
+    auth = b64url_encode(os.urandom(16))
+
+    now = utc_now_iso()
+    uid = "u_apple_push"
+    with db.connection(write=True) as conn:
+        conn.execute(
+            """
+            INSERT INTO users (
+                id, email, username, display_name, password_hash, role,
+                is_verified, is_suspended, timezone, created_at, updated_at
+            ) VALUES (?, 'ios@example.com', 'iosspotter', 'iOS Spotter', 'hash', 'user', 1, 0, 'Europe/Istanbul', ?, ?)
+            """,
+            (uid, now, now),
+        )
+        conn.execute(
+            """
+            INSERT INTO push_subscriptions (
+                id, user_id, device_label, platform, browser, endpoint, p256dh, auth,
+                is_active, fail_count, last_error, created_at, updated_at
+            ) VALUES ('sub_ios', ?, 'iPhone · Safari', 'ios_pwa', 'Safari',
+                      'https://web.push.apple.com/QGJVjRfojtUxRpS6lR-test-endpoint', ?, ?, 1, 0, '', ?, ?)
+            """,
+            (uid, p256dh, auth, now, now),
+        )
+        conn.execute(
+            """
+            INSERT INTO push_subscriptions (
+                id, user_id, device_label, platform, browser, endpoint, p256dh, auth,
+                is_active, fail_count, last_error, created_at, updated_at
+            ) VALUES ('sub_fcm', ?, 'Android · Chrome', 'android', 'Chrome',
+                      'https://fcm.googleapis.com/fcm/send/test-endpoint', ?, ?, 1, 0, '', ?, ?)
+            """,
+            (uid, p256dh, auth, now, now),
+        )
+
+    captured_headers: list[dict[str, str]] = []
+
+    def _ok_handler(request: httpx.Request) -> httpx.Response:
+        captured_headers.append(dict(request.headers))
+        return httpx.Response(201, text="")
+
+    channel = WebPushChannel(db=db, vapid=vapid, transport=httpx.MockTransport(_ok_handler))
+    sub_ios = db.fetch_one("SELECT * FROM push_subscriptions WHERE id = 'sub_ios'")
+    sub_fcm = db.fetch_one("SELECT * FROM push_subscriptions WHERE id = 'sub_fcm'")
+    assert sub_ios is not None and sub_fcm is not None
+
+    # Both len 17 (17%4==1) and len 21 (21%4==1) tags used to trigger Apple BadWebPushTopic!
+    for bad_len_tag in ("plane-pass-4BB27A", "pa-summary-2026-12-16"):
+        out_ios = await channel.send_to_subscription(
+            sub_ios, FlightAlertPayload(title="Test", body="Body", tag=bad_len_tag)
+        )
+        assert out_ios["status"] == "sent"
+        assert "topic" not in {k.lower() for k in captured_headers[-1].keys()}
+
+        out_fcm = await channel.send_to_subscription(
+            sub_fcm, FlightAlertPayload(title="Test", body="Body", tag=bad_len_tag)
+        )
+        assert out_fcm["status"] == "sent"
+        fcm_topic = captured_headers[-1].get("topic") or captured_headers[-1].get("Topic") or ""
+        assert fcm_topic and len(fcm_topic) % 4 != 1
+
+    # Repeated HTTP 400 responses must NEVER deactivate a user's valid subscription
+    channel.set_transport(httpx.MockTransport(lambda _req: httpx.Response(400, text='{"reason":"BadRequest"}')))
+    for _ in range(7):
+        out_400 = await channel.send_to_subscription(
+            sub_ios, FlightAlertPayload(title="Test", body="Body", tag="plane-pass-4BB27A")
+        )
+        assert out_400["status"] == "failed"
+    row_after_400 = db.fetch_one("SELECT is_active, fail_count FROM push_subscriptions WHERE id = 'sub_ios'")
+    assert row_after_400 is not None
+    assert int(row_after_400["is_active"]) == 1
+    assert int(row_after_400["fail_count"]) == 0
+
+    # HTTP 410 Gone MUST still deactivate immediately
+    channel.set_transport(httpx.MockTransport(lambda _req: httpx.Response(410, text="Gone")))
+    out_410 = await channel.send_to_subscription(
+        sub_ios, FlightAlertPayload(title="Test", body="Body", tag="plane-pass-4BB27A")
+    )
+    assert out_410["status"] == "expired"
+    row_after_410 = db.fetch_one("SELECT is_active FROM push_subscriptions WHERE id = 'sub_ios'")
+    assert row_after_410 is not None and int(row_after_410["is_active"]) == 0

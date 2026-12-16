@@ -4,11 +4,17 @@ Plane Alerts is an aircraft spotting alert platform with native **Android, iPhon
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v7.3.0**
+**Current code version: Plane Alerts v7.4.0**
 
 **Current prediction version: `5.3-3d-proximity-age-aware`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Legacy Telegram: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v7.4.0 — Apple iOS/Safari Web Push `BadWebPushTopic` Fix & Subscription Auto-Disable Protection
+
+- Fixes Apple `web.push.apple.com` rejecting live flight alert (`plane-pass-XXXXXX`, len 17) and daily summary (`pa-summary-YYYY-MM-DD`, len 21) pushes with `HTTP 400 BadWebPushTopic` by omitting the optional `Topic` header on Apple endpoints (while keeping Service Worker `tag` collapsing intact) and enforcing valid base64url length on non-Apple endpoints.
+- Prevents HTTP `400` request errors from incrementing `fail_count` or auto-disabling valid user push subscriptions (only `404`/`410` or repeated endpoint/auth failures deactivate a device).
+- See [release notes](docs/releases/v7.4.0.md).
 
 ## v7.3.0 — Production `storage_guard_v48` Coherent Loader Bridge for Live v7 Web Push Polling
 

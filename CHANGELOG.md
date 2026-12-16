@@ -2,6 +2,10 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v7.4.0 — Apple iOS/Safari Web Push `BadWebPushTopic` Fix & Subscription Auto-Disable Protection
+
+- **Apple Web Push `Topic` Fix & HTTP 400 Protection (`app/v7/channels/webpush.py`, `tests/test_v7_full_ui_and_api_regressions.py`):** Omitted the optional HTTP `Topic` header on `push.apple.com` endpoints (eliminating `HTTP 400 BadWebPushTopic` on `len % 4 == 1` tags such as `plane-pass-XXXXXX` and `pa-summary-YYYY-MM-DD` while preserving client-side `sw.js` `tag` collapsing), enforced valid base64url length on non-Apple endpoints, and stopped HTTP `400` errors from auto-deactivating valid push subscriptions. Details: `docs/releases/v7.4.0.md`.
+
 ## v7.3.0 — Production `storage_guard_v48` Coherent Loader Bridge for Live v7 Web Push Polling
 
 - **Coherent Loader v7 Merge (`app/worker/storage_guard_v48.py`, `tests/test_v7_full_ui_and_api_regressions.py`):** Merged `load_active_v7_monitor_users()` inside `_load_active_users_coherent()` (the runtime hook installed by `install_storage_guard_v48()` on startup) even when zero legacy Telegram users exist, ensuring every active v7 Web Push profile is actively polled in live 5-second `v4_cycle` passes. Details: `docs/releases/v7.3.0.md`.
