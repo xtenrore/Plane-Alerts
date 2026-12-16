@@ -39,9 +39,11 @@ class NotificationDispatcher:
                 for ch in selected
             )
         )
+        total_delivered = sum(r.delivered for r in results)
         return {
+            "ok": total_delivered > 0,
             "user_id": user_id,
-            "total_delivered": sum(r.delivered for r in results),
+            "total_delivered": total_delivered,
             "total_failed": sum(r.failed for r in results),
             "total_expired": sum(r.expired for r in results),
             "channels": {r.channel: r.to_dict() for r in results},

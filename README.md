@@ -4,11 +4,17 @@ Plane Alerts is an aircraft spotting alert platform with native **Android, iPhon
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v7.5.0**
+**Current code version: Plane Alerts v7.6.0**
 
 **Current prediction version: `5.3-3d-proximity-age-aware`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Legacy Telegram: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v7.6.0 — Fix Live Web Push `NotificationDispatcher` Delivery Ack & 5-Second Repeat Spam
+
+- Fixes `NotificationDispatcher.dispatch_to_user()` (`app/v7/channels/dispatcher.py`) and `app/v7/live_bridge.py` so successful `HTTP 201` Web Push deliveries are always recognized (`total_delivered > 0` and `"ok": True`), immediately arming the per-pass deduplication / 10-minute cooldown cache and returning a synthetic `message_id` so `monitor.py` never retries the same aircraft every 5 seconds.
+- Upgrades the regression test to run through the real `NotificationDispatcher` instead of a mocked return dict.
+- See [release notes](docs/releases/v7.6.0.md).
 
 ## v7.5.0 — Apple & Android Web Push Compliance (1 Alert Per Pass, 60s TTL & `renotify: false`)
 

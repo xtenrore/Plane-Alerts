@@ -2,6 +2,10 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v7.6.0 — Fix Live Web Push `NotificationDispatcher` Delivery Ack & 5-Second Repeat Spam
+
+- **Fix Web Push Deduplication Return-Contract Mismatch (`app/v7/channels/dispatcher.py`, `app/v7/live_bridge.py`, `tests/test_v7_full_ui_and_api_regressions.py`):** Added `"ok": total_delivered > 0` to `NotificationDispatcher.dispatch_to_user()` and checked `total_delivered > 0 or ok` in `app/v7/live_bridge.py` so successful `HTTP 201` Web Push deliveries always populate the per-pass deduplication / 10-minute cooldown cache and return a synthetic `message_id` (eliminating 5-second retry spam while an aircraft is inside radius). Upgraded the regression test to exercise the real `NotificationDispatcher`. Details: `docs/releases/v7.6.0.md`.
+
 ## v7.5.0 — Apple & Android Web Push Compliance (1 Alert Per Pass, 60s TTL & `renotify: false`)
 
 - **Strict 1-Push-Per-Pass & Apple/Android Web Push Compliance (`app/v7/live_bridge.py`, `app/v7/channels/base.py`, `frontend/public/sw.js`):** Stopped forwarding Telegram 5-second live-countdown edits (`message_id is not None`) and `passed`/`cancelled` stages as separate Web Push alerts, added a 10-minute per-aircraft `(user_id, icao_hex)` push cooldown, reduced live flight alert `TTL` to `60s` with `Urgency: high` so phones never receive stale delayed passes, shortened lock-screen titles, and updated `sw.js` (`plane-alerts-v7-shell-v2`) to default `renotify: false` with event `timestamp`. Details: `docs/releases/v7.5.0.md`.
