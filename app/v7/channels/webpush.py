@@ -315,8 +315,12 @@ class WebPushChannel:
             "TTL": str(max(0, min(86400, int(payload.ttl_seconds)))),
             "Urgency": payload.urgency if payload.urgency in {"very-low", "low", "normal", "high"} else "high",
         }
-        if payload.tag:
+        is_apple_endpoint = "push.apple.com" in endpoint.lower()
+        if payload.tag and not is_apple_endpoint:
             clean_topic = "".join(ch for ch in payload.tag if ch.isalnum() or ch in "-_")[:32]
+            # RFC 8030 Topic must be valid URL-safe base64; len % 4 == 1 is invalid base64
+            if len(clean_topic) % 4 == 1:
+                clean_topic = clean_topic[:-1]
             if clean_topic:
                 headers["Topic"] = clean_topic
 
@@ -347,6 +351,14 @@ class WebPushChannel:
             await self._record_failure(sub_id, user_id, platform, payload.title, code, err, deactivate=True)
             return {"subscription_id": sub_id, "platform": platform, "status": "expired", "http_status": code, "error": err}
 
+        if code == 400:
+            # HTTP 400 is a request-formatting error, never an expired user subscription.
+            err = f"HTTP {code}: {(resp.text or '')[:180]}"
+            await self._record_failure(
+                sub_id, user_id, platform, payload.title, code, err, deactivate=False, count_toward_disable=False
+            )
+            return {"subscription_id": sub_id, "platform": platform, "status": "failed", "http_status": code, "error": err}
+
         err = f"HTTP {code}: {(resp.text or '')[:180]}"
         await self._record_failure(sub_id, user_id, platform, payload.title, code, err, deactivate=False)
         return {"subscription_id": sub_id, "platform": platform, "status": "failed", "http_status": code, "error": err}
@@ -361,6 +373,7 @@ class WebPushChannel:
         error: str,
         *,
         deactivate: bool,
+        count_toward_disable: bool = True,
     ) -> None:
         now = utc_now_iso()
         if deactivate:
@@ -369,6 +382,12 @@ class WebPushChannel:
                 (error[:300], now, sub_id),
             )
             await self._log_delivery(user_id, sub_id, platform, title, "expired", http_status, error)
+        elif not count_toward_disable:
+            await self._db.aexecute(
+                "UPDATE push_subscriptions SET last_error = ?, updated_at = ? WHERE id = ?",
+                (error[:300], now, sub_id),
+            )
+            await self._log_delivery(user_id, sub_id, platform, title, "failed", http_status, error)
         else:
             await self._db.aexecute(
                 """
