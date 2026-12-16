@@ -3,7 +3,10 @@ import { Link } from "react-router-dom";
 import {
   ArrowRight,
   BellRinging01,
+  ChevronLeft,
+  ChevronRight,
   Compass03,
+  FilterLines,
   Mail01,
   Plane,
   Server01,
@@ -42,18 +45,69 @@ interface LeaderboardRow {
   total_rare_passes: number;
 }
 
+interface ScrollCraftInstance {
+  destroy: () => void;
+  layout: () => void;
+  read: () => void;
+}
+
 declare global {
   interface Window {
-    Scrollcraft?: {
-      init: (root?: ParentNode) => { destroy: () => void };
+    ScrollCraft?: {
+      mount: (root?: ParentNode) => ScrollCraftInstance;
+      reduce: boolean;
+      instances: ScrollCraftInstance[];
     };
   }
 }
+
+const CAPABILITY_CARDS = [
+  {
+    icon: BellRinging01,
+    tag: "Native Web Push",
+    title: "Direct to iPhone & Android Lock Screens",
+    body: "Standard RFC 8291/8292 VAPID push directly through Apple & Google push servers with an interactive browser setup guide.",
+  },
+  {
+    icon: FilterLines,
+    tag: "Custom Alert Filters",
+    title: "Choose Exactly Which Planes Alert You",
+    body: "Pick Military, Heavy Airliners, Cargo, Business Jets, Helicopters, Government, or custom ICAO types and altitude bounds per profile.",
+  },
+  {
+    icon: Stars02,
+    tag: "AI Daily Summary",
+    title: "Your Rarest Planes at 08:00 Local Time",
+    body: "Set your own rarity presets, pinned ICAO types, and timezone. Get an AI-written spotting recap by push and email.",
+  },
+  {
+    icon: Server01,
+    tag: "Zero Port Forwarding",
+    title: "LAN 0.0.0.0 + Outbound Cloud Relay",
+    body: "Run on a Raspberry Pi on your LAN and pair with a 6-digit code to manage remotely and fire HTTPS mobile push anywhere.",
+  },
+  {
+    icon: Mail01,
+    tag: "Expandable Email Pool",
+    title: "Provided Free Mail or Your Own SMTP",
+    body: "Use our subdomain Resend relay or plug in Custom SMTP (587/465/2525) & Brevo with AES-256-GCM encrypted SQL secrets.",
+  },
+  {
+    icon: Compass03,
+    tag: "Deterministic 3D CPA",
+    title: "Route Oracle & Terrain Line-of-Sight",
+    body: "Every alert is qualified by deterministic 3D trajectory physics, historical route branching, and 90m DEM horizon clearance — never AI guesswork.",
+  },
+];
 
 export function LandingPage() {
   const { user, config } = useAuth();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const heroActRef = useRef<HTMLElement | null>(null);
+  const panViewportRef = useRef<HTMLDivElement | null>(null);
+  const scRef = useRef<ScrollCraftInstance | null>(null);
+  const lastProgressRef = useRef<number>(0.18);
+
   const [sort, setSort] = useState<"score" | "rare_passes" | "passes" | "uptime">("score");
   const [summary, setSummary] = useState<LeaderboardSummary>({
     total_hosters: 0,
@@ -65,30 +119,59 @@ export function LandingPage() {
   });
   const [leaders, setLeaders] = useState<LeaderboardRow[]>([]);
   const [loadingLb, setLoadingLb] = useState(true);
-  const [radarProgress, setRadarProgress] = useState(0.22);
+  const [radarProgress, setRadarProgress] = useState(0.18);
   const [motionPaused, setMotionPaused] = useState(false);
 
-  // Boot official Scrollcraft engine & sync our signature radar corridor directly to --sc-p
+  // Mount official ScrollCraft runtime (capital C, .mount()) & sync radar corridor without 60fps re-render spam
   useEffect(() => {
     const el = rootRef.current;
     if (!el) return;
-    const sc = window.Scrollcraft?.init(el);
+
+    const sc = window.ScrollCraft?.mount(el) ?? null;
+    scRef.current = sc;
+
     let rafId = 0;
-    const syncRadar = () => {
+    let lastTs = performance.now();
+
+    const syncRadar = (now: number) => {
+      const dt = Math.min(0.1, (now - lastTs) / 1000);
+      lastTs = now;
+
       if (!motionPaused && heroActRef.current) {
-        const raw = parseFloat(getComputedStyle(heroActRef.current).getPropertyValue("--sc-p") || "0");
-        if (!Number.isNaN(raw)) {
-          setRadarProgress(Math.max(0, Math.min(1, raw)));
+        const isDesktopPinned = window.innerWidth >= 1024 && window.innerHeight >= 680;
+        let next = lastProgressRef.current;
+        if (isDesktopPinned) {
+          const rawStr = heroActRef.current.style.getPropertyValue("--sc-p");
+          const parsed = parseFloat(rawStr);
+          if (!Number.isNaN(parsed)) {
+            next = Math.max(0, Math.min(1, parsed));
+          }
+        } else if (!window.ScrollCraft?.reduce) {
+          // On compact/mobile layouts where Act 1 flows unpinned, glide the corridor smoothly
+          next = (lastProgressRef.current + dt * 0.11) % 1;
+        }
+        if (Math.abs(next - lastProgressRef.current) >= 0.004) {
+          lastProgressRef.current = next;
+          setRadarProgress(next);
         }
       }
       rafId = requestAnimationFrame(syncRadar);
     };
+
     rafId = requestAnimationFrame(syncRadar);
     return () => {
       cancelAnimationFrame(rafId);
       sc?.destroy();
+      scRef.current = null;
     };
   }, [motionPaused]);
+
+  // Recalculate ScrollCraft act coordinates whenever async leaderboard height changes
+  useEffect(() => {
+    if (!loadingLb) {
+      scRef.current?.layout();
+    }
+  }, [loadingLb, leaders.length]);
 
   useEffect(() => {
     let active = true;
@@ -110,6 +193,12 @@ export function LandingPage() {
     };
   }, [sort]);
 
+  const scrollPanViewport = (dir: -1 | 1) => {
+    const vp = panViewportRef.current;
+    if (!vp) return;
+    vp.scrollBy({ left: dir * 340, behavior: "smooth" });
+  };
+
   // Derived deterministic overhead pass telemetry from scroll progress (Signature Move)
   const p = radarProgress;
   const planeX = 48 + p * 264;
@@ -121,16 +210,19 @@ export function LandingPage() {
 
   return (
     <div ref={rootRef} className="min-h-screen bg-[#080d18] text-[#eef4fb]">
-      {/* Compact Sticky Top Navigation */}
-      <header className="sticky top-0 z-40 border-b border-[#1b2940]/80 bg-[#080d18]/85 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-5 py-3.5 sm:px-8">
+      {/* ScrollCraft top scroll progress indicator */}
+      <div data-sc-progress aria-hidden="true" />
+
+      {/* Compact Sticky Top Navigation (64px) */}
+      <header className="sticky top-0 z-40 h-16 border-b border-[#1b2940]/80 bg-[#080d18]/90 backdrop-blur-md">
+        <div className="mx-auto flex h-full max-w-7xl items-center justify-between px-5 sm:px-8">
           <Link to="/" className="flex items-center gap-2.5 text-[#eef4fb] no-underline">
             <span className="flex size-8 items-center justify-center rounded-lg border border-[#243c5e] bg-[#0f1c31]">
               <Plane className="size-4 text-[#38bdf8]" aria-hidden="true" />
             </span>
             <span className="font-display text-base font-bold tracking-tight">Plane Alerts</span>
             <Badge tone="brand" className="hidden sm:inline-flex">
-              v7.0
+              v7.1
             </Badge>
           </Link>
 
@@ -183,17 +275,20 @@ export function LandingPage() {
         </div>
       </header>
 
-      {/* ACT 1 — Scrollcraft Pinned Live Surface Hero + Signature Scroll-Scrubbed Radar Corridor */}
+      {/* ACT 1 — ScrollCraft Pinned Hero + Scroll-Scrubbed Radar Approach Corridor */}
       <section
         ref={heroActRef}
         data-sc-act="pin"
-        data-sc-span="1.85"
+        data-sc-span="1.6"
         data-sc-drift="#080d18"
         className="pa-sc-hero-grid relative border-b border-[#17243a]"
       >
-        <div className="sc-stage mx-auto flex min-h-[88vh] max-w-7xl flex-col justify-center px-5 py-14 sm:px-8 lg:grid lg:grid-cols-12 lg:items-center lg:gap-12">
+        <div
+          data-sc-stage
+          className="pa-sc-stage mx-auto flex max-w-7xl flex-col justify-center px-5 py-10 sm:px-8 lg:grid lg:grid-cols-12 lg:items-center lg:gap-10 lg:py-8"
+        >
           <div className="lg:col-span-6">
-            <div className="mb-5 flex flex-wrap items-center gap-2">
+            <div className="mb-4 flex flex-wrap items-center gap-2">
               <Badge tone="brand">
                 <BellRinging01 className="size-3.5" aria-hidden="true" />
                 Native Android &amp; iPhone Push
@@ -204,17 +299,17 @@ export function LandingPage() {
               </Badge>
             </div>
 
-            <h1 className="font-display text-4xl font-extrabold leading-[1.04] tracking-[-0.03em] text-[#eef4fb] sm:text-5xl lg:text-6xl">
+            <h1 className="font-display text-3xl font-extrabold leading-[1.06] tracking-[-0.03em] text-[#eef4fb] sm:text-5xl lg:text-[3.35rem]">
               Know what crosses your sky before it hits the horizon.
             </h1>
 
-            <p className="mt-5 max-w-[56ch] text-base leading-relaxed text-[#a8bdd5] sm:text-lg">
+            <p className="mt-4 max-w-[54ch] text-base leading-relaxed text-[#a8bdd5]">
               Deterministic 3D ADS-B trajectory &amp; Route Oracle prediction, delivered straight to your
-              iPhone or Android lock screen via native Web Push — plus an AI-written daily briefing of
-              the rarest aircraft that passed overhead.
+              iPhone or Android lock screen via native Web Push — plus custom per-profile plane filters
+              and an AI-written daily briefing of the rarest aircraft that passed overhead.
             </p>
 
-            <div className="mt-8 flex flex-wrap items-center gap-3">
+            <div className="mt-6 flex flex-wrap items-center gap-3">
               <Link to={user ? "/app" : "/auth?mode=register"}>
                 <Button size="lg">
                   {user ? "Launch Flight Dashboard" : config?.needs_initial_owner_setup ? "Complete Owner Setup" : "Create Free Account"}
@@ -229,8 +324,8 @@ export function LandingPage() {
               </a>
             </div>
 
-            {/* Real live stats bar (zero invented numbers!) */}
-            <div className="mt-10 grid max-w-lg grid-cols-3 gap-5 border-t border-[#1c2b43] pt-6">
+            {/* Real live stats bar */}
+            <div className="mt-8 grid max-w-lg grid-cols-3 gap-5 border-t border-[#1c2b43] pt-5">
               <div>
                 <div className="font-mono text-2xl font-semibold text-[#eef4fb]">
                   {summary.total_hosters.toLocaleString()}
@@ -253,11 +348,11 @@ export function LandingPage() {
           </div>
 
           {/* SIGNATURE MOVE: Scroll-Scrubbed Overhead CPA & Route Branching Telemetry Scope */}
-          <div className="mt-10 lg:col-span-6 lg:mt-0">
+          <div className="mt-8 lg:col-span-6 lg:mt-0">
             <div
-              data-sc-tilt="5"
+              data-sc-tilt="4"
               data-sc-spotlight
-              className="relative overflow-hidden rounded-2xl border border-[#223654] bg-[#0b1324] p-5 shadow-2xl"
+              className="relative overflow-hidden rounded-2xl border border-[#223654] bg-[#0b1324] p-4 shadow-2xl sm:p-5"
             >
               <div className="flex items-center justify-between gap-3 border-b border-[#1b2c46] pb-3">
                 <div className="flex items-center gap-2">
@@ -283,18 +378,14 @@ export function LandingPage() {
                     role="img"
                     aria-label="Live overhead radar approach trajectory diagram"
                   >
-                    {/* Range rings */}
                     <circle cx="180" cy="140" r="112" fill="none" stroke="#182a45" strokeWidth="1" />
                     <circle cx="180" cy="140" r="74" fill="none" stroke="#1d3557" strokeWidth="1" strokeDasharray="4 4" />
                     <circle cx="180" cy="140" r="36" fill="none" stroke="#38bdf8" strokeOpacity="0.45" strokeWidth="1.2" />
-                    {/* Crosshair */}
                     <line x1="180" y1="18" x2="180" y2="262" stroke="#16253d" strokeWidth="1" />
                     <line x1="40" y1="140" x2="320" y2="140" stroke="#16253d" strokeWidth="1" />
-                    {/* Radar sweep vector */}
                     <g transform={`rotate(${sweepDeg} 180 140)`}>
                       <line x1="180" y1="140" x2="180" y2="28" stroke="#38bdf8" strokeOpacity="0.5" strokeWidth="1.5" />
                     </g>
-                    {/* Curved arrival trajectory path */}
                     <path
                       d="M 48 236 Q 170 72 312 138"
                       fill="none"
@@ -303,9 +394,7 @@ export function LandingPage() {
                       strokeDasharray="5 4"
                       strokeOpacity="0.7"
                     />
-                    {/* Observer home marker */}
                     <circle cx="180" cy="140" r="4.5" fill="#eef4fb" />
-                    {/* Scrubbed aircraft marker */}
                     <g transform={`translate(${planeX} ${planeY})`}>
                       <circle r="10" fill="#38bdf8" fillOpacity="0.18" />
                       <circle r="4.5" fill="#38bdf8" />
@@ -314,7 +403,7 @@ export function LandingPage() {
                       15 KM RADIUS · TERRAIN LOS CLEAR
                     </text>
                     <text x="14" y="266" fill="#38bdf8" fontSize="10" fontFamily="JetBrains Mono, monospace">
-                      {`SCROLL PROGRESS ${Math.round(p * 100)}%`}
+                      {`CORRIDOR PROGRESS ${Math.round(p * 100)}%`}
                     </text>
                   </svg>
                 </div>
@@ -361,68 +450,70 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* ACT 2 — Scrollcraft Horizontal Pan Rail (Distinct device from Act 1!) */}
+      {/* ACT 2 — Full-Bleed ScrollCraft Horizontal Pan Rail (scroll-driven on desktop, swipeable on mobile) */}
       <section
         id="telemetry-rail"
         data-sc-act="pan"
-        data-sc-span="1.5"
+        data-sc-span="2.0"
         data-sc-drift="#0a1120"
         className="border-b border-[#17243a]"
       >
-        <div className="sc-stage mx-auto flex min-h-[76vh] max-w-7xl flex-col justify-center overflow-hidden px-5 py-16 sm:px-8">
-          <div className="mb-8 max-w-2xl">
-            <div className="font-mono text-xs font-semibold uppercase tracking-widest text-[#38bdf8]">
-              Built for Real Spotters
+        <div
+          data-sc-stage
+          className="pa-sc-stage flex flex-col justify-center py-14 lg:py-10"
+        >
+          <div className="mx-auto mb-7 flex w-full max-w-7xl items-end justify-between gap-4 px-5 sm:px-8">
+            <div className="max-w-2xl">
+              <div className="font-mono text-xs font-semibold uppercase tracking-widest text-[#38bdf8]">
+                Built for Real Spotters
+              </div>
+              <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-[#eef4fb] sm:text-4xl">
+                Zero Telegram required. Zero router port forwarding.
+              </h2>
             </div>
-            <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-[#eef4fb] sm:text-4xl">
-              Zero Telegram required. Zero router port forwarding.
-            </h2>
+
+            {/* Mobile / swipe helper controls (hidden on desktop where vertical scroll pans the rail) */}
+            <div className="flex items-center gap-2 lg:hidden">
+              <button
+                type="button"
+                aria-label="Scroll capabilities left"
+                onClick={() => scrollPanViewport(-1)}
+                className="flex size-9 items-center justify-center rounded-lg border border-[#243958] bg-[#101c33] text-[#cfe1f5] hover:border-[#38bdf8] cursor-pointer"
+              >
+                <ChevronLeft className="size-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label="Scroll capabilities right"
+                onClick={() => scrollPanViewport(1)}
+                className="flex size-9 items-center justify-center rounded-lg border border-[#243958] bg-[#101c33] text-[#cfe1f5] hover:border-[#38bdf8] cursor-pointer"
+              >
+                <ChevronRight className="size-4" aria-hidden="true" />
+              </button>
+            </div>
           </div>
 
-          <div data-sc-pan="0.35" className="flex gap-5 will-change-transform">
-            {[
-              {
-                icon: BellRinging01,
-                tag: "Native Web Push",
-                title: "Direct to iPhone & Android Lock Screens",
-                body: "Standard RFC 8291/8292 VAPID push directly through Apple & Google push servers with an interactive browser setup guide.",
-              },
-              {
-                icon: Stars02,
-                tag: "AI Daily Summary",
-                title: "Your Rarest Planes at 08:00 Local Time",
-                body: "Set your own rarity presets, pinned ICAO types, and timezone. Get an AI-written spotting recap by push and email.",
-              },
-              {
-                icon: Server01,
-                tag: "Zero Port Forwarding",
-                title: "LAN 0.0.0.0 + Outbound Cloud Relay",
-                body: "Run on a Raspberry Pi on your LAN and pair with a 6-digit code to manage remotely and fire HTTPS mobile push anywhere.",
-              },
-              {
-                icon: Mail01,
-                tag: "Expandable Email Pool",
-                title: "Provided Free Mail or Your Own SMTP",
-                body: "Use our subdomain Resend relay or plug in Custom SMTP (587/465/2525) & Brevo with AES-256-GCM encrypted SQL secrets.",
-              },
-            ].map((item) => {
-              const Icon = item.icon;
-              return (
-                <article
-                  key={item.title}
-                  className="w-[300px] shrink-0 rounded-2xl border border-[#1e2f4a] bg-[#0e182b] p-6 sm:w-[340px]"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="flex size-10 items-center justify-center rounded-xl border border-[#253b5e] bg-[#13223b]">
-                      <Icon className="size-5 text-[#38bdf8]" aria-hidden="true" />
-                    </span>
-                    <Badge tone="neutral">{item.tag}</Badge>
-                  </div>
-                  <h3 className="mt-5 font-display text-xl font-bold text-[#eef4fb]">{item.title}</h3>
-                  <p className="mt-2 text-sm leading-relaxed text-[#9cb3cc]">{item.body}</p>
-                </article>
-              );
-            })}
+          <div ref={panViewportRef} className="pa-sc-pan-viewport pa-scroll-x">
+            <div data-sc-pan="0.02" className="pa-sc-pan-rail flex gap-5 will-change-transform">
+              {CAPABILITY_CARDS.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <article
+                    key={item.title}
+                    className="w-[300px] shrink-0 rounded-2xl border border-[#1e2f4a] bg-[#0e182b] p-6 sm:w-[360px]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex size-10 items-center justify-center rounded-xl border border-[#253b5e] bg-[#13223b]">
+                        <Icon className="size-5 text-[#38bdf8]" aria-hidden="true" />
+                      </span>
+                      <Badge tone="neutral">{item.tag}</Badge>
+                    </div>
+                    <h3 className="mt-5 font-display text-xl font-bold text-[#eef4fb]">{item.title}</h3>
+                    <p className="mt-2 text-sm leading-relaxed text-[#9cb3cc]">{item.body}</p>
+                  </article>
+                );
+              })}
+            </div>
           </div>
         </div>
       </section>
@@ -511,7 +602,7 @@ export function LandingPage() {
               </Link>
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="pa-scroll-x overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-[#1c2d48] bg-[#101c33] font-mono text-[11px] uppercase tracking-wider text-[#8ea7c4]">
@@ -576,8 +667,8 @@ export function LandingPage() {
             </h3>
             <p className="mt-2 text-sm leading-relaxed text-[#9cb3cc]">
               Sign up in seconds with 6-digit email verification, enable native iOS or Android Web
-              Push with our step-by-step browser guide, and receive daily rare-plane summaries at
-              your chosen local time.
+              Push with our step-by-step browser guide, pick which aircraft categories or ICAO types
+              alert you, and receive daily rare-plane summaries at your chosen local time.
             </p>
             <Link to={user ? "/app" : "/auth?mode=register"} className="mt-6 inline-block">
               <Button>
@@ -614,7 +705,7 @@ export function LandingPage() {
         </div>
 
         <footer className="mx-auto mt-12 flex max-w-7xl flex-wrap items-center justify-between gap-4 border-t border-[#18253a] px-5 pt-6 text-xs text-[#7d95b2] sm:px-8">
-          <div>Plane Alerts v7.0 · Deterministic ADS-B Spotting Intelligence</div>
+          <div>Plane Alerts v7.1 · Deterministic ADS-B Spotting Intelligence</div>
           <div>Legacy Telegram Bot: @PlaneSpotterXYZBot (Opt-in)</div>
         </footer>
       </section>

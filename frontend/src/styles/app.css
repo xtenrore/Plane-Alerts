@@ -1,5 +1,5 @@
 @import "tailwindcss";
-@import "../scrollcraft/scrollcraft.css";
+@import "../scrollcraft/scrollcraft.css" layer(base);
 
 @theme {
   --font-display: "Archivo", system-ui, -apple-system, sans-serif;
@@ -18,6 +18,7 @@
 }
 
 :root {
+  --sc-canvas: #080d18;
   --sc-bg: #080d18;
   --sc-surface: #0f172a;
   --sc-ink: #eef4fb;
@@ -25,24 +26,35 @@
   --sc-accent: #38bdf8;
   --sc-accent-ink: #04131f;
   --sc-font-display: var(--font-display);
+  --sc-font-text: var(--font-sans);
   --sc-font-body: var(--font-sans);
+  --sc-font-mono: var(--font-mono);
   color-scheme: dark;
 }
 
-html {
-  background-color: var(--sc-bg);
-  color: var(--sc-ink);
-  font-family: var(--font-sans);
-  scroll-behavior: smooth;
-}
+@layer base {
+  html {
+    background-color: var(--sc-canvas);
+    color: var(--sc-ink);
+    font-family: var(--font-sans);
+    /* Keep native scroll immediate so wheel/touch & ScrollCraft scrub stay 1:1 responsive */
+    scroll-behavior: auto;
+  }
 
-h1, h2, h3, .font-display {
-  font-family: var(--font-display);
-  text-wrap: balance;
-}
+  body {
+    background-color: var(--sc-canvas);
+    color: var(--sc-ink);
+    overflow-x: clip;
+  }
 
-p {
-  text-wrap: pretty;
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
 }
 
 /* Native <dialog> modern-web-guidance containment */
@@ -74,6 +86,75 @@ dialog::backdrop {
     linear-gradient(to right, rgba(30, 45, 69, 0.25) 1px, transparent 1px),
     linear-gradient(to bottom, rgba(30, 45, 69, 0.25) 1px, transparent 1px);
   background-size: auto, 48px 48px, 48px 48px;
+}
+
+/* Sticky ScrollCraft stages offset cleanly below the 64px top header on desktop */
+@media (min-width: 1024px) and (min-height: 680px) {
+  .pa-sc-stage {
+    position: sticky;
+    top: 64px;
+    height: calc(100svh - 64px);
+    overflow: clip;
+    z-index: var(--sc-z-stage);
+  }
+}
+
+/* On mobile, tablets, or compact viewports, release pinned stages so nothing ever clips or traps scroll */
+@media (max-width: 1023px), (max-height: 679px) {
+  [data-sc-act="pin"],
+  [data-sc-act="pan"] {
+    height: auto !important;
+  }
+
+  .pa-sc-stage {
+    position: static !important;
+    top: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+
+  .pa-sc-pan-viewport {
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 0.75rem;
+  }
+
+  .pa-sc-pan-rail {
+    transform: none !important;
+    padding-inline: 1.25rem;
+  }
+
+  .pa-sc-pan-rail > * {
+    scroll-snap-align: start;
+  }
+}
+
+/* Clean horizontal rail padding on wide desktop screens */
+@media (min-width: 1024px) and (min-height: 680px) {
+  .pa-sc-pan-viewport {
+    overflow: hidden;
+    width: 100%;
+  }
+
+  .pa-sc-pan-rail {
+    width: max-content;
+    padding-inline: max(2rem, calc((100vw - 80rem) / 2 + 2rem));
+  }
+}
+
+/* Anchor jump offset for sticky navbar */
+section[id] {
+  scroll-margin-top: 72px;
+}
+
+/* Subtle horizontal scroll container helper for mobile tabs/tables */
+.pa-scroll-x {
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
 }
 
 @media (prefers-reduced-motion: no-preference) {

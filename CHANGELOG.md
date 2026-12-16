@@ -2,6 +2,12 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v7.1.0 — ScrollCraft & Mobile Scrolling Fixes, Per-Profile Plane Alert Selection & Live Web Push Monitor Bridge
+
+- **Fixed ScrollCraft & Responsive Scrolling GUIs (`frontend/src/pages/landing-page.tsx`, `frontend/src/styles/app.css`, `frontend/src/pages/dashboard-page.tsx`):** Fixed ScrollCraft runtime mount (`window.ScrollCraft.mount`), layered `scrollcraft.css` cleanly inside Tailwind v4 `@layer base`, offset desktop sticky stages cleanly below the 64px header (`calc(100svh - 64px)`), widened Act 2's horizontal capability rail to a full-bleed 6-card pan on desktop with touch-swipe + arrow controls on mobile, throttled radar rAF state updates, and added `min-w-0` to Dashboard grid columns to eliminate mobile horizontal page overflow.
+- **Per-Profile "Which Planes You Want Alerted" Editor (`frontend/src/pages/dashboard-page.tsx`, `app/v7/user_routes.py`):** Added a full aircraft filter card directly below Location Selection in `Locations & Profiles` featuring one-click presets, all 9 canonical aircraft categories with sample ICAO badges (`category_catalog`), custom ICAO type chips, excluded/muted types, altitude & sky-elevation bounds, and per-profile alerts toggle.
+- **Live Monitor Bridge for v7 Native Web Push Profiles (`app/v7/live_bridge.py`, `app/worker/monitor.py`, `app/worker/notifications.py`):** Wired active v7 profiles directly into the live deterministic 3D CPA & Route Oracle monitor loop honoring per-profile categories, custom ICAO types, excluded types (even under `All Aircraft`), and altitude/elevation bounds while recording live passes into `spotted_passes`. Details: `docs/releases/v7.1.0.md`.
+
 ## v7.0.0 — Native Android/iPhone Web Push PWA, Unified TypeScript GUI, Daily AI Rarity Summaries, Zero-Port-Forwarding Relay & Combined Admin
 
 - **Native Android, iPhone & Desktop Push Notifications Without Telegram (`app/v7/channels/`, `app/v7/push_routes.py`, `frontend/public/sw.js`):** Pure-cryptography RFC 8291 (`aes128gcm`) + RFC 8292 (VAPID ES256) W3C Web Push PWA with zero paid push vendors, interactive **"Help — how do I do this?" / "Guide me through"** native `<dialog>` browser setup modal (Safari/Chrome/Google iOS, Android, Desktop), and Telegram (`@PlaneSpotterXYZBot`) cleanly demoted to an opt-in Legacy channel via `NotificationDispatcher`.

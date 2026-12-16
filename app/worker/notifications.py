@@ -339,6 +339,19 @@ async def send_or_update_approach(
     observed_closest_km=None,
     prediction_changed=False,
 ) -> int | None:
+    if int(user_id) < 0:
+        from app.v7.live_bridge import dispatch_v7_approach_notification, is_v7_synthetic_user
+
+        if is_v7_synthetic_user(int(user_id)):
+            return await dispatch_v7_approach_notification(
+                int(user_id),
+                aircraft,
+                prediction,
+                stage,
+                notification_id,
+                message_id,
+            )
+
     text = _approach_text(
         aircraft,
         prediction,

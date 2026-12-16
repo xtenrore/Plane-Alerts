@@ -4,7 +4,11 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-VERSION = "7.0.0"
+VERSION = "7.1.0"
+# v7.1.0: Fixed ScrollCraft runtime mount (`window.ScrollCraft.mount`) & Tailwind v4 CSS
+# layering/responsive pinning, fixed mobile dashboard grid horizontal overflow (`min-w-0`),
+# added full per-profile "Which Planes You Want Alerted" editor below Location Selection,
+# and wired `app/v7/live_bridge.py` into the live ADS-B monitor for native Web Push alerts.
 # v7.0.0: Native Android & iPhone Web Push PWA (no Telegram required; Telegram becomes
 # opt-in Legacy), TypeScript/React + Untitled UI unified GUI, Scrollcraft landing & live
 # Top Local Hosters Leaderboard, relational SQLite + Argon2id + AES-256-GCM SecretVault,
