@@ -27,6 +27,7 @@ from app.v7.daily_summary import daily_summary_scheduler_loop
 from app.v7.db import v7_db
 from app.v7.email.manager import email_manager
 from app.v7.frontend_routes import frontend_router, has_built_frontend, serve_spa_index
+from app.v7.relay_client import community_relay_client
 from app.v7.router import router as v7_router
 from app.v7.verification_dispatcher import register_email_sender
 from app.aircraft.api_keys import opensky_key_manager
@@ -216,6 +217,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     ai_ops_scheduler_task = asyncio.create_task(ai_ops_scheduler_loop())
     telemetry_task = asyncio.create_task(telemetry_heartbeat_loop(), name="community-telemetry-heartbeat")
     daily_summary_task = asyncio.create_task(daily_summary_scheduler_loop(), name="v7-daily-summary-scheduler")
+    relay_client_task = asyncio.create_task(community_relay_client.run_forever(), name="v7-community-relay-client")
 
     yield
 
@@ -229,10 +231,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as exc:
             logger.warning("Error stopping Telegram app: %s", exc)
 
-    for task in (monitor_task, sentinel_task, db_reconnect_task, ai_ops_scheduler_task, telemetry_task, daily_summary_task):
+    for task in (monitor_task, sentinel_task, db_reconnect_task, ai_ops_scheduler_task, telemetry_task, daily_summary_task, relay_client_task):
         if task and not task.done():
             task.cancel()
-    for task in (monitor_task, sentinel_task, db_reconnect_task, ai_ops_scheduler_task, telemetry_task, daily_summary_task):
+    for task in (monitor_task, sentinel_task, db_reconnect_task, ai_ops_scheduler_task, telemetry_task, daily_summary_task, relay_client_task):
         if task:
             try:
                 await task

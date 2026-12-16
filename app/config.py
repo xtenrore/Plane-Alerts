@@ -93,6 +93,8 @@ class Settings(BaseSettings):
     v7_verification_code_ttl_minutes: int = 15
     v7_public_base_url: str = ""
     v7_exposure_mode: str = "lan_only"
+    v7_cloud_url: str = "https://planealerts.xtenrore.com"
+    v7_node_token: str = ""
     v7_dev_return_verification_code: bool = False
     host: str = "0.0.0.0"
     port: int = 8000

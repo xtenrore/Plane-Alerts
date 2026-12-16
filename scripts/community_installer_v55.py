@@ -12,6 +12,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -32,7 +33,72 @@ SECRET_KEYS = {
     "OPENSKY_CREDENTIALS_JSON", "GEMINI_API_KEY", "GEMINI_API_KEY_2",
     "GROQ_KEY", "GROQ_KEY_2", "GROQ_API_KEY", "GOOGLE_CONTRAILS_API_KEY",
     "LOCAL_ADSB_AUTH_HEADER", "ADMIN_PASSWORD",
+    "V7_NODE_TOKEN", "V7_MASTER_KEY", "RESEND_API_KEY",
 }
+
+
+def detect_lan_ip() -> str:
+    """Detect primary LAN IPv4 address so headless Raspberry Pi users get an immediate URL."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("8.8.8.8", 80))
+        ip = str(sock.getsockname()[0])
+        if ip and not ip.startswith("127."):
+            return ip
+    except OSError:
+        pass
+    finally:
+        sock.close()
+    return "127.0.0.1"
+
+
+def print_lan_gui_banner(port: int = 8000, exposure_mode: str = "lan_only") -> str:
+    """Print clear 0.0.0.0 LAN GUI setup URL + Static IP recommendation."""
+    lan_ip = detect_lan_ip()
+    setup_url = f"http://{lan_ip}:{port}/setup"
+    print("\n" + "=" * 68)
+    print("  Plane Alerts v7.0 — Web GUI & Headless LAN Access")
+    print("=" * 68)
+    print(f"  Bind Address  : 0.0.0.0:{port} (reachable from phones & PCs on LAN)")
+    print(f"  Browser Setup : {setup_url}")
+    print(f"  Exposure Mode : {exposure_mode}")
+    print(f"  TIP (Static IP): Reserve {lan_ip} as a Static DHCP IP in your router")
+    print(f"                   so {setup_url} never changes after reboot.")
+    print("=" * 68 + "\n")
+    return setup_url
+
+
+def initiate_cloud_pairing(cloud_url: str, node_name: str, lan_url: str, receiver_type: str = "adsb") -> dict[str, Any]:
+    """Request a 6-digit zero-port-forwarding pairing code from planealerts.xtenrore.com."""
+    base = cloud_url.strip().rstrip("/")
+    payload = json.dumps({
+        "node_name": node_name[:64],
+        "lan_url": lan_url[:200],
+        "app_version": "7.0.0",
+        "receiver_type": receiver_type[:32],
+    }).encode("utf-8")
+    return api_json(
+        f"{base}/api/v7/nodes/initiate-pairing",
+        method="POST",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        timeout=10.0,
+    )
+
+
+def claim_cloud_pairing(cloud_url: str, pairing_session_id: str, poll_secret: str) -> dict[str, Any]:
+    base = cloud_url.strip().rstrip("/")
+    payload = json.dumps({
+        "pairing_session_id": pairing_session_id,
+        "poll_secret": poll_secret,
+    }).encode("utf-8")
+    return api_json(
+        f"{base}/api/v7/nodes/claim-pairing",
+        method="POST",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        timeout=10.0,
+    )
 
 
 def run(cmd: list[str], *, cwd: Path | None = None, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess[str]:
@@ -248,12 +314,16 @@ def configure(root: Path, *, reconfigure: bool = False) -> dict[str, Any]:
     write_json_atomic(checkpoint_path, state)
 
     db_choice = choose("Database", ["Local Database (SQLite)", "MongoDB Atlas", "Existing MongoDB Server"], 1)
-    updates: dict[str, str] = {"PLANE_ALERTS_COMMUNITY_SELF_HOST": "true"}
+    updates: dict[str, str] = {
+        "PLANE_ALERTS_COMMUNITY_SELF_HOST": "true",
+        "HOST": "0.0.0.0",
+    }
     if db_choice == 1:
         updates["DATABASE_BACKEND"] = "sqlite"
         data_dir = metadata_path.parent / "data"
         data_dir.mkdir(parents=True, exist_ok=True)
         updates["SQLITE_PATH"] = str(data_dir / "planealerts.db")
+        updates["V7_SQLITE_PATH"] = str(data_dir / "planealerts_v7.db")
         updates["MONGO_URI"] = current.get("MONGO_URI", "mongodb://localhost:27017")
     else:
         updates["DATABASE_BACKEND"] = "mongodb"
@@ -265,17 +335,53 @@ def configure(root: Path, *, reconfigure: bool = False) -> dict[str, Any]:
         if not updates["MONGO_URI"].startswith(("mongodb://", "mongodb+srv://")):
             raise RuntimeError("MongoDB URI must start with mongodb:// or mongodb+srv://")
 
-    print("\nTelegram bot setup: open @BotFather in Telegram, create/select a bot, then copy its token.")
+    exposure_choice = choose(
+        "Network exposure & mobile push mode (binds on 0.0.0.0 so headless Raspberry Pis work over LAN)",
+        [
+            "LAN Only (0.0.0.0:8000 — private home network)",
+            "LAN + Connected to planealerts.xtenrore.com (Zero port forwarding — remote GUI & native iOS/Android push)",
+        ],
+        1,
+    )
+    if exposure_choice == 2:
+        updates["V7_EXPOSURE_MODE"] = "lan_plus_cloud"
+        cloud_url = current.get("V7_CLOUD_URL") or "https://planealerts.xtenrore.com"
+        updates["V7_CLOUD_URL"] = cloud_url
+        if not current.get("V7_NODE_TOKEN"):
+            lan_ip = detect_lan_ip()
+            node_name = input(f"Station / Node name [{platform.node() or 'My Plane Alerts Pi'}]: ").strip() or (platform.node() or "My Plane Alerts Pi")
+            try:
+                init = initiate_cloud_pairing(cloud_url, node_name, f"http://{lan_ip}:8000")
+                print(f"\n  6-DIGIT PAIRING CODE:  {init['pairing_code']}")
+                print(f"  Log into {cloud_url}/app?tab=nodes and enter this code (waiting up to 90s; Ctrl+C to skip)...")
+                deadline = time.time() + 90
+                while time.time() < deadline:
+                    time.sleep(3)
+                    claim = claim_cloud_pairing(cloud_url, str(init["pairing_session_id"]), str(init["poll_secret"]))
+                    if claim.get("status") == "paired" and claim.get("node_token"):
+                        updates["V7_NODE_TOKEN"] = str(claim["node_token"])
+                        print("  Paired! Outbound zero-port-forwarding relay token saved.")
+                        break
+            except Exception as exc:
+                print(f"  Cloud pairing deferred ({exc}). You can pair anytime from the browser GUI.")
+    else:
+        updates["V7_EXPOSURE_MODE"] = "lan_only"
+
+    print("\nNotifications: v7 Native Web Push GUI works on Android, iPhone & Desktop without Telegram.")
+    print("Legacy Telegram is optional — press Enter to skip, or paste your @BotFather token to enable it too.")
     while True:
-        token = prompt_secret("Telegram bot token", existing=bool(current.get("TELEGRAM_BOT_TOKEN")))
+        token = prompt_secret("Legacy Telegram bot token (optional, Enter to skip)", existing=bool(current.get("TELEGRAM_BOT_TOKEN")))
         token = token or current.get("TELEGRAM_BOT_TOKEN", "")
+        if not token:
+            print("Skipped Legacy Telegram — v7 Native Web Push GUI is active.")
+            break
         ok, detail = validate_telegram(token)
         print(detail)
         if ok:
             updates["TELEGRAM_BOT_TOKEN"] = token
             break
-        if choose("Telegram validation failed", ["Try again", "Cancel setup"], 1) == 2:
-            raise KeyboardInterrupt
+        if choose("Telegram validation failed", ["Try again", "Skip Legacy Telegram"], 1) == 2:
+            break
 
     open_choice = choose("OpenSky", ["Skip OpenSky for now", "Configure one OAuth2 client credential"], 1)
     if open_choice == 2:
@@ -332,6 +438,7 @@ def configure(root: Path, *, reconfigure: bool = False) -> dict[str, Any]:
         "database_backend": updates["DATABASE_BACKEND"],
         "update_policy": "automatic" if policy_choice == 1 else "manual",
         "receiver_configured": bool(updates.get("LOCAL_ADSB_URL")),
+        "exposure_mode": updates.get("V7_EXPOSURE_MODE", "lan_only"),
     }
     if metadata_path.exists():
         previous = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -464,6 +571,19 @@ def backup_for_update(root: Path) -> Path:
                 source.backup(destination)
             finally:
                 destination.close(); source.close()
+        v7_raw = str(values.get("V7_SQLITE_PATH", "") or "").strip()
+        v7_path = Path(v7_raw).expanduser() if v7_raw else (db_path.parent / "planealerts_v7.db" if db_path else None)
+        if v7_path and v7_path.exists():
+            v7_target = backup_root / "planealerts_v7.db"
+            s2 = sqlite3.connect(str(v7_path))
+            d2 = sqlite3.connect(str(v7_target))
+            try:
+                s2.backup(d2)
+            finally:
+                d2.close(); s2.close()
+            key_file = v7_path.parent / ".v7_master.key"
+            if key_file.exists():
+                shutil.copy2(key_file, backup_root / ".v7_master.key")
     write_json_atomic(backup_root / "rollback.json", {"commit": git_head(root), "tag": current_tag(root), "created_at": now_iso()})
     return backup_root
 
@@ -621,6 +741,14 @@ def update(root: Path, *, non_interactive: bool = False) -> bool:
                 shutil.copy2(database_backup, db_path)
             else:
                 db_path.unlink(missing_ok=True)
+        v7_backup = backup / "planealerts_v7.db"
+        if v7_backup.exists():
+            raw_v7 = values.get("V7_SQLITE_PATH") or str(root / ".community" / "data" / "planealerts_v7.db")
+            v7_target = Path(raw_v7) if Path(raw_v7).is_absolute() else (root / raw_v7)
+            v7_target.parent.mkdir(parents=True, exist_ok=True)
+            for suffix in ("-wal", "-shm"):
+                Path(f"{v7_target}{suffix}").unlink(missing_ok=True)
+            shutil.copy2(v7_backup, v7_target)
         install_dependencies(root)
         restart_service()
         raise
@@ -687,7 +815,44 @@ def install(root: Path) -> None:
     metadata.update({"installed_tag": current_tag(root), "installed_commit": git_head(root), "verified_at": now_iso()})
     write_json_atomic(metadata_path, metadata)
     write_json_atomic(checkpoint_path, {"step": "ready", "updated_at": now_iso(), "secrets": "not-stored"})
-    print("\nInstallation complete. Configure alert locations from Telegram profiles; receiver coordinates are separate.")
+    print("\nInstallation complete.")
+    print_lan_gui_banner(port=8000, exposure_mode=str(metadata.get("exposure_mode") or "lan_only"))
+
+
+def browser_bootstrap(root: Path) -> None:
+    """Zero-prompt LAN bootstrap that starts Plane Alerts on 0.0.0.0:8000 for browser /setup."""
+    install_dependencies(root)
+    env_path, metadata_path, checkpoint_path = installation_paths(root)
+    data_dir = metadata_path.parent / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    current = parse_env(env_path)
+    updates = {
+        "PLANE_ALERTS_COMMUNITY_SELF_HOST": "true",
+        "DATABASE_BACKEND": "sqlite",
+        "SQLITE_PATH": str(data_dir / "planealerts.db"),
+        "V7_SQLITE_PATH": str(data_dir / "planealerts_v7.db"),
+        "HOST": "0.0.0.0",
+        "PORT": current.get("PORT", "8000") or "8000",
+        "V7_EXPOSURE_MODE": current.get("V7_EXPOSURE_MODE", "lan_only") or "lan_only",
+        "POLL_INTERVAL_SECONDS": current.get("POLL_INTERVAL_SECONDS", "5") or "5",
+    }
+    env_path.write_text(render_env(root / ".env.example", {**current, **updates}), encoding="utf-8")
+    harden_env(env_path)
+    metadata = {
+        "format": 1,
+        "community": True,
+        "repository": REPO,
+        "installed_at": now_iso(),
+        "platform": platform.system(),
+        "architecture": platform.machine(),
+        "database_backend": "sqlite",
+        "update_policy": "automatic",
+        "exposure_mode": updates["V7_EXPOSURE_MODE"],
+    }
+    write_json_atomic(metadata_path, metadata)
+    install_service(root, metadata)
+    write_json_atomic(checkpoint_path, {"step": "browser-setup-ready", "updated_at": now_iso(), "secrets": "not-stored"})
+    print_lan_gui_banner(port=int(updates["PORT"]), exposure_mode=updates["V7_EXPOSURE_MODE"])
 
 
 def menu(root: Path) -> None:
@@ -708,18 +873,24 @@ def menu(root: Path) -> None:
 
 def self_test() -> None:
     assert semver("v5.5.1") == (5, 5, 1)
+    assert semver("v7.0.0") == (7, 0, 0)
     assert _parse_opensky("client:secret") == ("client", "secret")
     assert redact_value("TELEGRAM_BOT_TOKEN", "secret") == "***"
+    assert redact_value("V7_NODE_TOKEN", "pa_node_secret") == "***"
+    assert redact_value("V7_MASTER_KEY", "master_secret") == "***"
+    assert detect_lan_ip()
     print("COMMUNITY_INSTALLER_SELF_TEST=ok")
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Plane Alerts v5.5 community installer")
+    parser = argparse.ArgumentParser(description="Plane Alerts v7.0 community installer (0.0.0.0 GUI + Terminal)")
     parser.add_argument("--install-dir", default=".")
     parser.add_argument("--platform", default="auto")
     parser.add_argument("--non-interactive", action="store_true")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--install", action="store_true")
+    group.add_argument("--terminal", action="store_true", help="Interactive SSH/terminal setup for headless Raspberry Pi")
+    group.add_argument("--browser-setup", action="store_true", help="Bootstrap 0.0.0.0:8000 and finish setup in the browser at /setup")
     group.add_argument("--repair", action="store_true")
     group.add_argument("--reconfigure", action="store_true")
     group.add_argument("--update", action="store_true")
@@ -731,7 +902,8 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(args.install_dir).expanduser().resolve()
     try:
         if args.self_test: self_test(); return 0
-        if args.install: install(root); return 0
+        if args.install or args.terminal: install(root); return 0
+        if args.browser_setup: browser_bootstrap(root); return 0
         if args.repair: repair(root); return 0
         if args.reconfigure:
             metadata = configure(root, reconfigure=True); install_service(root, metadata); restart_service(); return 0

@@ -108,13 +108,16 @@ def static_checks(config: Settings) -> list[DoctorCheck]:
             f"Plane Alerts {VERSION}; prediction {PREDICTION_VERSION}",
         )
     )
-    checks.append(
-        DoctorCheck(
-            "telegram-config",
-            "ok" if _configured_token(config.telegram_bot_token) else "fail",
-            "Telegram token configured" if _configured_token(config.telegram_bot_token) else "TELEGRAM_BOT_TOKEN is required",
-        )
+    v7_gui_mode = os.getenv("PLANE_ALERTS_COMMUNITY_SELF_HOST", "").strip().lower() in {"1", "true", "yes"} or bool(
+        os.getenv("V7_EXPOSURE_MODE", "").strip()
     )
+    if _configured_token(config.telegram_bot_token):
+        tg_status, tg_detail = "ok", "Telegram token configured"
+    elif v7_gui_mode:
+        tg_status, tg_detail = "ok", "Legacy Telegram disabled (Plane Alerts v7 native Web Push GUI active)"
+    else:
+        tg_status, tg_detail = "fail", "TELEGRAM_BOT_TOKEN is required"
+    checks.append(DoctorCheck("telegram-config", tg_status, tg_detail))
 
     backend = _backend()
     if backend == "sqlite":
