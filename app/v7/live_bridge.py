@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 import math
+import time
 from typing import Any
 
 from app.aircraft.categories import AIRCRAFT_CATEGORIES, validate_icao_code
@@ -25,7 +26,11 @@ logger = logging.getLogger(__name__)
 # Deterministic negative synthetic user IDs never collide with positive Telegram user IDs.
 _synthetic_to_v7: dict[int, dict[str, Any]] = {}
 _recorded_pass_keys: set[tuple[str, str]] = set()
+_dispatched_push_keys: dict[tuple[str, str], float] = {}
+_dispatched_icao_cooldown: dict[tuple[str, str], float] = {}
 _MAX_RECORDED_KEYS = 4096
+_PER_AIRCRAFT_PUSH_COOLDOWN_S = 600.0
+_LIVE_ALERT_STAGES = frozenset({"prepare", "camera_ready", "photo_now"})
 
 
 def v7_synthetic_user_id(v7_user_id: str) -> int:
@@ -219,14 +224,14 @@ def _fmt_eta(seconds: float | None) -> str:
 
 
 def _stage_title(stage: str, callsign: str, ac_type: str) -> str:
-    ident = f"{callsign} · {ac_type}" if callsign else ac_type
+    ident = f"{callsign} ({ac_type})" if callsign and ac_type and callsign != ac_type else (callsign or ac_type or "Aircraft")
     return {
-        "prepare": f"Approaching: {ident}",
-        "camera_ready": f"Camera Ready: {ident}",
-        "photo_now": f"Overhead Now: {ident}",
-        "passed": f"Passed: {ident}",
-        "cancelled": f"Pass Cancelled: {ident}",
-    }.get(stage, f"Plane Alert: {ident}")
+        "prepare": f"{ident} approaching",
+        "camera_ready": f"{ident} nearby",
+        "photo_now": f"{ident} overhead",
+        "passed": f"{ident} passed",
+        "cancelled": f"{ident} turned away",
+    }.get(stage, f"{ident}")[:48]
 
 
 def _infer_category(aircraft_type: str) -> str:
@@ -315,6 +320,24 @@ async def dispatch_v7_approach_notification(
         except Exception:
             logger.debug("v7_record_spotted_pass_failed user=%s", v7_user_id, exc_info=True)
 
+    # Web Push (Apple APNs / Android FCM) cannot silently edit lock-screen messages every 5s.
+    # Only send ONE crisp notification per aircraft pass (initial arrival), never re-push
+    # Telegram live-countdown edits (`message_id is not None`) or passed/cancelled updates.
+    if message_id is not None:
+        return int(message_id)
+    if stage not in _LIVE_ALERT_STAGES:
+        return None
+
+    now_mono = time.monotonic()
+    push_key = (v7_user_id, notification_id or f"{icao_hex}:{stage}")
+    if push_key in _dispatched_push_keys and (now_mono - _dispatched_push_keys[push_key]) < _PER_AIRCRAFT_PUSH_COOLDOWN_S:
+        return abs(hash(notification_id or icao_hex)) % 2_000_000_000 + 1
+    if icao_hex:
+        icao_key = (v7_user_id, icao_hex)
+        last_sent = _dispatched_icao_cooldown.get(icao_key)
+        if last_sent is not None and (now_mono - last_sent) < _PER_AIRCRAFT_PUSH_COOLDOWN_S:
+            return abs(hash(notification_id or icao_hex)) % 2_000_000_000 + 1
+
     payload = FlightAlertPayload(
         title=title,
         body=body,
@@ -334,7 +357,9 @@ async def dispatch_v7_approach_notification(
         url="/app",
         adsb_url=f"https://globe.adsb.fi/?icao={icao_hex.lower()}" if icao_hex else "",
         tag=f"plane-pass-{icao_hex or notification_id}",
-        urgency="high" if stage in {"camera_ready", "photo_now"} else "normal",
+        urgency="high",
+        ttl_seconds=60,
+        renotify=False,
         extra={"stage": stage, "notification_id": notification_id},
     )
     try:
@@ -345,8 +370,15 @@ async def dispatch_v7_approach_notification(
         delivered = False
 
     if delivered:
-        return int(message_id) if message_id is not None else (abs(hash(notification_id or icao_hex)) % 2_000_000_000 + 1)
-    return int(message_id) if message_id is not None else None
+        if len(_dispatched_push_keys) >= _MAX_RECORDED_KEYS:
+            _dispatched_push_keys.clear()
+        if len(_dispatched_icao_cooldown) >= _MAX_RECORDED_KEYS:
+            _dispatched_icao_cooldown.clear()
+        _dispatched_push_keys[push_key] = now_mono
+        if icao_hex:
+            _dispatched_icao_cooldown[(v7_user_id, icao_hex)] = now_mono
+        return abs(hash(notification_id or icao_hex)) % 2_000_000_000 + 1
+    return None
 
 
 async def dispatch_v7_basic_notification(

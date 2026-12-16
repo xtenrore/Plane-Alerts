@@ -1,7 +1,7 @@
 /* Plane Alerts v7.0 Service Worker — Native iOS PWA, Android & Desktop Web Push */
 "use strict";
 
-const CACHE_NAME = "plane-alerts-v7-shell-v1";
+const CACHE_NAME = "plane-alerts-v7-shell-v2";
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
@@ -46,8 +46,8 @@ self.addEventListener("push", (event) => {
     icon: payload.icon || "/icons/icon-192.png",
     badge: payload.badge || "/icons/badge-72.png",
     tag: payload.tag || "pa-alert",
-    renotify: true,
-    vibrate: [140, 60, 140],
+    renotify: payload.renotify === true,
+    timestamp: typeof payload.timestamp_ms === "number" ? payload.timestamp_ms : Date.now(),
     data: payload.data || { url: payload.url || "/app" },
     actions: Array.isArray(payload.actions) ? payload.actions.slice(0, 2) : [],
   };

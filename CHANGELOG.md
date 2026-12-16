@@ -2,6 +2,10 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v7.5.0 — Apple & Android Web Push Compliance (1 Alert Per Pass, 60s TTL & `renotify: false`)
+
+- **Strict 1-Push-Per-Pass & Apple/Android Web Push Compliance (`app/v7/live_bridge.py`, `app/v7/channels/base.py`, `frontend/public/sw.js`):** Stopped forwarding Telegram 5-second live-countdown edits (`message_id is not None`) and `passed`/`cancelled` stages as separate Web Push alerts, added a 10-minute per-aircraft `(user_id, icao_hex)` push cooldown, reduced live flight alert `TTL` to `60s` with `Urgency: high` so phones never receive stale delayed passes, shortened lock-screen titles, and updated `sw.js` (`plane-alerts-v7-shell-v2`) to default `renotify: false` with event `timestamp`. Details: `docs/releases/v7.5.0.md`.
+
 ## v7.4.0 — Apple iOS/Safari Web Push `BadWebPushTopic` Fix & Subscription Auto-Disable Protection
 
 - **Apple Web Push `Topic` Fix & HTTP 400 Protection (`app/v7/channels/webpush.py`, `tests/test_v7_full_ui_and_api_regressions.py`):** Omitted the optional HTTP `Topic` header on `push.apple.com` endpoints (eliminating `HTTP 400 BadWebPushTopic` on `len % 4 == 1` tags such as `plane-pass-XXXXXX` and `pa-summary-YYYY-MM-DD` while preserving client-side `sw.js` `tag` collapsing), enforced valid base64url length on non-Apple endpoints, and stopped HTTP `400` errors from auto-deactivating valid push subscriptions. Details: `docs/releases/v7.4.0.md`.
