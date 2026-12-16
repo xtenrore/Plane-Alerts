@@ -9,11 +9,12 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 
-from app.aircraft.categories import AIRCRAFT_CATEGORIES
+from app.aircraft.categories import AIRCRAFT_CATEGORIES, CATEGORY_ORDER
 from app.v7.daily_summary import generate_and_deliver_summary_for_user, run_due_daily_summaries
 from app.v7.db import utc_now_iso, v7_db
 from app.v7.email.manager import email_manager
 from app.v7.email.providers import DEFAULT_SUMMARY_FROM, EmailMessagePayload
+from app.v7.live_bridge import normalize_profile_filter
 from app.v7.rarity import get_user_rarity_config, record_spotted_pass
 from app.v7.security import (
     AuthContext,
@@ -114,14 +115,43 @@ class AdminEmailDiagnoseRequest(BaseModel):
     test_recipient: str = Field(default="", max_length=254)
 
 
+_CATEGORY_DESCRIPTIONS: dict[str, str] = {
+    "All Aircraft": "Alert on every qualifying overhead pass (apply Excluded Types below to mute common jets).",
+    "Military": "Fighters, tankers, AWACS, bombers, heavy airlifters & military transports.",
+    "Large Airliners": "A380, 747, 777-300ER/9, 787-9/10, A350 & A340-600 widebodies.",
+    "Cargo": "An-124, 747F, 777F, MD-11F, A330F & Beluga freighters.",
+    "Business Jets": "Global Express/7500, Gulfstream G650/G700, Falcon 7X/8X & Challenger jets.",
+    "Helicopters": "Black Hawk, Chinook, AW139, EC135/145, Bell & Robinson rotorcraft.",
+    "Government": "Air Force One/Two, C-32, C-40 & state executive fleets.",
+    "Experimental": "NASA WB-57, ER-2, U-2 & test/research platforms.",
+    "VIP Aircraft": "Airbus ACJ & Boeing BBJ private airliners.",
+}
+
+
+def _build_category_catalog() -> list[dict[str, Any]]:
+    catalog: list[dict[str, Any]] = []
+    for name in CATEGORY_ORDER:
+        codes = AIRCRAFT_CATEGORIES.get(name, [])
+        catalog.append(
+            {
+                "name": name,
+                "description": _CATEGORY_DESCRIPTIONS.get(name, ""),
+                "sample_codes": [] if name == "All Aircraft" else codes[:6],
+                "total_codes": 0 if name == "All Aircraft" else len(codes),
+            }
+        )
+    return catalog
+
+
 def _decode_profile(row: dict[str, Any]) -> dict[str, Any]:
     out = dict(row)
     out["is_active"] = bool(out.get("is_active"))
     out["notifications_enabled"] = bool(out.get("notifications_enabled", 1))
     try:
-        out["filter"] = json.loads(out.pop("filter_json") or "{}")
+        raw_filter = json.loads(out.pop("filter_json") or "{}")
     except Exception:
-        out["filter"] = {}
+        raw_filter = {}
+    out["filter"] = normalize_profile_filter(raw_filter, default_all=False)
     try:
         out["rules"] = json.loads(out.pop("rules_json") or "{}")
     except Exception:
@@ -141,6 +171,7 @@ async def list_my_profiles(ctx: AuthContext = Depends(require_auth)) -> dict[str
     return {
         "profiles": [_decode_profile(r) for r in rows],
         "available_categories": [k for k in AIRCRAFT_CATEGORIES.keys() if k != "All Aircraft"],
+        "category_catalog": _build_category_catalog(),
     }
 
 
@@ -179,7 +210,7 @@ async def create_my_profile(
                 payload.min_alt_ft,
                 payload.max_alt_ft,
                 payload.min_elevation_deg,
-                json.dumps(payload.filter, separators=(",", ":")),
+                json.dumps(normalize_profile_filter(payload.filter, default_all=True), separators=(",", ":")),
                 json.dumps(payload.rules, separators=(",", ":")),
                 1 if payload.notifications_enabled else 0,
                 now,
@@ -210,7 +241,7 @@ async def update_my_profile(
             params.append(values[col].strip()[:40] if col == "name" and values[col] else values[col])
     if "filter" in values and values["filter"] is not None:
         sets.append("filter_json = ?")
-        params.append(json.dumps(values["filter"], separators=(",", ":")))
+        params.append(json.dumps(normalize_profile_filter(values["filter"], default_all=False), separators=(",", ":")))
     if "rules" in values and values["rules"] is not None:
         sets.append("rules_json = ?")
         params.append(json.dumps(values["rules"], separators=(",", ":")))

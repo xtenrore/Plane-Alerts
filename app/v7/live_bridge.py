@@ -1,0 +1,321 @@
+"""Bridge connecting Plane Alerts v7 user_profiles to the live deterministic ADS-B monitor.
+
+Maps active v7 user profiles (location, radius, chosen aircraft categories,
+custom ICAO types, disabled types, and altitude/elevation bounds) into the
+proven shared-region deterministic 3D CPA & Route Oracle monitor loop without
+requiring Telegram, then dispatches qualifying alerts to Native Web Push
+(plus opt-in Legacy Telegram) and records passes into `spotted_passes`.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import math
+from typing import Any
+
+from app.aircraft.categories import AIRCRAFT_CATEGORIES, validate_icao_code
+from app.v7.channels.base import FlightAlertPayload
+from app.v7.channels.dispatcher import notification_dispatcher
+from app.v7.db import V7Database, v7_db
+from app.v7.rarity import record_spotted_pass
+
+logger = logging.getLogger(__name__)
+
+# Deterministic negative synthetic user IDs never collide with positive Telegram user IDs.
+_synthetic_to_v7: dict[int, dict[str, Any]] = {}
+_recorded_pass_keys: set[tuple[str, str]] = set()
+_MAX_RECORDED_KEYS = 4096
+
+
+def v7_synthetic_user_id(v7_user_id: str) -> int:
+    digest = hashlib.blake2b(str(v7_user_id).encode("utf-8"), digest_size=6).hexdigest()
+    return -(int(digest, 16) + 10_000)
+
+
+def is_v7_synthetic_user(user_id: int) -> bool:
+    return int(user_id) < 0 and int(user_id) in _synthetic_to_v7
+
+
+def get_v7_binding(user_id: int) -> dict[str, Any] | None:
+    return _synthetic_to_v7.get(int(user_id))
+
+
+def normalize_profile_filter(raw: dict[str, Any] | None, *, default_all: bool = False) -> dict[str, list[str]]:
+    """Normalize a v7 profile aircraft filter into canonical categories/custom/disabled lists."""
+    src = raw if isinstance(raw, dict) else {}
+    valid_cats = set(AIRCRAFT_CATEGORIES.keys())
+
+    raw_cats = src.get("selected_categories")
+    if not isinstance(raw_cats, list):
+        raw_cats = src.get("categories") if isinstance(src.get("categories"), list) else []
+    selected_categories: list[str] = []
+    seen_cats: set[str] = set()
+    for item in raw_cats:
+        name = str(item or "").strip()
+        if name in valid_cats and name not in seen_cats:
+            selected_categories.append(name)
+            seen_cats.add(name)
+
+    raw_custom = src.get("custom_aircraft")
+    if not isinstance(raw_custom, list):
+        raw_custom = []
+    custom_aircraft: list[str] = []
+    seen_custom: set[str] = set()
+    for item in raw_custom:
+        code = str(item or "").strip().upper()
+        if validate_icao_code(code) and code not in seen_custom:
+            custom_aircraft.append(code)
+            seen_custom.add(code)
+
+    raw_disabled = src.get("disabled_types")
+    if not isinstance(raw_disabled, list):
+        raw_disabled = []
+    disabled_types: list[str] = []
+    seen_disabled: set[str] = set()
+    for item in raw_disabled:
+        code = str(item or "").strip().upper()
+        if validate_icao_code(code) and code not in seen_disabled:
+            disabled_types.append(code)
+            seen_disabled.add(code)
+
+    if "All Aircraft" in seen_cats:
+        selected_categories = ["All Aircraft"]
+    elif default_all and not selected_categories and not custom_aircraft:
+        selected_categories = ["All Aircraft"]
+
+    return {
+        "selected_categories": selected_categories,
+        "custom_aircraft": custom_aircraft,
+        "disabled_types": disabled_types,
+    }
+
+
+def load_active_v7_monitor_users(db: V7Database = v7_db) -> list[dict[str, Any]]:
+    """Return active v7 profiles formatted for the deterministic monitor worker."""
+    try:
+        if not db.path.is_file():
+            return []
+        rows = db.fetch_all(
+            """
+            SELECT p.id AS profile_id, p.user_id, p.name AS profile_name,
+                   p.latitude, p.longitude, p.radius_km,
+                   p.min_alt_ft, p.max_alt_ft, p.min_elevation_deg,
+                   p.filter_json, p.rules_json, p.notifications_enabled, p.updated_at,
+                   u.username, u.timezone,
+                   (SELECT COUNT(*) FROM push_subscriptions ps WHERE ps.user_id = u.id AND ps.is_active = 1) AS active_push_count,
+                   (SELECT COUNT(*) FROM legacy_telegram_links tg WHERE tg.user_id = u.id AND tg.enabled = 1) AS active_tg_count,
+                   (SELECT COALESCE(ds.enabled, 0) FROM daily_summary_settings ds WHERE ds.user_id = u.id) AS summary_enabled
+            FROM user_profiles p
+            JOIN users u ON u.id = p.user_id
+            WHERE u.is_suspended = 0
+              AND p.is_active = 1
+              AND p.notifications_enabled = 1
+              AND p.latitude IS NOT NULL
+              AND p.longitude IS NOT NULL
+            """
+        )
+    except Exception:
+        logger.debug("v7_live_bridge_load_skipped", exc_info=True)
+        return []
+
+    out: list[dict[str, Any]] = []
+    active_uids: set[int] = set()
+    for row in rows:
+        has_channel = (
+            int(row.get("active_push_count") or 0) > 0
+            or int(row.get("active_tg_count") or 0) > 0
+            or int(row.get("summary_enabled") or 0) > 0
+        )
+        if not has_channel:
+            continue
+        try:
+            raw_filter = json.loads(row.get("filter_json") or "{}")
+        except Exception:
+            raw_filter = {}
+        flt = normalize_profile_filter(raw_filter, default_all=True)
+        if not flt["selected_categories"] and not flt["custom_aircraft"]:
+            continue
+
+        v7_uid = str(row["user_id"])
+        synth_uid = v7_synthetic_user_id(v7_uid)
+        active_uids.add(synth_uid)
+        _synthetic_to_v7[synth_uid] = {
+            "v7_user_id": v7_uid,
+            "profile_id": str(row["profile_id"]),
+            "profile_name": str(row["profile_name"] or "Default"),
+            "min_alt_ft": row.get("min_alt_ft"),
+            "max_alt_ft": row.get("max_alt_ft"),
+            "min_elevation_deg": row.get("min_elevation_deg"),
+        }
+
+        rev = str(row.get("updated_at") or "v7")
+        out.append(
+            {
+                "user_id": synth_uid,
+                "v7_user_id": v7_uid,
+                "location": {
+                    "user_id": synth_uid,
+                    "latitude": float(row["latitude"]),
+                    "longitude": float(row["longitude"]),
+                    "radius_km": float(row.get("radius_km") or 15.0),
+                    "config_revision": rev,
+                },
+                "preferences": {
+                    "user_id": synth_uid,
+                    "active_profile_id": str(row["profile_id"]),
+                    "selected_categories": flt["selected_categories"],
+                    "custom_aircraft": flt["custom_aircraft"],
+                    "disabled_types": flt["disabled_types"],
+                    "min_alt_ft": row.get("min_alt_ft"),
+                    "max_alt_ft": row.get("max_alt_ft"),
+                    "min_elevation_deg": row.get("min_elevation_deg"),
+                    "config_revision": rev,
+                },
+            }
+        )
+
+    # Prune bindings for removed/deactivated v7 profiles
+    for existing_uid in list(_synthetic_to_v7):
+        if existing_uid not in active_uids:
+            _synthetic_to_v7.pop(existing_uid, None)
+
+    return out
+
+
+def _fmt_eta(seconds: float | None) -> str:
+    if seconds is None:
+        return "now"
+    s = max(0, int(round(seconds)))
+    return f"{s // 60:02d}:{s % 60:02d}"
+
+
+def _stage_title(stage: str, callsign: str, ac_type: str) -> str:
+    ident = f"{callsign} · {ac_type}" if callsign else ac_type
+    return {
+        "prepare": f"Approaching: {ident}",
+        "camera_ready": f"Camera Ready: {ident}",
+        "photo_now": f"Overhead Now: {ident}",
+        "passed": f"Passed: {ident}",
+        "cancelled": f"Pass Cancelled: {ident}",
+    }.get(stage, f"Plane Alert: {ident}")
+
+
+def _infer_category(aircraft_type: str) -> str:
+    code = (aircraft_type or "").upper().strip()
+    if not code:
+        return ""
+    for cat, codes in AIRCRAFT_CATEGORIES.items():
+        if cat == "All Aircraft":
+            continue
+        if any(code.startswith(c) for c in codes):
+            return cat
+    return ""
+
+
+async def dispatch_v7_approach_notification(
+    synthetic_user_id: int,
+    aircraft: Any,
+    prediction: Any,
+    stage: str,
+    notification_id: str,
+    message_id: int | None = None,
+    *,
+    db: V7Database = v7_db,
+) -> int | None:
+    """Deliver a deterministic approach/pass alert to a v7 user via Web Push + optional Legacy Telegram."""
+    binding = get_v7_binding(synthetic_user_id)
+    if not binding:
+        return None
+
+    v7_user_id = str(binding["v7_user_id"])
+    callsign = str(getattr(aircraft, "callsign", "") or "").strip().upper()
+    ac_type = str(getattr(aircraft, "aircraft_type", "") or getattr(aircraft, "display_type", "") or "Aircraft").strip().upper()
+    icao_hex = str(getattr(aircraft, "icao24", "") or "").strip().upper()
+    alt_m = getattr(aircraft, "altitude", None)
+    alt_ft = int(round(float(alt_m) * 3.28084)) if alt_m is not None else None
+    gs_kt = int(round(float(aircraft.ground_speed))) if getattr(aircraft, "ground_speed", None) is not None else None
+    cpa_km = getattr(prediction, "projected_closest_km", None)
+    eta_s = getattr(prediction, "time_to_cpa_s", None)
+
+    parts: list[str] = []
+    if cpa_km is not None:
+        parts.append(f"CPA {float(cpa_km):.1f} km")
+    if stage in {"prepare", "camera_ready", "photo_now"} and eta_s is not None:
+        parts.append(f"ETA {_fmt_eta(float(eta_s))}")
+    if alt_ft is not None:
+        parts.append(f"{alt_ft:,} ft")
+    if gs_kt is not None:
+        parts.append(f"{gs_kt} kt")
+    parts.append(f"Profile: {binding['profile_name']}")
+
+    title = _stage_title(stage, callsign, ac_type)
+    body = " · ".join(parts)
+
+    # Record spotted pass into v7 SQLite (once per notification_id) so Flight Feed & Daily AI Summary stay live
+    cat = _infer_category(ac_type)
+    rarity_score: int | None = None
+    rarity_reasons: list[str] = []
+    pass_key = (v7_user_id, notification_id or f"{icao_hex}:{stage}")
+    if stage in {"prepare", "camera_ready", "photo_now", "passed"} and pass_key not in _recorded_pass_keys:
+        try:
+            if len(_recorded_pass_keys) >= _MAX_RECORDED_KEYS:
+                _recorded_pass_keys.clear()
+            _recorded_pass_keys.add(pass_key)
+            max_elev = None
+            if alt_m is not None and cpa_km is not None and cpa_km > 0:
+                max_elev = round(math.degrees(math.atan2(max(0.0, float(alt_m)), float(cpa_km) * 1000.0)), 1)
+            rec = record_spotted_pass(
+                user_id=v7_user_id,
+                icao_hex=icao_hex or "000000",
+                callsign=callsign,
+                registration=str(getattr(aircraft, "registration", "") or ""),
+                aircraft_type=ac_type,
+                operator=str(getattr(aircraft, "operator", "") or ""),
+                category=cat,
+                is_military=(cat == "Military"),
+                is_gov=(cat == "Government"),
+                cpa_km=float(cpa_km) if cpa_km is not None else None,
+                min_alt_ft=alt_ft,
+                max_elevation_deg=max_elev,
+                profile_id=binding.get("profile_id"),
+                db=db,
+            )
+            if isinstance(rec, dict):
+                rarity_score = rec.get("rarity_score")
+                rarity_reasons = list(rec.get("rarity_reasons") or [])
+        except Exception:
+            logger.debug("v7_record_spotted_pass_failed user=%s", v7_user_id, exc_info=True)
+
+    payload = FlightAlertPayload(
+        title=title,
+        body=body,
+        kind="flight_alert",
+        callsign=callsign,
+        icao_hex=icao_hex,
+        aircraft_type=ac_type,
+        registration=str(getattr(aircraft, "registration", "") or ""),
+        category=cat,
+        state=str(getattr(prediction, "state", "") or stage),
+        confidence=str(getattr(prediction, "confidence", "") or ""),
+        eta_seconds=float(eta_s) if eta_s is not None else None,
+        cpa_km=float(cpa_km) if cpa_km is not None else None,
+        altitude_ft=alt_ft,
+        rarity_score=rarity_score,
+        rarity_reasons=rarity_reasons,
+        url="/app",
+        adsb_url=f"https://globe.adsb.fi/?icao={icao_hex.lower()}" if icao_hex else "",
+        tag=f"plane-pass-{icao_hex or notification_id}",
+        urgency="high" if stage in {"camera_ready", "photo_now"} else "normal",
+        extra={"stage": stage, "notification_id": notification_id},
+    )
+    try:
+        res = await notification_dispatcher.dispatch_to_user(v7_user_id, payload)
+        delivered = bool(res.get("ok"))
+    except Exception:
+        logger.debug("v7_push_dispatch_failed user=%s", v7_user_id, exc_info=True)
+        delivered = False
+
+    if delivered:
+        return int(message_id) if message_id is not None else (abs(hash(notification_id or icao_hex)) % 2_000_000_000 + 1)
+    return int(message_id) if message_id is not None else None

@@ -169,6 +169,14 @@ async def _get_active_users() -> list[dict]:
         if loc and prefs:
             _queue_observer_elevation(int(uid), loc)
             out.append({"user_id": uid, "location": loc, "preferences": prefs})
+    try:
+        from app.v7.live_bridge import load_active_v7_monitor_users
+
+        for v7_user in load_active_v7_monitor_users():
+            _queue_observer_elevation(int(v7_user["user_id"]), v7_user["location"])
+            out.append(v7_user)
+    except Exception:
+        logger.debug("v7_active_users_merge_skipped", exc_info=True)
     return out
 
 
@@ -521,8 +529,15 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
     config_key = hashlib.sha256(json.dumps({"location": {k: loc.get(k) for k in ("latitude", "longitude", "radius_km")},
         "profile": prefs.get("active_profile_id"), "filter": {k: v for k, v in prefs.items() if k not in {"_id", "updated_at", "created_at"}}}, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
+    disabled_upper = {str(t).upper().strip() for t in (prefs.get("disabled_types") or []) if str(t).strip()}
+    min_alt_ft = prefs.get("min_alt_ft")
+    max_alt_ft = prefs.get("max_alt_ft")
+    min_elev_deg = prefs.get("min_elevation_deg")
+
     for ac in aircraft_list:
         typ = (ac.aircraft_type or "").upper().strip()
+        if typ and typ in disabled_upper:
+            continue
         if not ac.has_position:
             if typ and any(typ.startswith(p) for p in prefixes):
                 record_missing_coverage_diagnostic(
@@ -535,9 +550,21 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
             continue
         if not typ or not any(typ.startswith(p) for p in prefixes):
             continue
+        ac_alt = getattr(ac, "altitude", None)
+        if ac_alt is not None and (min_alt_ft is not None or max_alt_ft is not None):
+            alt_ft = float(ac_alt) * 3.28084
+            if min_alt_ft is not None and alt_ft < float(min_alt_ft):
+                continue
+            if max_alt_ft is not None and alt_ft > float(max_alt_ft):
+                continue
         current = haversine(lat, lon, ac.latitude, ac.longitude)
         if current > radius + 120:
             continue
+        if min_elev_deg is not None and ac_alt is not None and current > 0:
+            import math as _math
+            est_elev = _math.degrees(_math.atan2(max(0.0, float(ac_alt)), max(0.05, min(current, radius)) * 1000.0))
+            if est_elev < float(min_elev_deg):
+                continue
         hist = _history.get(ac.icao24)
         try:
             with phase("prediction"):

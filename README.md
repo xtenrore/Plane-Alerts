@@ -4,11 +4,17 @@ Plane Alerts is an aircraft spotting alert platform with native **Android, iPhon
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v7.0.0**
+**Current code version: Plane Alerts v7.1.0**
 
 **Current prediction version: `5.3-3d-proximity-age-aware`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Legacy Telegram: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v7.1.0 — ScrollCraft & Mobile Scrolling Fixes, Per-Profile Plane Alert Selection & Live Web Push Monitor Bridge
+
+- Fixes ScrollCraft runtime mounting (`window.ScrollCraft.mount`), Tailwind v4 CSS layering, desktop sticky/horizontal pan geometry, and mobile Dashboard CSS grid horizontal overflow (`min-w-0`) so both desktop and iPhone/Android viewports scroll smoothly with zero clipping.
+- Adds the per-profile **"Which Planes You Want Alerted"** editor directly below Location Selection in `Locations & Profiles` (one-click presets, all 9 canonical aircraft categories with ICAO badges, custom & excluded ICAO chips, altitude/elevation bounds) and wires `app/v7/live_bridge.py` directly into the live ADS-B monitor for real native Web Push alerts and Flight Feed pass recording.
+- See [release notes](docs/releases/v7.1.0.md).
 
 ## v7.0.0 — Native Android/iPhone Web Push PWA, Unified TypeScript GUI, Daily AI Rarity Summaries, Zero-Port-Forwarding Relay & Combined Admin
 
