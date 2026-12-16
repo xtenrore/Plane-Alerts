@@ -121,13 +121,22 @@ async def test_storage_runtime_v48_and_cadence_guard_include_v7_users_without_te
     assert cat_compiled.evaluate(c17, 15.0).matched is False
     assert cat_compiled.evaluate(b738, 15.0).matched is False
 
-    # Verify StorageRuntimeV48._load_active_users merges v7 users when legacy users collection is empty
+    # Verify StorageRuntimeV48._load_active_users AND storage_guard_v48._load_active_users_coherent
+    # both merge v7 users even when legacy users collection is empty!
     runtime = StorageRuntimeV48()
     with patch("app.v7.live_bridge.load_active_v7_monitor_users", return_value=v7_users):
         loaded = await runtime._load_active_users(legacy_db)
     assert synth_uid in loaded
     assert loaded[synth_uid]["v7_user_id"] == uid
     assert loaded[synth_uid]["admin_control"] == {}
+
+    from app.worker import storage_guard_v48
+
+    with patch("app.v7.live_bridge.load_active_v7_monitor_users", return_value=v7_users):
+        coherent_loaded = await storage_guard_v48._load_active_users_coherent(legacy_db)
+    assert synth_uid in coherent_loaded
+    assert coherent_loaded[synth_uid]["v7_user_id"] == uid
+    assert coherent_loaded[synth_uid]["admin_control"] == {}
 
     # Verify cadence_guard_v423._get_active_users_batched also merges v7 users when legacy users is empty
     from app.worker import cadence_guard_v423

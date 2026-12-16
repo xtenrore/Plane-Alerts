@@ -4,7 +4,11 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-VERSION = "7.2.0"
+VERSION = "7.3.0"
+# v7.3.0: Fixed `storage_guard_v48._load_active_users_coherent()` monkey-patch so live
+# production 5-second ADS-B cycles always merge active v7 Web Push profiles alongside (or
+# independently of) legacy Telegram users, completing end-to-end live Web Push alerts &
+# `spotted_passes` recording.
 # v7.2.0: Exhaustive end-to-end playtest bug-fix release — viewport-fixed ToastBanner &
 # per-button inline saving/saved feedback across Dashboard & Admin (fixing silent bottom
 # Save buttons in Mail/Rarity Summary, Profiles, and Email), v4.8/v4.23 live monitor

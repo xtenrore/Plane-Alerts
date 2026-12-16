@@ -2,6 +2,10 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v7.3.0 — Production `storage_guard_v48` Coherent Loader Bridge for Live v7 Web Push Polling
+
+- **Coherent Loader v7 Merge (`app/worker/storage_guard_v48.py`, `tests/test_v7_full_ui_and_api_regressions.py`):** Merged `load_active_v7_monitor_users()` inside `_load_active_users_coherent()` (the runtime hook installed by `install_storage_guard_v48()` on startup) even when zero legacy Telegram users exist, ensuring every active v7 Web Push profile is actively polled in live 5-second `v4_cycle` passes. Details: `docs/releases/v7.3.0.md`.
+
 ## v7.2.0 — Full End-to-End Playtest Bug Fixes, Viewport-Fixed Save Feedback & Live v7 Monitor Pipeline Fix
 
 - **Viewport-Fixed Toasts & Instant Per-Button Save Feedback (`frontend/src/components/base/ui-primitives.tsx`, `frontend/src/pages/dashboard-page.tsx`, `frontend/src/pages/admin-page.tsx`, `frontend/src/components/application/push-guide-modal.tsx`):** Replaced off-screen top-of-page toast bars with a fixed bottom-right `ToastBanner` (with proper timeout cleanup), added per-button loading/inline `"Saved"` badges beside `Save Daily Schedule`, `Save Rarity Rules`, `Save Plane Alerts`, and `Save Encrypted Email Provider`, added inline feedback inside `<dialog>` modals, added `Use Browser TZ` + IANA timezone suggestions + `novelty_window_days` slider, and switched Dashboard/Admin loaders to `Promise.allSettled`.

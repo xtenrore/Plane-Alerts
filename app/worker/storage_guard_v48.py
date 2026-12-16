@@ -63,92 +63,100 @@ async def _load_active_users_coherent(db: Any) -> dict[int, dict[str, Any]]:
         ids.append(uid)
         controls[uid] = dict(row.get("admin_controls") or {})
         active_profile_ids[uid] = str(row.get("active_profile_id") or "")
-    if not ids:
-        return {}
-
-    locations: dict[int, dict[str, Any]] = {}
-    preferences: dict[int, dict[str, Any]] = {}
-    async for row in db["locations"].find({"user_id": {"$in": ids}}):
-        locations[int(row["user_id"])] = row
-    async for row in db["preferences"].find({"user_id": {"$in": ids}}):
-        preferences[int(row["user_id"])] = row
-
     out: dict[int, dict[str, Any]] = {}
-    for uid in ids:
-        loc = locations.get(uid)
-        prefs = preferences.get(uid)
-        coherent = bool(
-            loc
-            and prefs
-            and loc.get("config_revision")
-            and loc.get("config_revision") == prefs.get("config_revision")
-        )
-        if coherent:
-            out[uid] = {
-                "user_id": uid,
-                "location": loc,
-                "preferences": prefs,
-                "admin_control": controls.get(uid, {}),
-            }
-            continue
+    if ids:
+        locations: dict[int, dict[str, Any]] = {}
+        preferences: dict[int, dict[str, Any]] = {}
+        async for row in db["locations"].find({"user_id": {"$in": ids}}):
+            locations[int(row["user_id"])] = row
+        async for row in db["preferences"].find({"user_id": {"$in": ids}}):
+            preferences[int(row["user_id"])] = row
 
-        previous = storage_runtime._users.get(uid)  # noqa: SLF001 - same-runtime safety guard
-        if previous is not None:
-            preserved = deepcopy(previous)
-            preserved["admin_control"] = controls.get(uid, {})
-            out[uid] = preserved
-            logger.warning(
-                "storage_v48_config_generation_incomplete user=%s action=preserve_lkg",
-                uid,
+        for uid in ids:
+            loc = locations.get(uid)
+            prefs = preferences.get(uid)
+            coherent = bool(
+                loc
+                and prefs
+                and loc.get("config_revision")
+                and loc.get("config_revision") == prefs.get("config_revision")
             )
-            continue
+            if coherent:
+                out[uid] = {
+                    "user_id": uid,
+                    "location": loc,
+                    "preferences": prefs,
+                    "admin_control": controls.get(uid, {}),
+                }
+                continue
 
-        profile_id = active_profile_ids.get(uid, "")
-        if not profile_id:
-            logger.warning(
-                "storage_v48_config_generation_incomplete user=%s action=cold_skip reason=no_active_profile",
-                uid,
-            )
-            continue
-
-        try:
-            profile = await db["profiles"].find_one({"user_id": uid, "profile_id": profile_id})
-            if not profile:
+            previous = storage_runtime._users.get(uid)  # noqa: SLF001 - same-runtime safety guard
+            if previous is not None:
+                preserved = deepcopy(previous)
+                preserved["admin_control"] = controls.get(uid, {})
+                out[uid] = preserved
                 logger.warning(
-                    "storage_v48_config_generation_incomplete user=%s action=cold_skip reason=profile_missing",
+                    "storage_v48_config_generation_incomplete user=%s action=preserve_lkg",
                     uid,
                 )
                 continue
-            from app import alert_profiles
 
-            await alert_profiles.materialize_profile(profile)
-            repaired_loc = await db["locations"].find_one({"user_id": uid})
-            repaired_prefs = await db["preferences"].find_one({"user_id": uid})
-            if (
-                repaired_loc
-                and repaired_prefs
-                and repaired_loc.get("config_revision")
-                and repaired_loc.get("config_revision") == repaired_prefs.get("config_revision")
-            ):
-                out[uid] = {
-                    "user_id": uid,
-                    "location": repaired_loc,
-                    "preferences": repaired_prefs,
-                    "admin_control": controls.get(uid, {}),
-                }
+            profile_id = active_profile_ids.get(uid, "")
+            if not profile_id:
                 logger.warning(
-                    "storage_v48_config_generation_repaired user=%s profile=%s",
+                    "storage_v48_config_generation_incomplete user=%s action=cold_skip reason=no_active_profile",
                     uid,
-                    profile_id,
                 )
-            else:
-                logger.error("storage_v48_config_generation_repair_unverified user=%s", uid)
-        except Exception as exc:
-            logger.warning(
-                "storage_v48_config_generation_repair_failed user=%s error=%s",
-                uid,
-                type(exc).__name__,
-            )
+                continue
+
+            try:
+                profile = await db["profiles"].find_one({"user_id": uid, "profile_id": profile_id})
+                if not profile:
+                    logger.warning(
+                        "storage_v48_config_generation_incomplete user=%s action=cold_skip reason=profile_missing",
+                        uid,
+                    )
+                    continue
+                from app import alert_profiles
+
+                await alert_profiles.materialize_profile(profile)
+                repaired_loc = await db["locations"].find_one({"user_id": uid})
+                repaired_prefs = await db["preferences"].find_one({"user_id": uid})
+                if (
+                    repaired_loc
+                    and repaired_prefs
+                    and repaired_loc.get("config_revision")
+                    and repaired_loc.get("config_revision") == repaired_prefs.get("config_revision")
+                ):
+                    out[uid] = {
+                        "user_id": uid,
+                        "location": repaired_loc,
+                        "preferences": repaired_prefs,
+                        "admin_control": controls.get(uid, {}),
+                    }
+                    logger.warning(
+                        "storage_v48_config_generation_repaired user=%s profile=%s",
+                        uid,
+                        profile_id,
+                    )
+                else:
+                    logger.error("storage_v48_config_generation_repair_unverified user=%s", uid)
+            except Exception as exc:
+                logger.warning(
+                    "storage_v48_config_generation_repair_failed user=%s error=%s",
+                    uid,
+                    type(exc).__name__,
+                )
+
+    try:
+        from app.v7.live_bridge import load_active_v7_monitor_users
+
+        for v7_user in load_active_v7_monitor_users():
+            v7_uid = int(v7_user["user_id"])
+            v7_user.setdefault("admin_control", {})
+            out[v7_uid] = v7_user
+    except Exception:
+        logger.debug("storage_v48_coherent_v7_users_merge_skipped", exc_info=True)
     return out
 
 

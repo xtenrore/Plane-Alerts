@@ -4,11 +4,16 @@ Plane Alerts is an aircraft spotting alert platform with native **Android, iPhon
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v7.2.0**
+**Current code version: Plane Alerts v7.3.0**
 
 **Current prediction version: `5.3-3d-proximity-age-aware`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Legacy Telegram: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v7.3.0 — Production `storage_guard_v48` Coherent Loader Bridge for Live v7 Web Push Polling
+
+- Fixes `storage_guard_v48._load_active_users_coherent()` (installed at production startup) to merge active v7 Web Push profiles alongside or independently of legacy Telegram users so live 5-second `v4_cycle` monitoring, native overhead Web Push alerts, and `spotted_passes` recording run continuously for every active v7 profile.
+- See [release notes](docs/releases/v7.3.0.md).
 
 ## v7.2.0 — Full End-to-End Playtest Bug Fixes, Viewport-Fixed Save Feedback & Live v7 Monitor Pipeline Fix
 
