@@ -364,7 +364,7 @@ async def dispatch_v7_approach_notification(
     )
     try:
         res = await notification_dispatcher.dispatch_to_user(v7_user_id, payload)
-        delivered = bool(res.get("ok"))
+        delivered = int(res.get("total_delivered") or 0) > 0 or bool(res.get("ok"))
     except Exception:
         logger.debug("v7_push_dispatch_failed user=%s", v7_user_id, exc_info=True)
         delivered = False

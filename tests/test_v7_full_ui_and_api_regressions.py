@@ -364,13 +364,22 @@ async def test_live_v7_webpush_fires_strictly_once_per_aircraft_pass_with_short_
     )
     pred = SimpleNamespace(projected_closest_km=2.4, time_to_cpa_s=95.0, state="Approaching", confidence="High")
 
+    # Exercise the REAL NotificationDispatcher return shape (total_delivered + ok), NOT a mocked dict!
+    from app.v7.channels.base import ChannelResult
+    from app.v7.channels.dispatcher import NotificationDispatcher
+
     sent_payloads = []
 
-    async def _fake_dispatch(_uid: str, payload):
-        sent_payloads.append(payload)
-        return {"ok": True}
+    class _FakePushChannel:
+        name = "webpush"
 
-    with patch("app.v7.live_bridge.notification_dispatcher.dispatch_to_user", side_effect=_fake_dispatch):
+        async def send_to_user(self, _uid: str, payload, *, target_subscription_id=None):
+            sent_payloads.append(payload)
+            return ChannelResult(channel="webpush", attempted=1, delivered=1)
+
+    real_dispatcher = NotificationDispatcher(channels=[_FakePushChannel()])
+
+    with patch("app.v7.live_bridge.notification_dispatcher", real_dispatcher):
         # 1. Initial alert -> MUST fire exactly 1 crisp push with short TTL=60, high urgency, renotify=False
         msg_id = await live_bridge.dispatch_v7_approach_notification(
             synth_uid, ac, pred, "camera_ready", "nid-thy5dt", None, db=v7_test_db
