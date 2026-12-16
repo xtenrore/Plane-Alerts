@@ -4,7 +4,12 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-VERSION = "7.4.0"
+VERSION = "7.5.0"
+# v7.5.0: Strictly Apple APNs & Android/Chrome Web Push compliant live alerts — sends
+# exactly ONE push per aircraft pass (suppresses Telegram 5s countdown editMessageText
+# spam & passed/cancelled pushes + 10-minute per-aircraft cooldown), sets short 60s TTL
+# with high urgency to prevent stale delayed pushes, concise lock-screen titles, and
+# defaults `renotify: false` + `timestamp` in `sw.js` (v2 cache).
 # v7.4.0: Fixed Apple iOS/Safari Web Push `HTTP 400 BadWebPushTopic` (omitting optional
 # `Topic` header on `push.apple.com` endpoints and trimming `len % 4 == 1` base64url
 # topics on non-Apple endpoints), and prevented HTTP 400 request errors from ever

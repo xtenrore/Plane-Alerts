@@ -342,3 +342,61 @@ async def test_apple_webpush_omits_topic_and_400_never_deactivates_subscription(
     assert out_410["status"] == "expired"
     row_after_410 = db.fetch_one("SELECT is_active FROM push_subscriptions WHERE id = 'sub_ios'")
     assert row_after_410 is not None and int(row_after_410["is_active"]) == 0
+
+
+@pytest.mark.asyncio
+async def test_live_v7_webpush_fires_strictly_once_per_aircraft_pass_with_short_ttl(tmp_path: Path):
+    """Telegram 5s live-countdown edits (message_id!=None) and passed/cancelled stages must NEVER spam Web Push."""
+    from app.v7 import live_bridge
+
+    v7_test_db = V7Database(tmp_path / "v7_once_per_pass.db")
+    v7_test_db.initialize()
+    uid = _seed_v7_user_with_profile(v7_test_db, categories=["All Aircraft"], disabled=[])
+    live_bridge._dispatched_push_keys.clear()
+    live_bridge._dispatched_icao_cooldown.clear()
+    live_bridge._recorded_pass_keys.clear()
+    load_active_v7_monitor_users(db=v7_test_db)
+    synth_uid = v7_synthetic_user_id(uid)
+
+    ac = NormalizedAircraft(
+        icao24="4baa0d", callsign="THY5DT", aircraft_type="A320",
+        latitude=41.05, longitude=28.95, altitude=2400.0, ground_speed=260.0, heading=180.0,
+    )
+    pred = SimpleNamespace(projected_closest_km=2.4, time_to_cpa_s=95.0, state="Approaching", confidence="High")
+
+    sent_payloads = []
+
+    async def _fake_dispatch(_uid: str, payload):
+        sent_payloads.append(payload)
+        return {"ok": True}
+
+    with patch("app.v7.live_bridge.notification_dispatcher.dispatch_to_user", side_effect=_fake_dispatch):
+        # 1. Initial alert -> MUST fire exactly 1 crisp push with short TTL=60, high urgency, renotify=False
+        msg_id = await live_bridge.dispatch_v7_approach_notification(
+            synth_uid, ac, pred, "camera_ready", "nid-thy5dt", None, db=v7_test_db
+        )
+        assert msg_id is not None
+        assert len(sent_payloads) == 1
+        assert sent_payloads[0].ttl_seconds == 60
+        assert sent_payloads[0].urgency == "high"
+        assert sent_payloads[0].renotify is False
+
+        # 2. Next 10 live countdown edits (message_id != None) across camera_ready/photo_now/passed -> ZERO extra pushes!
+        for stage in ("camera_ready", "camera_ready", "photo_now", "photo_now", "passed", "cancelled"):
+            ret = await live_bridge.dispatch_v7_approach_notification(
+                synth_uid, ac, pred, stage, "nid-thy5dt", msg_id, db=v7_test_db
+            )
+            assert ret == msg_id
+        assert len(sent_payloads) == 1
+
+        # 3. Even if a fresh notification_id arrives for the same aircraft within cooldown -> ZERO duplicate push!
+        ret2 = await live_bridge.dispatch_v7_approach_notification(
+            synth_uid, ac, pred, "photo_now", "nid-thy5dt-2", None, db=v7_test_db
+        )
+        assert ret2 is not None
+        assert len(sent_payloads) == 1
+
+    # 4. Verify compiled sw.js defaults renotify to false (not hardcoded true)
+    sw_text = (Path(__file__).resolve().parents[1] / "app" / "v7" / "static_dist" / "sw.js").read_text(encoding="utf-8")
+    assert "renotify: payload.renotify === true" in sw_text
+    assert "renotify: true," not in sw_text

@@ -28,11 +28,14 @@ class FlightAlertPayload:
     adsb_url: str = ""
     tag: str = ""
     urgency: str = "high"  # very-low | low | normal | high
-    ttl_seconds: int = 300
+    ttl_seconds: int = 90
+    renotify: bool = False
     actions: list[dict[str, str]] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
 
     def to_webpush_json(self) -> dict[str, Any]:
+        import time as _time
+
         default_actions = self.actions or (
             [
                 {"action": "view", "title": "View Flight"},
@@ -47,6 +50,8 @@ class FlightAlertPayload:
             "body": self.body[:280],
             "url": self.url or "/",
             "tag": self.tag or (f"pa-{self.icao_hex}" if self.icao_hex else f"pa-{self.kind}"),
+            "renotify": bool(self.renotify),
+            "timestamp_ms": int(_time.time() * 1000),
             "icon": "/icons/icon-192.png",
             "badge": "/icons/badge-72.png",
             "actions": default_actions,

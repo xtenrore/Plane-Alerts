@@ -4,11 +4,17 @@ Plane Alerts is an aircraft spotting alert platform with native **Android, iPhon
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v7.4.0**
+**Current code version: Plane Alerts v7.5.0**
 
 **Current prediction version: `5.3-3d-proximity-age-aware`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Legacy Telegram: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v7.5.0 — Apple & Android Web Push Compliance (1 Alert Per Pass, 60s TTL & `renotify: false`)
+
+- Enforces strictly **one** native Web Push notification per aircraft pass in `app/v7/live_bridge.py` (ignoring Telegram's 5-second `editMessageText` live-countdown updates and `passed`/`cancelled` chatter, backed by a 10-minute per-aircraft cooldown).
+- Sets short `TTL: 60s` + `Urgency: high` on live flight alerts (preventing stale delayed lock-screen notifications when phones wake up), shortens lock-screen titles for iPhone/Android/Watch, and updates `sw.js` (`v2`) to default `renotify: false` with event `timestamp`.
+- See [release notes](docs/releases/v7.5.0.md).
 
 ## v7.4.0 — Apple iOS/Safari Web Push `BadWebPushTopic` Fix & Subscription Auto-Disable Protection
 
