@@ -4,7 +4,13 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-VERSION = "6.8.0"
+VERSION = "7.0.0"
+# v7.0.0: Native Android & iPhone Web Push PWA (no Telegram required; Telegram becomes
+# opt-in Legacy), TypeScript/React + Untitled UI unified GUI, Scrollcraft landing & live
+# Top Local Hosters Leaderboard, relational SQLite + Argon2id + AES-256-GCM SecretVault,
+# 6-digit email verification + pluggable Resend/SMTP/Brevo/CF email, per-user Rarity &
+# AI Daily Summary, zero-port-forwarding LAN-to-Cloud WS relay, supercharged searchable
+# Admin + combined Legacy Telegram Owner Dashboard, and private age-encrypted Owner DR.
 # v6.5.0: 12 Prediction Lab root-cause fixes (sentinel/ingestion/freshness, trajectory,
 # airport arrival, terrain, weather AGL, camera); model PREDICTION_VERSION unchanged.
 OPERATIONAL_ROLLBACK_SHA = "1a7a88a733952cb30940503d7aa20672887b3c38"

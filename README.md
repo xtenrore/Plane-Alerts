@@ -1,14 +1,20 @@
 # Plane Alerts
 
-Plane Alerts is a Telegram-based aircraft spotting alert system. It combines live ADS-B observations with deterministic trajectory, closest-point-of-approach (CPA), ETA, confidence and destination/path validation so alerts are based on whether an aircraft is physically expected to pass the observer rather than simple proximity or a temporary heading.
+Plane Alerts is an aircraft spotting alert platform with native **Android, iPhone, and Desktop Web Push notifications** (plus opt-in Legacy Telegram). It combines live ADS-B observations with deterministic trajectory, closest-point-of-approach (CPA), ETA, confidence and destination/path validation so alerts are based on whether an aircraft is physically expected to pass the observer rather than simple proximity or a temporary heading.
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v6.8.0**
+**Current code version: Plane Alerts v7.0.0**
 
 **Current prediction version: `5.3-3d-proximity-age-aware`**
 
-Telegram: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Legacy Telegram: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v7.0.0 — Native Android/iPhone Web Push PWA, Unified TypeScript GUI, Daily AI Rarity Summaries, Zero-Port-Forwarding Relay & Combined Admin
+
+- Adds native Android, iPhone (iOS 16.4+ Safari Home Screen PWA), and Desktop push notifications using RFC 8291/8292 W3C Web Push (`app/v7/channels/webpush.py`) with zero Telegram requirement and an interactive **"Help — how do I do this?" / "Guide me through"** browser onboarding modal; Telegram (`@PlaneSpotterXYZBot`) remains available as an opt-in Legacy channel.
+- Ships a prebuilt TypeScript + React 19 + Tailwind v4 + Untitled UI PWA (`frontend/` → `app/v7/static_dist/`) featuring the Scrollcraft radar landing page, live **Top Local Hosters Leaderboard**, relational SQLite storage with Argon2id + AES-256-GCM SecretVault, 6-digit email verification, per-user Rarity Engine + local-time Daily AI Summaries, pluggable Resend/SMTP/Brevo/Cloudflare email (with user-selectable own SMTP vs. provided free email), zero-port-forwarding LAN-to-Cloud WebSocket node relay (`0.0.0.0:8000` with `--terminal` & `--browser-setup` and Static DHCP IP guidance), and a supercharged searchable Admin + Combined Legacy Telegram Owner Dashboard.
+- See [release notes](docs/releases/v7.0.0.md).
 
 ## v6.8.0 — ADSB.lol Cloud-Streamed Route History & Trajectory Branching Oracle
 

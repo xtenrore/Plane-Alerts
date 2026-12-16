@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Iterable
@@ -185,6 +186,15 @@ def _value_matches(value: Any, condition: Any) -> bool:
             elif op == "$not":
                 if _value_matches(value, wanted):
                     return False
+            elif op == "$regex":
+                if value is _MISSING or value is None:
+                    return False
+                opts = str(condition.get("$options") or "")
+                flags = re.IGNORECASE if "i" in opts else 0
+                if not re.search(str(wanted), str(value), flags):
+                    return False
+            elif op == "$options":
+                continue
             else:
                 raise NotImplementedError(f"SQLite backend does not support query operator {op}")
         return True

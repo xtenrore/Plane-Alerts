@@ -60,3 +60,8 @@ backup/
 .pytest_cache/
 .coverage
 htmlcov/
+
+# Frontend build dependencies (prebuilt static_dist is committed for zero-Node community runtime)
+node_modules/
+frontend/node_modules/
+*.tsbuildinfo

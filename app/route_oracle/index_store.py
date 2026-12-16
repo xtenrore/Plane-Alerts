@@ -223,6 +223,7 @@ class RouteIndexStore:
         *,
         release: DiscoveredRelease | None = None,
         trace_count: int = 0,
+        reference_utc: datetime | None = None,
     ) -> dict[str, Any]:
         """Atomically persist all FlightLegs for `utc_date` into `days/YYYY-MM-DD.sqlite3`."""
         target_day = date.fromisoformat(utc_date)
@@ -425,7 +426,7 @@ class RouteIndexStore:
             finally:
                 mconn.close()
 
-        evicted = self.enforce_retention_and_cap()
+        evicted = self.enforce_retention_and_cap(reference_utc=reference_utc)
         return {
             "utc_date": utc_date,
             "leg_count": leg_count,

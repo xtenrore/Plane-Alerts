@@ -23,6 +23,13 @@ from app.admin.auth import DelegatedAdminMiddleware
 from app.admin.routes import router as admin_router
 from app.admin.v36_routes import router as admin_v36_router
 from app.admin.ai_ops_routes_v63 import ai_ops_scheduler_loop, router as ai_ops_router
+from app.v7.daily_summary import daily_summary_scheduler_loop
+from app.v7.db import v7_db
+from app.v7.email.manager import email_manager
+from app.v7.frontend_routes import frontend_router, has_built_frontend, serve_spa_index
+from app.v7.relay_client import community_relay_client
+from app.v7.router import router as v7_router
+from app.v7.verification_dispatcher import register_email_sender
 from app.aircraft.api_keys import opensky_key_manager
 from app.aircraft.providers import close_http_client
 from app.bot.handlers import register_handlers
@@ -102,6 +109,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     configure_secure_logging()
     logger.info("Initializing Plane Alerts v%s reliability runtime...", VERSION)
+    try:
+        await v7_db.ainit()
+        email_manager.ensure_default_providers()
+        register_email_sender(email_manager.send_auth_code_callback)
+    except Exception as exc:
+        logger.warning("v7 relational SQLite initialization deferred: %s", exc)
 
     db_reconnect_task: asyncio.Task | None = None
     monitor_task: asyncio.Task | None = None
@@ -203,6 +216,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     ai_ops_scheduler_task = asyncio.create_task(ai_ops_scheduler_loop())
     telemetry_task = asyncio.create_task(telemetry_heartbeat_loop(), name="community-telemetry-heartbeat")
+    daily_summary_task = asyncio.create_task(daily_summary_scheduler_loop(), name="v7-daily-summary-scheduler")
+    relay_client_task = asyncio.create_task(community_relay_client.run_forever(), name="v7-community-relay-client")
 
     yield
 
@@ -216,10 +231,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as exc:
             logger.warning("Error stopping Telegram app: %s", exc)
 
-    for task in (monitor_task, sentinel_task, db_reconnect_task, ai_ops_scheduler_task, telemetry_task):
+    for task in (monitor_task, sentinel_task, db_reconnect_task, ai_ops_scheduler_task, telemetry_task, daily_summary_task, relay_client_task):
         if task and not task.done():
             task.cancel()
-    for task in (monitor_task, sentinel_task, db_reconnect_task, ai_ops_scheduler_task, telemetry_task):
+    for task in (monitor_task, sentinel_task, db_reconnect_task, ai_ops_scheduler_task, telemetry_task, daily_summary_task, relay_client_task):
         if task:
             try:
                 await task
@@ -258,6 +273,8 @@ app.add_middleware(DelegatedAdminMiddleware)
 app.include_router(admin_router, prefix="/admin", tags=["admin"])
 app.include_router(admin_v36_router, prefix="/admin", tags=["admin-v3.6"])
 app.include_router(ai_ops_router)
+app.include_router(v7_router)
+app.include_router(frontend_router)
 
 
 @app.get("/next60-ui", response_class=HTMLResponse)
@@ -309,7 +326,10 @@ async def next60_api(request: Request) -> Response:
 
 
 @app.api_route("/", methods=["GET", "HEAD"], response_class=Response)
-async def root_health_check() -> Response:
+async def root_health_check(request: Request) -> Response:
+    accept = (request.headers.get("accept") or "").lower()
+    if request.method == "GET" and "text/html" in accept and has_built_frontend():
+        return serve_spa_index()
     return Response(content="OK", media_type="text/plain", status_code=status.HTTP_200_OK)
 
 

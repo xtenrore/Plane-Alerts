@@ -358,7 +358,7 @@ def test_ltfm_turn_away_go_around_isolation_and_live_go_around_trigger(tmp_path:
             dest_icao="LTFM",
             icao24=f"4baa0{offset}",
         )
-        store.write_day_partition(d, [leg])
+        store.write_day_partition(d, [leg], reference_utc=now_dt)
 
     # Day 7 had a go-around at 18 km East that climbed straight over the user at 30 km East!
     d7 = (now_dt.date() - timedelta(days=7)).isoformat()
@@ -479,7 +479,7 @@ def test_mixed_branches_hold_until_t_last_and_confirm_after_passing(tmp_path: Pa
             dest_icao="EGLL",
             icao24=f"400a0{offset}",
         )
-        store.write_day_partition(d, [leg])
+        store.write_day_partition(d, [leg], reference_utc=now_dt)
 
     engine = RouteOracleEngine(store, airport_lookup=lambda *_: None)
 
@@ -557,7 +557,7 @@ def test_rolling_365d_cross_year_waterfall_and_od_corridor_fallback(tmp_path: Pa
             dest_icao="EDDM",
             icao24=f"3c660{days_ago % 10}",
         )
-        store.write_day_partition(d, [leg])
+        store.write_day_partition(d, [leg], reference_utc=now_dt)
 
     engine = RouteOracleEngine(store, airport_lookup=lambda *_: None)
     ac_lat, ac_lon = destination_point(start_lat, start_lon, 90.0, 6.0)
@@ -739,7 +739,7 @@ def test_next60_curved_projection_and_settings_cli_roundtrip(tmp_path: Path):
             gs_kt=280.0,
             icao24=f"4baa5{offset}",
         )
-        store.write_day_partition(d, [leg])
+        store.write_day_partition(d, [leg], reference_utc=now_dt)
 
     engine = RouteOracleEngine(store, airport_lookup=lambda *_: None)
     ac_lat, ac_lon = destination_point(start_lat, start_lon, 90.0, 5.0)

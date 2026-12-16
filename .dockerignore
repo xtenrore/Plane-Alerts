@@ -8,3 +8,5 @@ __pycache__
 !.env.example
 *.log
 node_modules
+**/node_modules
+frontend/.vite

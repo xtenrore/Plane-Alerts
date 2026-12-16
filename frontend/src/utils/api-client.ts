@@ -1,0 +1,110 @@
+/**
+ * Typed same-origin API client with automatic CSRF header injection & HTTP-safe clipboard copy.
+ * Never stores passwords or session tokens in localStorage or sessionStorage.
+ */
+
+export class ApiError extends Error {
+  status: number;
+  detail: unknown;
+
+  constructor(status: number, message: string, detail?: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+export function getCookie(name: string): string {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = document.cookie.match(new RegExp(`(?:^|; )${escaped}=([^;]*)`));
+  return match ? decodeURIComponent(match[1]) : "";
+}
+
+async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+  const isMutating = method !== "GET" && method !== "HEAD";
+  if (isMutating) {
+    const csrf = getCookie("pa_v7_csrf");
+    if (csrf) {
+      headers["X-CSRF-Token"] = csrf;
+    }
+    if (body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+  }
+
+  const resp = await fetch(url, {
+    method,
+    credentials: "include",
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+
+  const contentType = resp.headers.get("content-type") || "";
+  const data = contentType.includes("application/json")
+    ? await resp.json().catch(() => ({}))
+    : await resp.text().catch(() => "");
+
+  if (!resp.ok) {
+    let msg = `Request failed (HTTP ${resp.status})`;
+    if (data && typeof data === "object" && "detail" in data) {
+      const det = (data as { detail: unknown }).detail;
+      if (typeof det === "string") {
+        msg = det;
+      } else if (det && typeof det === "object" && "message" in det) {
+        msg = String((det as { message: unknown }).message);
+      }
+    }
+    throw new ApiError(resp.status, msg, data && typeof data === "object" ? (data as { detail?: unknown }).detail : data);
+  }
+  return data as T;
+}
+
+export const apiGet = <T>(url: string) => request<T>("GET", url);
+export const apiPost = <T>(url: string, body?: unknown) => request<T>("POST", url, body);
+export const apiPatch = <T>(url: string, body?: unknown) => request<T>("PATCH", url, body);
+export const apiDelete = <T>(url: string) => request<T>("DELETE", url);
+
+/**
+ * Copy text reliably on BOTH HTTPS (navigator.clipboard) AND non-HTTPS LAN/Tailscale HTTP origins.
+ */
+export async function copyToClipboard(text: string): Promise<boolean> {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand fallback
+    }
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "true");
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    ta.style.top = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export function urlBase64ToUint8Array(base64String: string): Uint8Array {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
