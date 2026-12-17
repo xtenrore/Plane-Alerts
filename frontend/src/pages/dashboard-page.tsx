@@ -8,6 +8,7 @@ import {
   Compass03,
   FilterLines,
   HelpCircle,
+  InfoCircle,
   LogOut01,
   Mail01,
   MarkerPin01,
@@ -26,6 +27,7 @@ import { apiDelete, apiGet, apiPatch, apiPost, urlBase64ToUint8Array } from "@/u
 import { useAuth } from "@/providers/auth-context";
 import { Badge, Button, Card, ToastBanner, ToggleSwitch } from "@/components/base/ui-primitives";
 import { PushGuideModal } from "@/components/application/push-guide-modal";
+import { PlaneInfoData, PlaneInfoDrawer, PlaneLinks } from "@/components/application/plane-info-drawer";
 
 type TabId = "overview" | "profiles" | "push" | "summary" | "nodes" | "email";
 
@@ -175,13 +177,48 @@ interface PassRow {
   id: string;
   icao_hex: string;
   callsign: string;
+  registration?: string;
   aircraft_type: string;
+  operator?: string;
   category: string;
   cpa_km: number | null;
   min_alt_ft: number | null;
+  max_elevation_deg?: number | null;
   rarity_score: number;
   rarity_reasons: string[];
   spotted_at_utc: string;
+  links?: PlaneLinks;
+}
+
+interface Next60Row {
+  id: string;
+  callsign: string;
+  icao_hex: string;
+  aircraft_type: string;
+  registration: string;
+  operator: string;
+  category: string;
+  minutes: number;
+  eta_seconds: number;
+  bucket: "0–15" | "15–30" | "30–60";
+  closest_km: number | null;
+  altitude_ft: number | null;
+  ground_speed_kt: number | null;
+  heading_deg: number | null;
+  confidence: string;
+  source: string;
+  source_detail: string;
+  stage: string;
+  history_days: number;
+  predicted_cpa_at: string;
+  links?: PlaneLinks;
+}
+
+interface Next60Response {
+  generated_at: string;
+  profile: { id: string; name: string; latitude: number; longitude: number; radius_km: number } | null;
+  rows: Next60Row[];
+  count: number;
 }
 
 interface NodeRow {
@@ -243,6 +280,15 @@ export function DashboardPage() {
   const [summaryCfg, setSummaryCfg] = useState<SummaryConfig | null>(null);
   const [summaryHistory, setSummaryHistory] = useState<SummaryArchiveRow[]>([]);
   const [passes, setPasses] = useState<PassRow[]>([]);
+  const [next60, setNext60] = useState<Next60Response | null>(null);
+  const [next60Loading, setNext60Loading] = useState(false);
+  const [next60Bucket, setNext60Bucket] = useState<"all" | "0–15" | "15–30" | "30–60">("all");
+  const [selectedPlane, setSelectedPlane] = useState<PlaneInfoData | null>(null);
+  const [planeDrawerOpen, setPlaneDrawerOpen] = useState(false);
+  const [planeDrawerLoading, setPlaneDrawerLoading] = useState(false);
+  const [planeDrawerError, setPlaneDrawerError] = useState("");
+  const planeFetchSeqRef = useRef(0);
+  const lastDeepLinkKeyRef = useRef("");
   const [nodes, setNodes] = useState<NodeRow[]>([]);
   const [emailProvs, setEmailProvs] = useState<UserEmailProvRow[]>([]);
   const [hostedFrom, setHostedFrom] = useState("planealerts-summary@mail.xtenrore.com");
@@ -333,6 +379,84 @@ export function DashboardPage() {
     setFilterAlertsEnabled(Boolean(prof.notifications_enabled));
   }, []);
 
+  const loadNext60 = useCallback(async () => {
+    setNext60Loading(true);
+    try {
+      const res = await apiGet<Next60Response>("/api/v7/me/next60");
+      setNext60(res);
+    } catch {
+      // keep previous next60 snapshot on transient poll errors
+    } finally {
+      setNext60Loading(false);
+    }
+  }, []);
+
+  const openPlaneInfo = useCallback(async (seed: PlaneInfoData) => {
+    const seq = ++planeFetchSeqRef.current;
+    setSelectedPlane(seed);
+    setPlaneDrawerOpen(true);
+    setPlaneDrawerError("");
+
+    const qp = new URLSearchParams();
+    if (seed.pass_id) qp.set("pass_id", seed.pass_id);
+    if (seed.icao_hex) qp.set("icao_hex", seed.icao_hex);
+    if (seed.callsign && seed.callsign !== "Unknown") qp.set("callsign", seed.callsign);
+    if (!qp.toString()) {
+      setPlaneDrawerLoading(false);
+      return;
+    }
+
+    setPlaneDrawerLoading(true);
+    try {
+      const res = await apiGet<{ plane: PlaneInfoData; found_in_db: boolean; is_live: boolean }>(
+        `/api/v7/me/plane-info?${qp.toString()}`
+      );
+      if (planeFetchSeqRef.current !== seq) return;
+      const p = res.plane;
+      setSelectedPlane({
+        ...seed,
+        ...p,
+        callsign: p.callsign && p.callsign !== "Unknown" ? p.callsign : seed.callsign,
+        aircraft_type: p.aircraft_type && p.aircraft_type !== "Unknown" ? p.aircraft_type : seed.aircraft_type,
+        registration: p.registration || seed.registration,
+        operator: p.operator || seed.operator,
+        category: p.category && p.category !== "Commercial" ? p.category : seed.category || p.category,
+        cpa_km: p.cpa_km ?? seed.cpa_km,
+        eta_seconds: p.eta_seconds ?? seed.eta_seconds,
+        altitude_ft: p.altitude_ft ?? seed.altitude_ft ?? seed.min_alt_ft,
+        ground_speed_kt: p.ground_speed_kt ?? seed.ground_speed_kt,
+        heading_deg: p.heading_deg ?? seed.heading_deg,
+        source: seed.source || p.source,
+        source_detail: seed.source_detail || p.source_detail,
+        confidence: p.confidence || seed.confidence,
+        links: p.links || seed.links,
+      });
+    } catch {
+      if (planeFetchSeqRef.current !== seq) return;
+      setPlaneDrawerError("Showing cached flight details — live telemetry could not be refreshed right now.");
+    } finally {
+      if (planeFetchSeqRef.current === seq) {
+        setPlaneDrawerLoading(false);
+      }
+    }
+  }, []);
+
+  const closePlaneDrawer = useCallback(() => {
+    setPlaneDrawerOpen(false);
+    if (
+      searchParams.has("plane") ||
+      searchParams.has("pass_id") ||
+      searchParams.has("icao") ||
+      searchParams.has("callsign")
+    ) {
+      const next = new URLSearchParams(searchParams);
+      for (const k of ["plane", "pass_id", "icao", "callsign", "type", "reg", "cpa", "alt", "gs", "eta"]) {
+        next.delete(k);
+      }
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
   const loadAll = useCallback(async () => {
     setDataLoading(true);
     setDataError("");
@@ -346,9 +470,10 @@ export function DashboardPage() {
       apiGet<{ items: PassRow[] }>("/api/v7/me/passes?limit=25"),
       apiGet<{ nodes: NodeRow[] }>("/api/v7/nodes"),
       apiGet<{ providers: UserEmailProvRow[]; hosted_default_from: string }>("/api/v7/me/email-providers"),
+      apiGet<Next60Response>("/api/v7/me/next60"),
     ]);
 
-    const [pR, subR, tgR, rR, sR, hR, passR, nR, eR] = results;
+    const [pR, subR, tgR, rR, sR, hR, passR, nR, eR, n60R] = results;
 
     if (pR.status === "fulfilled") {
       const pRes = pR.value;
@@ -393,6 +518,9 @@ export function DashboardPage() {
       setEmailProvs(eR.value.providers || []);
       setHostedFrom(eR.value.hosted_default_from || "planealerts-summary@mail.xtenrore.com");
     }
+    if (n60R.status === "fulfilled") {
+      setNext60(n60R.value);
+    }
 
     const failures = results.filter((r) => r.status === "rejected");
     if (failures.length === results.length) {
@@ -403,11 +531,95 @@ export function DashboardPage() {
 
   useEffect(() => {
     if (!loading && !user) {
-      navigate("/auth", { replace: true });
+      const fullDest = `${location.pathname}${location.search || ""}`;
+      const authTarget =
+        location.search && fullDest.startsWith("/app")
+          ? `/auth?next=${encodeURIComponent(fullDest)}`
+          : "/auth";
+      navigate(authTarget, { replace: true });
     } else if (user) {
       void loadAll();
     }
-  }, [loading, user, navigate, loadAll]);
+  }, [loading, user, navigate, loadAll, location.pathname, location.search]);
+
+  // Auto-refresh Next 60 every 45s while viewing Flight Feed
+  useEffect(() => {
+    if (!user || tab !== "overview") return;
+    const id = window.setInterval(() => {
+      void loadNext60();
+    }, 45000);
+    return () => window.clearInterval(id);
+  }, [user, tab, loadNext60]);
+
+  // Open Plane Info drawer automatically when arriving from a Web Push notification click
+  useEffect(() => {
+    if (!user) return;
+    const hasPlaneTrigger =
+      searchParams.get("plane") === "1" ||
+      Boolean(searchParams.get("pass_id")) ||
+      (Boolean(searchParams.get("icao")) && !searchParams.get("feedback"));
+    if (!hasPlaneTrigger) {
+      lastDeepLinkKeyRef.current = "";
+      return;
+    }
+    const key = searchParams.toString();
+    if (lastDeepLinkKeyRef.current === key) return;
+    lastDeepLinkKeyRef.current = key;
+
+    const passId = searchParams.get("pass_id") || "";
+    const icao = (searchParams.get("icao") || "").toUpperCase();
+    const callsign = (searchParams.get("callsign") || icao || "Aircraft").toUpperCase();
+    const type = (searchParams.get("type") || "").toUpperCase();
+    const reg = (searchParams.get("reg") || "").toUpperCase();
+    const cpaRaw = searchParams.get("cpa");
+    const altRaw = searchParams.get("alt");
+    const gsRaw = searchParams.get("gs");
+    const etaRaw = searchParams.get("eta");
+
+    void openPlaneInfo({
+      pass_id: passId || undefined,
+      icao_hex: icao || undefined,
+      callsign,
+      aircraft_type: type || undefined,
+      registration: reg || undefined,
+      cpa_km: cpaRaw !== null && !Number.isNaN(Number(cpaRaw)) ? Number(cpaRaw) : null,
+      altitude_ft: altRaw !== null && !Number.isNaN(Number(altRaw)) ? Number(altRaw) : null,
+      ground_speed_kt: gsRaw !== null && !Number.isNaN(Number(gsRaw)) ? Number(gsRaw) : null,
+      eta_seconds: etaRaw !== null && !Number.isNaN(Number(etaRaw)) ? Number(etaRaw) : null,
+      is_live: etaRaw !== null,
+      stage: "spotted",
+    });
+  }, [user, searchParams, openPlaneInfo]);
+
+  // Also handle Service Worker postMessage when clicking a push notification with app already open
+  useEffect(() => {
+    if (!user || !("serviceWorker" in navigator)) return;
+    const onMessage = (event: MessageEvent) => {
+      const msg = event.data;
+      if (!msg || msg.type !== "OPEN_PLANE_INFO") return;
+      const d = msg.data || {};
+      const callsign = String(d.callsign || d.icao_hex || "Aircraft").toUpperCase();
+      setTab("overview");
+      void openPlaneInfo({
+        pass_id: d.pass_id ? String(d.pass_id) : undefined,
+        icao_hex: d.icao_hex ? String(d.icao_hex).toUpperCase() : undefined,
+        callsign,
+        aircraft_type: d.aircraft_type ? String(d.aircraft_type).toUpperCase() : undefined,
+        registration: d.registration ? String(d.registration).toUpperCase() : undefined,
+        operator: d.operator ? String(d.operator) : undefined,
+        cpa_km: typeof d.cpa_km === "number" ? d.cpa_km : null,
+        altitude_ft: typeof d.altitude_ft === "number" ? d.altitude_ft : null,
+        ground_speed_kt: typeof d.ground_speed_kt === "number" ? d.ground_speed_kt : null,
+        eta_seconds: typeof d.eta_seconds === "number" ? d.eta_seconds : null,
+        rarity_score: typeof d.rarity_score === "number" ? d.rarity_score : null,
+        rarity_reasons: Array.isArray(d.rarity_reasons) ? d.rarity_reasons : undefined,
+        is_live: true,
+        stage: d.stage ? String(d.stage) : "live",
+      });
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker.removeEventListener("message", onMessage);
+  }, [user, openPlaneInfo]);
 
   const switchTab = (next: TabId) => {
     setTab(next);
@@ -887,6 +1099,152 @@ export function DashboardPage() {
                 </Card>
               </div>
 
+              {/* Next 60 Minutes — Planes Expected to Pass */}
+              <Card data-pa-next60-card="true">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="font-display text-lg font-bold">Next 60 Minutes</h2>
+                      <Badge tone="brand">{next60?.count ?? 0} expected</Badge>
+                      {next60?.profile ? (
+                        <Badge tone="neutral">{next60.profile.name} · {next60.profile.radius_km} km</Badge>
+                      ) : null}
+                    </div>
+                    <p className="mt-0.5 text-xs text-[#9cb3cc]">
+                      Live approaches, departures, inbound corridors, and learned route patterns expected to pass your horizon.
+                    </p>
+                  </div>
+                  <Button variant="secondary" size="sm" disabled={next60Loading} onClick={() => void loadNext60()}>
+                    <RefreshCw01 className={`size-3.5 ${next60Loading ? "animate-spin" : ""}`} aria-hidden="true" />
+                    {next60Loading ? "Updating..." : "Refresh"}
+                  </Button>
+                </div>
+
+                {/* Horizon filter pills */}
+                <div className="mt-4 flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: "all", label: "All (0–60m)" },
+                      { id: "0–15", label: "0–15 min" },
+                      { id: "15–30", label: "15–30 min" },
+                      { id: "30–60", label: "30–60 min" },
+                    ] as const
+                  ).map((b) => {
+                    const count =
+                      b.id === "all"
+                        ? (next60?.rows || []).length
+                        : (next60?.rows || []).filter((r) => r.bucket === b.id).length;
+                    const active = next60Bucket === b.id;
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => setNext60Bucket(b.id)}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                          active
+                            ? "border-[#38bdf8]/50 bg-[#38bdf8]/15 text-[#eef4fb]"
+                            : "border-[#223452] bg-[#0c1527] text-[#9cb3cc] hover:border-[#38bdf8]/30 hover:text-[#eef4fb]"
+                        }`}
+                      >
+                        <span>{b.label}</span>
+                        <span className="font-mono text-[11px] opacity-80">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {!next60?.profile ? (
+                  <div className="mt-4 rounded-xl border border-dashed border-[#243754] p-6 text-center text-sm text-[#9cb3cc]">
+                    Set a spotting location under <strong>Locations &amp; Profiles</strong> to see planes expected in the next 60 minutes.
+                  </div>
+                ) : (next60.rows || []).filter((r) => next60Bucket === "all" || r.bucket === next60Bucket).length === 0 ? (
+                  <div className="mt-4 rounded-xl border border-dashed border-[#243754] p-6 text-center text-sm text-[#9cb3cc]">
+                    No planes projected in this window right now. Live approaches and regional inbound flights appear automatically as they enter your corridor.
+                  </div>
+                ) : (
+                  <div className="mt-4 space-y-2.5">
+                    {(next60.rows || [])
+                      .filter((r) => next60Bucket === "all" || r.bucket === next60Bucket)
+                      .map((r) => {
+                        const isLive = r.source === "live";
+                        const dotCls = isLive
+                          ? "bg-emerald-400"
+                          : r.source === "route_oracle" || r.source === "departure" || r.source === "arrival"
+                          ? "bg-[#38bdf8]"
+                          : "bg-amber-400";
+                        return (
+                          <div
+                            key={r.id}
+                            data-pa-next60-row={r.callsign}
+                            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1d2e4a] bg-[#0b1426] px-3.5 py-3 transition-colors hover:border-[#2e4870]"
+                          >
+                            <div className="flex min-w-0 items-center gap-3">
+                              <div className="flex w-14 shrink-0 flex-col items-center justify-center rounded-lg border border-[#1f3354] bg-[#0f1d35] py-1.5 text-center">
+                                <span className="font-mono text-sm font-bold text-[#38bdf8]">{r.minutes}m</span>
+                                <span className="text-[10px] text-[#8ea7c4] uppercase">{r.minutes > 30 ? "win" : "ETA"}</span>
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-mono font-semibold text-[#eef4fb]">{r.callsign}</span>
+                                  {r.aircraft_type && r.aircraft_type !== "Aircraft" ? (
+                                    <Badge tone="neutral">{r.aircraft_type}</Badge>
+                                  ) : null}
+                                  <Badge tone={r.confidence === "High" ? "success" : r.confidence === "Medium" ? "brand" : "warning"}>
+                                    {r.confidence}
+                                  </Badge>
+                                </div>
+                                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#8ea7c4]">
+                                  <span className="inline-flex items-center gap-1.5">
+                                    <span className={`size-2 rounded-full ${dotCls}`} aria-hidden="true" />
+                                    {isLive ? r.stage || "Live trajectory" : r.source_detail || r.source.replace(/_/g, " ")}
+                                  </span>
+                                  {r.closest_km !== null ? (
+                                    <span className="font-mono text-[#bfd0e4]">· {r.closest_km.toFixed(1)} km CPA</span>
+                                  ) : null}
+                                  {r.altitude_ft !== null ? (
+                                    <span className="font-mono text-[#bfd0e4]">· {r.altitude_ft.toLocaleString()} ft</span>
+                                  ) : null}
+                                </div>
+                              </div>
+                            </div>
+
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              aria-label={`Open plane info for ${r.callsign}`}
+                              onClick={() =>
+                                void openPlaneInfo({
+                                  icao_hex: r.icao_hex,
+                                  callsign: r.callsign,
+                                  aircraft_type: r.aircraft_type,
+                                  registration: r.registration,
+                                  operator: r.operator,
+                                  category: r.category,
+                                  is_live: isLive,
+                                  stage: r.stage || (isLive ? "live" : "forecast"),
+                                  confidence: r.confidence,
+                                  source: r.source,
+                                  source_detail: r.source_detail,
+                                  cpa_km: r.closest_km,
+                                  eta_seconds: r.eta_seconds,
+                                  altitude_ft: r.altitude_ft,
+                                  ground_speed_kt: r.ground_speed_kt,
+                                  heading_deg: r.heading_deg,
+                                  predicted_cpa_at: r.predicted_cpa_at,
+                                  links: r.links,
+                                })
+                              }
+                            >
+                              <InfoCircle className="size-3.5 text-[#38bdf8]" aria-hidden="true" />
+                              Plane Info
+                            </Button>
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
+              </Card>
+
               <Card>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
@@ -904,11 +1262,15 @@ export function DashboardPage() {
                     No passes recorded yet. Add your location under <strong>Locations &amp; Profiles</strong> or pair your local ADS-B node to start tracking overhead aircraft.
                   </div>
                 ) : (
-                  <div className="mt-4 divide-y divide-[#1a2940]">
+                  <div className="mt-4 space-y-2.5">
                     {passes.map((p) => (
-                      <div key={p.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                        <div>
-                          <div className="flex items-center gap-2">
+                      <div
+                        key={p.id}
+                        data-pa-pass-row={p.callsign || p.icao_hex}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1a2940] bg-[#0b1426]/80 px-3.5 py-3 transition-colors hover:border-[#2c456b]"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono font-semibold text-[#eef4fb]">{p.callsign || p.icao_hex}</span>
                             <Badge tone="neutral">{p.aircraft_type || "UNK"}</Badge>
                             <Badge tone={p.rarity_score >= 75 ? "warning" : p.rarity_score >= 55 ? "brand" : "neutral"}>
@@ -919,9 +1281,39 @@ export function DashboardPage() {
                             {(p.rarity_reasons || []).join(" · ") || p.category}
                           </div>
                         </div>
-                        <div className="text-right font-mono text-xs text-[#9cb3cc]">
-                          {p.cpa_km !== null ? `${p.cpa_km.toFixed(1)} km CPA` : "—"}
-                          {p.min_alt_ft !== null ? ` · ${p.min_alt_ft.toLocaleString()} ft` : ""}
+                        <div className="flex items-center gap-3">
+                          <div className="text-right font-mono text-xs text-[#9cb3cc]">
+                            {p.cpa_km !== null ? `${p.cpa_km.toFixed(1)} km CPA` : "—"}
+                            {p.min_alt_ft !== null ? ` · ${p.min_alt_ft.toLocaleString()} ft` : ""}
+                          </div>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            aria-label={`Open plane info for ${p.callsign || p.icao_hex}`}
+                            onClick={() =>
+                              void openPlaneInfo({
+                                pass_id: p.id,
+                                icao_hex: p.icao_hex,
+                                callsign: p.callsign || p.icao_hex,
+                                aircraft_type: p.aircraft_type,
+                                registration: p.registration,
+                                operator: p.operator,
+                                category: p.category,
+                                cpa_km: p.cpa_km,
+                                min_alt_ft: p.min_alt_ft,
+                                altitude_ft: p.min_alt_ft,
+                                max_elevation_deg: p.max_elevation_deg,
+                                rarity_score: p.rarity_score,
+                                rarity_reasons: p.rarity_reasons,
+                                spotted_at_utc: p.spotted_at_utc,
+                                stage: "spotted",
+                                links: p.links,
+                              })
+                            }
+                          >
+                            <InfoCircle className="size-3.5 text-[#38bdf8]" aria-hidden="true" />
+                            Plane Info
+                          </Button>
                         </div>
                       </div>
                     ))}
@@ -2041,6 +2433,15 @@ export function DashboardPage() {
           ) : null}
         </main>
       </div>
+
+      <PlaneInfoDrawer
+        open={planeDrawerOpen}
+        plane={selectedPlane}
+        loading={planeDrawerLoading}
+        error={planeDrawerError}
+        onClose={closePlaneDrawer}
+        onRefresh={selectedPlane ? () => void openPlaneInfo(selectedPlane) : undefined}
+      />
 
       <PushGuideModal
         open={guideOpen}

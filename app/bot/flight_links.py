@@ -10,6 +10,7 @@ import re
 from urllib.parse import quote
 
 ADSB_FI_GLOBE_URL = "https://globe.adsb.fi"
+ADSB_LOL_GLOBE_URL = "https://globe.adsb.lol"
 FLIGHTRADAR24_BASE_URL = "https://www.flightradar24.com"
 FLIGHTRADAR24_DATA_URL = f"{FLIGHTRADAR24_BASE_URL}/data"
 
@@ -44,12 +45,33 @@ def adsb_fi_url(*, callsign: str | None = None, icao24: str | None = None) -> st
     return None
 
 
-def flightradar24_url(*, callsign: str | None = None, icao24: str | None = None) -> str | None:
-    """Legacy FR24 helper retained for direct reference; v6.1 UI uses `adsb_fi_url`."""
+def adsb_lol_url(*, callsign: str | None = None, icao24: str | None = None) -> str | None:
+    """Build an unfiltered `globe.adsb.lol` web tracking URL for an aircraft."""
+    clean_icao = _clean_icao24(icao24)
+    if clean_icao:
+        return f"{ADSB_LOL_GLOBE_URL}/?icao={clean_icao}"
+    clean_callsign = _clean_callsign(callsign)
+    if clean_callsign:
+        if re.fullmatch(r"[0-9A-F]{6}", clean_callsign):
+            return f"{ADSB_LOL_GLOBE_URL}/?icao={clean_callsign.lower()}"
+        return f"{ADSB_LOL_GLOBE_URL}/?find_callsign={quote(clean_callsign, safe='')}"
+    return None
+
+
+def flightradar24_url(
+    *,
+    callsign: str | None = None,
+    icao24: str | None = None,
+    registration: str | None = None,
+) -> str | None:
+    """Build a Flightradar24 Universal Link (opens the FR24 mobile app directly to the flight, or web on desktop)."""
     clean_icao = _clean_icao24(icao24)
     clean_callsign = _clean_callsign(callsign)
     if clean_callsign and clean_callsign.lower() != clean_icao:
         return f"{FLIGHTRADAR24_BASE_URL}/{quote(clean_callsign, safe='')}"
+    clean_reg = re.sub(r"[^A-Z0-9-]", "", str(registration or "").strip().upper())[:20]
+    if clean_reg:
+        return f"{FLIGHTRADAR24_DATA_URL}/aircraft/{quote(clean_reg, safe='-')}"
     if clean_icao:
         return FLIGHTRADAR24_DATA_URL
     return None

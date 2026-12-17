@@ -4,11 +4,20 @@ Plane Alerts is an aircraft spotting alert platform with native **Android, iPhon
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v7.6.0**
+**Current code version: Plane Alerts v7.7.0**
 
 **Current prediction version: `5.3-3d-proximity-age-aware`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Legacy Telegram: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v7.7.0 — Interactive Push Plane Info Drawer, Next 60 in Flight Feed, FR24 App / ADSB.fi / ADSB.lol Links & Prediction Lab Fixes
+
+- Clicking any live Web Push notification now opens Plane Alerts directly into the **Plane Info Drawer** (`GET /api/v7/me/plane-info`, `sw.js` `v3`) with full live/spotted telemetry, rarity reasons, a distinct amber/yellow **Open in Flightradar24** app button (FR24 radar icon + external arrow opening the FR24 app via Universal Link), and **ADSB.fi** / **ADSB.lol** web tracking buttons.
+- Adds the **Next 60 Minutes** forecast card (`GET /api/v7/me/next60`, filterable `0–15m` / `15–30m` / `30–60m`) directly to the **Flight Feed** page, with a **Plane Info** button next to every Next 60 and Recent Spotted Pass plane box.
+- Persists and exposes observer terrain `elevation_m` on v7 `user_profiles` (`app/v7/migrations/003_profile_observer_elevation.sql`, `app/v7/live_bridge.py`, `app/v7/user_routes.py`, `app/intelligence/elevation_v51.py`), eliminating `TERRAIN_UNKNOWN_OBSERVER_ELEVATION` and unlocking full 3D CPA & terrain horizon line-of-sight masking for all native Web Push users.
+- Resets stale `observed_closest_km` and `stable_previous_cpa` across prior terminal (`passed`/`cancelled`) encounters in `app/worker/monitor.py` so circling/multi-pass aircraft cannot falsely finalize subsequent passes from an earlier pass's minimum distance.
+- Adds bounded per-source cooldowns and empty-body HTTP `201`/`204` handling in `app/intelligence/route_guard.py` so rate-limited `adsb.lol` endpoints (`429`/empty `201`) short-circuit cleanly without `JSONDecodeError` log storms or lookup latency stalls.
+- See [release notes](docs/releases/v7.7.0.md).
 
 ## v7.6.0 — Fix Live Web Push `NotificationDispatcher` Delivery Ack & 5-Second Repeat Spam
 

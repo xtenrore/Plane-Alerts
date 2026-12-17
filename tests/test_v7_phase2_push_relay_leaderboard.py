@@ -99,7 +99,7 @@ def phase2_env(tmp_path, monkeypatch):
 
 def test_migration_002_and_rfc8291_rfc8292_crypto(phase2_env):
     migrations = [m["version"] for m in v7_db.applied_migrations()]
-    assert migrations == [1, 2]
+    assert migrations[:2] == [1, 2]
 
     # VAPID keypair auto-generated, stored encrypted, and signs verifiable ES256 JWT
     owner: TestClient = phase2_env["owner"]

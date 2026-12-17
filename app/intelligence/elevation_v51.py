@@ -66,6 +66,17 @@ async def resolve_observer_elevation(user_id: int, latitude: float, longitude: f
         elevation = _valid((response.json() or {}).get("elevation"))
         if elevation is None:
             return None
+        if int(user_id) < 0:
+            from app.v7.live_bridge import persist_v7_observer_elevation
+
+            if not persist_v7_observer_elevation(
+                int(user_id),
+                expected_lat,
+                expected_lon,
+                elevation,
+            ):
+                return None
+            return elevation
         result = await locations_col().update_one(
             {
                 "user_id": int(user_id),
