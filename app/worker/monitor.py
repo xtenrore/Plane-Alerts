@@ -643,15 +643,22 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                     )
                     continue
 
+        prior_terminal = bool(old and not old.get("active") and old.get("stage") in {"passed", "cancelled"})
         # Preserve the initially/last-notified CPA separately from latest projected CPA
         # so gradual turns do not silently ratchet the baseline upward and defeat
         # prediction_changed / should_cancel_active_alert!
-        stable_previous_cpa = (
-            (old or {}).get("notified_projected_closest_km")
-            if (old or {}).get("notified_projected_closest_km") is not None
-            else (old or {}).get("projected_closest_km")
-        )
-        prev_obs_closest = (old or {}).get("observed_closest_km")
+        # Never carry observed_closest_km or notified CPA across a prior terminal
+        # ("passed" / "cancelled") encounter into a new pass of the same aircraft.
+        if prior_terminal:
+            stable_previous_cpa = None
+            prev_obs_closest = None
+        else:
+            stable_previous_cpa = (
+                (old or {}).get("notified_projected_closest_km")
+                if (old or {}).get("notified_projected_closest_km") is not None
+                else (old or {}).get("projected_closest_km")
+            )
+            prev_obs_closest = (old or {}).get("observed_closest_km")
         observed_closest = min(float(prev_obs_closest), float(current)) if prev_obs_closest is not None else float(current)
         changed = prediction_changed(stable_previous_cpa, pred.projected_closest_km, radius)
         active = bool(old and old.get("message_id") and old.get("active"))

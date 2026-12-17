@@ -1,7 +1,7 @@
 /* Plane Alerts v7.0 Service Worker — Native iOS PWA, Android & Desktop Web Push */
 "use strict";
 
-const CACHE_NAME = "plane-alerts-v7-shell-v2";
+const CACHE_NAME = "plane-alerts-v7-shell-v3";
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
@@ -59,17 +59,40 @@ self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const data = event.notification.data || {};
   let targetUrl = data.url || "/app";
-  if (event.action === "view" && data.adsb_url) {
-    targetUrl = data.adsb_url;
-  } else if (event.action === "not_helpful" && data.icao_hex) {
+  if (event.action === "not_helpful" && data.icao_hex) {
     targetUrl = `/app?feedback=not_helpful&icao=${encodeURIComponent(data.icao_hex)}`;
+  } else if (
+    !targetUrl.includes("plane=1") &&
+    (data.pass_id || data.icao_hex || data.callsign)
+  ) {
+    const qp = new URLSearchParams({ plane: "1" });
+    if (data.pass_id) qp.set("pass_id", String(data.pass_id));
+    if (data.icao_hex) qp.set("icao", String(data.icao_hex));
+    if (data.callsign) qp.set("callsign", String(data.callsign));
+    if (data.aircraft_type) qp.set("type", String(data.aircraft_type));
+    if (data.registration) qp.set("reg", String(data.registration));
+    if (data.cpa_km !== undefined && data.cpa_km !== null) qp.set("cpa", String(data.cpa_km));
+    if (data.altitude_ft !== undefined && data.altitude_ft !== null) qp.set("alt", String(data.altitude_ft));
+    if (data.ground_speed_kt !== undefined && data.ground_speed_kt !== null) qp.set("gs", String(data.ground_speed_kt));
+    if (data.eta_seconds !== undefined && data.eta_seconds !== null) qp.set("eta", String(Math.round(Number(data.eta_seconds))));
+    targetUrl = `/app?${qp.toString()}`;
   }
 
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
         if ("focus" in client && client.url.startsWith(self.location.origin)) {
-          client.navigate(targetUrl).catch(() => {});
+          try {
+            client.postMessage({ type: "OPEN_PLANE_INFO", url: targetUrl, data });
+          } catch {
+            // ignore postMessage errors
+          }
+          if ("navigate" in client) {
+            return client
+              .navigate(targetUrl)
+              .catch(() => undefined)
+              .then(() => client.focus());
+          }
           return client.focus();
         }
       }

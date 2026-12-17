@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-VERSION = "7.6.0"
+VERSION = "7.7.0"
 # v7.6.0: Strictly Apple APNs & Android/Chrome Web Push compliant live alerts — sends
 # exactly ONE push per aircraft pass (suppresses Telegram 5s countdown editMessageText
 # spam & passed/cancelled pushes + 10-minute per-aircraft cooldown), sets short 60s TTL

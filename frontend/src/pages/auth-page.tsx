@@ -32,7 +32,15 @@ export function AuthPage() {
   const [notice, setNotice] = useState("");
 
   const detectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  const postAuthTargetRef = useRef<string>("/app");
+  const rawNext = params.get("next") || "";
+  const safeNext =
+    rawNext.startsWith("/app") ||
+    rawNext.startsWith("/summaries") ||
+    rawNext.startsWith("/settings") ||
+    rawNext.startsWith("/admin-v7")
+      ? rawNext
+      : "/app";
+  const postAuthTargetRef = useRef<string>(safeNext);
 
   useEffect(() => {
     if (user) {
@@ -77,7 +85,7 @@ export function AuthPage() {
     try {
       await apiPost("/api/v7/auth/login", { identifier, password });
       await refresh();
-      navigate("/app", { replace: true });
+      navigate(postAuthTargetRef.current || "/app", { replace: true });
     } catch (err) {
       if (err instanceof ApiError && err.detail && typeof err.detail === "object") {
         const det = err.detail as { code?: string; email?: string; message?: string };

@@ -121,12 +121,14 @@ export function ToggleSwitch({
 export function Card({
   children,
   className,
-}: {
+  ...rest
+}: React.HTMLAttributes<HTMLDivElement> & {
   children: React.ReactNode;
   className?: string;
 }) {
   return (
     <div
+      {...rest}
       className={twMerge(
         "rounded-2xl border border-[#1e2d45] bg-[#0f172a]/90 p-5 shadow-sm",
         className

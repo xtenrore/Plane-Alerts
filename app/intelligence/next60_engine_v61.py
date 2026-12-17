@@ -759,23 +759,15 @@ async def build_departure_and_arrival_docs(
     return candidates
 
 
-async def build_next60_engine_docs(user_id: int, now: datetime) -> list[dict[str, Any]]:
-    """Run the full v6.1 `/next60` departure + regional arrival + 28-day seasonal pattern engine."""
-    try:
-        db = get_db()
-        loc = await db["locations"].find_one(
-            {"user_id": int(user_id)},
-            {"latitude": 1, "longitude": 1, "radius_km": 1, "_id": 0},
-        )
-        if not loc or loc.get("latitude") is None or loc.get("longitude") is None:
-            return []
-        ulat = float(loc["latitude"])
-        ulon = float(loc["longitude"])
-        radius = float(loc.get("radius_km") or settings.default_radius_km)
-        prefs = await db["preferences"].find_one({"user_id": int(user_id)}) or {}
-    except Exception:
-        return []
-
+async def build_next60_engine_docs_for_location(
+    *,
+    ulat: float,
+    ulon: float,
+    radius: float,
+    prefs: dict[str, Any],
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """Run the full v6.1 `/next60` departure + regional arrival + 28-day seasonal pattern engine for a location."""
     watched_base = set(prefs.get("custom_aircraft", []))
     disabled = set(prefs.get("disabled_types", []))
     for cat in prefs.get("selected_categories", []):
@@ -869,3 +861,28 @@ async def build_next60_engine_docs(user_id: int, now: datetime) -> list[dict[str
     out = list(merged.values())
     out.sort(key=lambda d: d["predicted_cpa_at"])
     return out[:24]
+
+
+async def build_next60_engine_docs(user_id: int, now: datetime) -> list[dict[str, Any]]:
+    """Run the full v6.1 `/next60` departure + regional arrival + 28-day seasonal pattern engine."""
+    try:
+        db = get_db()
+        loc = await db["locations"].find_one(
+            {"user_id": int(user_id)},
+            {"latitude": 1, "longitude": 1, "radius_km": 1, "_id": 0},
+        )
+        if not loc or loc.get("latitude") is None or loc.get("longitude") is None:
+            return []
+        ulat = float(loc["latitude"])
+        ulon = float(loc["longitude"])
+        radius = float(loc.get("radius_km") or settings.default_radius_km)
+        prefs = await db["preferences"].find_one({"user_id": int(user_id)}) or {}
+    except Exception:
+        return []
+    return await build_next60_engine_docs_for_location(
+        ulat=ulat,
+        ulon=ulon,
+        radius=radius,
+        prefs=prefs,
+        now=now,
+    )

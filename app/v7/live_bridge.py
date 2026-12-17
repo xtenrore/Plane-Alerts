@@ -14,11 +14,13 @@ import logging
 import math
 import time
 from typing import Any
+from urllib.parse import urlencode
 
 from app.aircraft.categories import AIRCRAFT_CATEGORIES, validate_icao_code
+from app.bot.flight_links import adsb_fi_url, adsb_lol_url, flightradar24_url
 from app.v7.channels.base import FlightAlertPayload
 from app.v7.channels.dispatcher import notification_dispatcher
-from app.v7.db import V7Database, v7_db
+from app.v7.db import V7Database, utc_now_iso, v7_db
 from app.v7.rarity import record_spotted_pass
 
 logger = logging.getLogger(__name__)
@@ -54,6 +56,52 @@ def invalidate_live_v7_monitor_cache() -> None:
         storage_runtime.invalidate_user_config()
     except Exception:
         logger.debug("v7_storage_runtime_invalidate_skipped", exc_info=True)
+
+
+def persist_v7_observer_elevation(
+    synthetic_user_id: int,
+    expected_lat: float,
+    expected_lon: float,
+    elevation_m: float,
+    *,
+    source: str = "open-meteo-terrain",
+    db: V7Database | None = None,
+) -> bool:
+    """Persist resolved terrain elevation on the active v7 profile with coordinate guard."""
+    target_db = db if db is not None else v7_db
+    binding = get_v7_binding(synthetic_user_id)
+    if not binding:
+        return False
+    profile_id = str(binding.get("profile_id") or "")
+    if not profile_id or not target_db.path.is_file():
+        return False
+    try:
+        updated = target_db.execute(
+            """
+            UPDATE user_profiles
+            SET elevation_m = ?, elevation_source = ?, elevation_updated_at = ?
+            WHERE id = ?
+              AND latitude IS NOT NULL
+              AND longitude IS NOT NULL
+              AND ABS(latitude - ?) <= 1e-6
+              AND ABS(longitude - ?) <= 1e-6
+            """,
+            (
+                float(elevation_m),
+                str(source),
+                utc_now_iso(),
+                profile_id,
+                float(expected_lat),
+                float(expected_lon),
+            ),
+        )
+    except Exception:
+        logger.debug("v7_observer_elevation_persist_failed profile=%s", profile_id, exc_info=True)
+        return False
+    if int(updated or 0) <= 0:
+        return False
+    invalidate_live_v7_monitor_cache()
+    return True
 
 
 def normalize_profile_filter(raw: dict[str, Any] | None, *, default_all: bool = False) -> dict[str, list[str]]:
@@ -114,7 +162,7 @@ def load_active_v7_monitor_users(db: V7Database = v7_db) -> list[dict[str, Any]]
         rows = db.fetch_all(
             """
             SELECT p.id AS profile_id, p.user_id, p.name AS profile_name,
-                   p.latitude, p.longitude, p.radius_km,
+                   p.latitude, p.longitude, p.radius_km, p.elevation_m,
                    p.min_alt_ft, p.max_alt_ft, p.min_elevation_deg,
                    p.filter_json, p.rules_json, p.notifications_enabled, p.updated_at,
                    u.username, u.timezone,
@@ -181,17 +229,23 @@ def load_active_v7_monitor_users(db: V7Database = v7_db) -> list[dict[str, Any]]
             "selected_types": sorted(expanded_selected_types),
             "excluded_types": sorted(disabled_set),
         }
+        loc_payload: dict[str, Any] = {
+            "user_id": synth_uid,
+            "latitude": float(row["latitude"]),
+            "longitude": float(row["longitude"]),
+            "radius_km": float(row.get("radius_km") or 15.0),
+            "config_revision": rev,
+        }
+        if row.get("elevation_m") is not None:
+            try:
+                loc_payload["elevation_m"] = float(row["elevation_m"])
+            except (TypeError, ValueError):
+                pass
         out.append(
             {
                 "user_id": synth_uid,
                 "v7_user_id": v7_uid,
-                "location": {
-                    "user_id": synth_uid,
-                    "latitude": float(row["latitude"]),
-                    "longitude": float(row["longitude"]),
-                    "radius_km": float(row.get("radius_km") or 15.0),
-                    "config_revision": rev,
-                },
+                "location": loc_payload,
                 "preferences": {
                     "user_id": synth_uid,
                     "active_profile_id": str(row["profile_id"]),
@@ -287,8 +341,11 @@ async def dispatch_v7_approach_notification(
 
     # Record spotted pass into v7 SQLite (once per notification_id) so Flight Feed & Daily AI Summary stay live
     cat = _infer_category(ac_type)
+    registration = str(getattr(aircraft, "registration", "") or "").strip().upper()
+    operator = str(getattr(aircraft, "operator", "") or "").strip()
     rarity_score: int | None = None
     rarity_reasons: list[str] = []
+    recorded_pass_id: str = ""
     pass_key = (v7_user_id, notification_id or f"{icao_hex}:{stage}")
     if stage in {"prepare", "camera_ready", "photo_now", "passed"} and pass_key not in _recorded_pass_keys:
         try:
@@ -302,9 +359,9 @@ async def dispatch_v7_approach_notification(
                 user_id=v7_user_id,
                 icao_hex=icao_hex or "000000",
                 callsign=callsign,
-                registration=str(getattr(aircraft, "registration", "") or ""),
+                registration=registration,
                 aircraft_type=ac_type,
-                operator=str(getattr(aircraft, "operator", "") or ""),
+                operator=operator,
                 category=cat,
                 is_military=(cat == "Military"),
                 is_gov=(cat == "Government"),
@@ -315,6 +372,7 @@ async def dispatch_v7_approach_notification(
                 db=db,
             )
             if isinstance(rec, dict):
+                recorded_pass_id = str(rec.get("id") or "")
                 rarity_score = rec.get("rarity_score")
                 rarity_reasons = list(rec.get("rarity_reasons") or [])
         except Exception:
@@ -338,6 +396,31 @@ async def dispatch_v7_approach_notification(
         if last_sent is not None and (now_mono - last_sent) < _PER_AIRCRAFT_PUSH_COOLDOWN_S:
             return abs(hash(notification_id or icao_hex)) % 2_000_000_000 + 1
 
+    deep_link_params: dict[str, str] = {"plane": "1"}
+    if recorded_pass_id:
+        deep_link_params["pass_id"] = recorded_pass_id
+    if icao_hex:
+        deep_link_params["icao"] = icao_hex
+    if callsign:
+        deep_link_params["callsign"] = callsign
+    if ac_type:
+        deep_link_params["type"] = ac_type
+    if registration:
+        deep_link_params["reg"] = registration
+    if cpa_km is not None:
+        deep_link_params["cpa"] = f"{float(cpa_km):.1f}"
+    if alt_ft is not None:
+        deep_link_params["alt"] = str(alt_ft)
+    if gs_kt is not None:
+        deep_link_params["gs"] = str(gs_kt)
+    if eta_s is not None:
+        deep_link_params["eta"] = str(max(0, int(round(float(eta_s)))))
+    plane_deep_link = f"/app?{urlencode(deep_link_params)}"
+
+    fi_url = adsb_fi_url(callsign=callsign, icao24=icao_hex) or ""
+    lol_url = adsb_lol_url(callsign=callsign, icao24=icao_hex) or ""
+    fr24 = flightradar24_url(callsign=callsign, icao24=icao_hex, registration=registration) or ""
+
     payload = FlightAlertPayload(
         title=title,
         body=body,
@@ -345,7 +428,7 @@ async def dispatch_v7_approach_notification(
         callsign=callsign,
         icao_hex=icao_hex,
         aircraft_type=ac_type,
-        registration=str(getattr(aircraft, "registration", "") or ""),
+        registration=registration,
         category=cat,
         state=str(getattr(prediction, "state", "") or stage),
         confidence=str(getattr(prediction, "confidence", "") or ""),
@@ -354,13 +437,23 @@ async def dispatch_v7_approach_notification(
         altitude_ft=alt_ft,
         rarity_score=rarity_score,
         rarity_reasons=rarity_reasons,
-        url="/app",
-        adsb_url=f"https://globe.adsb.fi/?icao={icao_hex.lower()}" if icao_hex else "",
+        url=plane_deep_link,
+        adsb_url=fi_url,
         tag=f"plane-pass-{icao_hex or notification_id}",
         urgency="high",
         ttl_seconds=60,
         renotify=False,
-        extra={"stage": stage, "notification_id": notification_id},
+        extra={
+            "stage": stage,
+            "notification_id": notification_id,
+            "pass_id": recorded_pass_id,
+            "registration": registration,
+            "operator": operator,
+            "ground_speed_kt": gs_kt,
+            "fr24_url": fr24,
+            "adsb_fi_url": fi_url,
+            "adsb_lol_url": lol_url,
+        },
     )
     try:
         res = await notification_dispatcher.dispatch_to_user(v7_user_id, payload)

@@ -261,6 +261,7 @@ class DestinationResolver:
         self._cache: OrderedDict[str, CacheEntry] = OrderedDict()
         self._inflight: dict[str, asyncio.Task] = {}
         self._semaphore: asyncio.Semaphore | None = None
+        self._source_cooldown_until: dict[str, float] = {}
 
     def clear(self) -> None:
         for task in self._inflight.values():
@@ -268,7 +269,28 @@ class DestinationResolver:
                 task.cancel()
         self._cache.clear()
         self._inflight.clear()
+        self._source_cooldown_until.clear()
         self._semaphore = None
+
+    def _source_cooled_down(self, source: str) -> bool:
+        return self._source_cooldown_until.get(source, 0.0) > time.monotonic()
+
+    def _trip_source_cooldown(
+        self,
+        source: str,
+        *,
+        retry_after: str | None = None,
+        default_s: float = 180.0,
+    ) -> float:
+        cooldown_s = float(default_s)
+        if retry_after:
+            try:
+                cooldown_s = float(retry_after.strip())
+            except (TypeError, ValueError):
+                cooldown_s = float(default_s)
+        cooldown_s = max(30.0, min(600.0, cooldown_s))
+        self._source_cooldown_until[source] = time.monotonic() + cooldown_s
+        return cooldown_s
 
     def _put(
         self,
@@ -302,12 +324,18 @@ class DestinationResolver:
         latitude: float,
         longitude: float,
     ) -> route_mod.FlightRouteInfo | None:
-        client = await get_http_client()
-
         single_url = str(
             getattr(settings, "route_lookup_single_url", "") or ""
         ).strip()
-        if single_url:
+        bulk_url = str(getattr(settings, "route_lookup_url", "") or "").strip()
+        single_ready = bool(single_url and not self._source_cooled_down("adsb.lol-single"))
+        bulk_ready = bool(bulk_url and not self._source_cooled_down("adsb.lol"))
+        if not single_ready and not bulk_ready:
+            return None
+
+        client = await get_http_client()
+
+        if single_ready:
             response = None
             try:
                 url = (
@@ -315,23 +343,55 @@ class DestinationResolver:
                     f"/{latitude:.5f}/{longitude:.5f}"
                 )
                 response = await client.get(url, timeout=_LOOKUP_TIMEOUT_S)
-                response.raise_for_status()
-                route = route_mod._route_info(callsign, response.json())
-                if _usable(route, latitude, longitude):
-                    return route
+                if response.status_code in (429, 503):
+                    cd = self._trip_source_cooldown(
+                        "adsb.lol-single",
+                        retry_after=response.headers.get("Retry-After"),
+                        default_s=180.0,
+                    )
+                    logger.info(
+                        "destination_source_cooldown callsign=%s "
+                        "source=adsb.lol-single status=%s cooldown_s=%.0f",
+                        callsign,
+                        response.status_code,
+                        cd,
+                    )
+                elif response.status_code in (201, 204) or not (response.content or b"").strip():
+                    cd = self._trip_source_cooldown(
+                        "adsb.lol-single",
+                        default_s=180.0,
+                    )
+                    logger.info(
+                        "destination_source_cooldown callsign=%s "
+                        "source=adsb.lol-single status=%s reason=empty_body cooldown_s=%.0f",
+                        callsign,
+                        response.status_code,
+                        cd,
+                    )
+                else:
+                    response.raise_for_status()
+                    route = route_mod._route_info(callsign, response.json())
+                    if _usable(route, latitude, longitude):
+                        return route
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                status = getattr(response, "status_code", None)
+                if status in (429, 503) or isinstance(exc, ValueError):
+                    self._trip_source_cooldown(
+                        "adsb.lol-single",
+                        retry_after=getattr(response, "headers", {}).get("Retry-After") if response is not None else None,
+                        default_s=120.0,
+                    )
                 logger.info(
                     "destination_source_attempt_failed callsign=%s "
                     "source=adsb.lol-single status=%s error=%s",
                     callsign,
-                    getattr(response, "status_code", "na"),
+                    status if status is not None else "na",
                     type(exc).__name__,
                 )
 
-        bulk_url = str(getattr(settings, "route_lookup_url", "") or "").strip()
-        if not bulk_url:
+        if not bulk_ready:
             return None
         response = None
         try:
@@ -348,17 +408,51 @@ class DestinationResolver:
                 },
                 timeout=_LOOKUP_TIMEOUT_S,
             )
+            if response.status_code in (429, 503):
+                cd = self._trip_source_cooldown(
+                    "adsb.lol",
+                    retry_after=response.headers.get("Retry-After"),
+                    default_s=180.0,
+                )
+                logger.info(
+                    "destination_source_cooldown callsign=%s "
+                    "source=adsb.lol status=%s cooldown_s=%.0f",
+                    callsign,
+                    response.status_code,
+                    cd,
+                )
+                return None
+            if response.status_code in (201, 204) or not (response.content or b"").strip():
+                cd = self._trip_source_cooldown(
+                    "adsb.lol",
+                    default_s=180.0,
+                )
+                logger.info(
+                    "destination_source_cooldown callsign=%s "
+                    "source=adsb.lol status=%s reason=empty_body cooldown_s=%.0f",
+                    callsign,
+                    response.status_code,
+                    cd,
+                )
+                return None
             response.raise_for_status()
             route = route_mod._route_info(callsign, response.json())
             return route if _usable(route, latitude, longitude) else None
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            status = getattr(response, "status_code", None)
+            if status in (429, 503) or isinstance(exc, ValueError):
+                self._trip_source_cooldown(
+                    "adsb.lol",
+                    retry_after=getattr(response, "headers", {}).get("Retry-After") if response is not None else None,
+                    default_s=120.0,
+                )
             logger.info(
                 "destination_source_failed callsign=%s source=adsb.lol "
                 "status=%s error=%s",
                 callsign,
-                getattr(response, "status_code", "na"),
+                status if status is not None else "na",
                 type(exc).__name__,
             )
             return None
@@ -369,6 +463,8 @@ class DestinationResolver:
         latitude: float,
         longitude: float,
     ) -> route_mod.FlightRouteInfo | None:
+        if self._source_cooled_down("adsbdb"):
+            return None
         client = await get_http_client()
         response = None
         try:
@@ -377,6 +473,20 @@ class DestinationResolver:
                 timeout=_LOOKUP_TIMEOUT_S,
             )
             if response.status_code == 404:
+                return None
+            if response.status_code in (429, 503):
+                cd = self._trip_source_cooldown(
+                    "adsbdb",
+                    retry_after=response.headers.get("Retry-After"),
+                    default_s=120.0,
+                )
+                logger.info(
+                    "destination_source_cooldown callsign=%s "
+                    "source=adsbdb status=%s cooldown_s=%.0f",
+                    callsign,
+                    response.status_code,
+                    cd,
+                )
                 return None
             response.raise_for_status()
             route = _route_from_adsbdb(
@@ -389,11 +499,18 @@ class DestinationResolver:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            status = getattr(response, "status_code", None)
+            if status in (429, 503):
+                self._trip_source_cooldown(
+                    "adsbdb",
+                    retry_after=getattr(response, "headers", {}).get("Retry-After") if response is not None else None,
+                    default_s=120.0,
+                )
             logger.info(
                 "destination_source_failed callsign=%s source=adsbdb "
                 "status=%s error=%s",
                 callsign,
-                getattr(response, "status_code", "na"),
+                status if status is not None else "na",
                 type(exc).__name__,
             )
             return None
