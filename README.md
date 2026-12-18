@@ -6,7 +6,7 @@ AI is not part of the live qualification path. It does not decide trajectory, CP
 
 **Current code version: Plane Alerts v7.8.0**
 
-**Current prediction version: `6.8-history-update`**
+**Current prediction version: `7.0`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Legacy Telegram: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
 
