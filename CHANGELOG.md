@@ -2,6 +2,10 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v7.8.0 — Prediction Lab Fix: Eliminate Live `v35` Provider Starvation & Sentinel Contention
+
+- **Live `v35` vs. Shadow Sentinel Provider Pacing & Contention Fix (`app/aircraft/providers.py`, `app/sentinel_network.py`, `app/worker/v35.py`, `tests/test_prediction_lab_v78_fixes.py`):** Added `AircraftDataProvider.time_until_ready_s()`, updated shadow-only `sentinel_network` to deprioritize providers pinned as sticky by active live `v35` user regions and re-check `can_request_now()` immediately before each query, and updated `v35.SharedRegionPoller.poll()` to briefly await a healthy closed-circuit provider's remaining `_min_interval` (`<= 2.1s`) instead of dropping out to stale `v35_region_continuity` data (`909`/24h) or emitting `adsb_no_provider_available` (`128`/24h). Details: `docs/releases/v7.8.0.md`.
+
 ## v7.7.0 — Interactive Push Plane Info Drawer, Next 60 in Flight Feed, FR24 App / ADSB.fi / ADSB.lol Links & Prediction Lab Fixes
 
 - **Clickable Push Notifications & Plane Info Drawer (`app/v7/live_bridge.py`, `frontend/public/sw.js`, `app/v7/user_routes.py`, `frontend/src/components/application/plane-info-drawer.tsx`, `app/bot/flight_links.py`):** Live Web Push notifications now deep-link straight into the **Plane Info Drawer** (`/app?plane=1&pass_id=...&icao=...&callsign=...`) backed by `GET /api/v7/me/plane-info`, featuring a distinct amber/yellow **Open in Flightradar24** button (with FR24 radar icon + external arrow, opening the Flightradar24 mobile app via Universal Link) alongside **ADSB.fi** and **ADSB.lol** web tracking buttons.

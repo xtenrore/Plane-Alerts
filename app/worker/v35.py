@@ -216,6 +216,27 @@ class SharedRegionPoller:
             ]
         return rotated
 
+    def _soonest_healthy_public_wait_s(self, key: str, *, max_wait_s: float = 2.1) -> float | None:
+        """Return brief remaining _min_interval wait for a healthy closed-circuit public provider."""
+        provider_map = getattr(monitor._provider_manager, "_provider_by_name", None)
+        if not isinstance(provider_map, dict) or not provider_map:
+            return None
+        cursor = self._ensure_cursor(key)
+        soonest: float | None = None
+        for offset in range(len(PUBLIC_PROVIDERS)):
+            name = PUBLIC_PROVIDERS[(cursor + offset) % len(PUBLIC_PROVIDERS)]
+            provider_obj = provider_map.get(name)
+            if provider_obj is None:
+                continue
+            wait_fn = getattr(provider_obj, "time_until_ready_s", None)
+            if not callable(wait_fn):
+                continue
+            wait_s = float(wait_fn())
+            if 0.0 < wait_s <= max_wait_s:
+                if soonest is None or wait_s < soonest:
+                    soonest = wait_s
+        return soonest
+
     async def _query_one(self, region: SharedPollRegion, provider_name: str):
         return await monitor._provider_manager.query_providers(
             latitude=region.latitude,
@@ -266,6 +287,11 @@ class SharedRegionPoller:
             # healthy fallbacks when a provider fails or returns empty.
             provider_map = getattr(monitor._provider_manager, "_provider_by_name", None)
             candidates = self._ordered_public_providers(region.key)
+            if not candidates:
+                wait_s = self._soonest_healthy_public_wait_s(region.key)
+                if wait_s is not None and wait_s > 0.0:
+                    await asyncio.sleep(min(2.1, wait_s + 0.02))
+                    candidates = self._ordered_public_providers(region.key)
             healthy_empty_attempts = 0
             raw_nonempty_provider = ""
             held_by_source_guard = False
@@ -273,8 +299,10 @@ class SharedRegionPoller:
             for provider_name in candidates:
                 if provider_name in attempts:
                     continue
-                attempts.append(provider_name)
                 provider_obj = provider_map.get(provider_name) if isinstance(provider_map, dict) else None
+                if provider_obj is not None and not provider_obj.can_request_now():
+                    continue
+                attempts.append(provider_name)
                 prev_errors = getattr(provider_obj, "error_count", 0) if provider_obj is not None else 0
                 result, provider_result = await self._query_one(region, provider_name)
                 by_provider.update(provider_result)
