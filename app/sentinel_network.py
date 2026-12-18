@@ -168,6 +168,22 @@ def _select_region_rows(
     return selected
 
 
+def _live_sticky_public_providers() -> set[str]:
+    """Return public providers currently pinned as sticky by live v35 user regions."""
+    try:
+        from app.worker.v35 import shared_poller
+
+        cursors = getattr(shared_poller, "_provider_cursor", None)
+        if not isinstance(cursors, dict) or not cursors:
+            return set()
+        return {
+            PUBLIC_PROVIDERS[int(idx) % len(PUBLIC_PROVIDERS)]
+            for idx in cursors.values()
+        }
+    except Exception:
+        return set()
+
+
 def _region_provider_candidates(
     region_id: str,
     manager: Any,
@@ -183,8 +199,17 @@ def _region_provider_candidates(
     rotated = [PUBLIC_PROVIDERS[(cursor + offset) % len(PUBLIC_PROVIDERS)] for offset in range(len(PUBLIC_PROVIDERS))]
     provider_map = getattr(manager, "_provider_by_name", None)
     if isinstance(provider_map, dict) and provider_map:
-        return [name for name in rotated if (p := provider_map.get(name)) is None or p.can_request_now()]
-    return rotated
+        runnable = [name for name in rotated if (p := provider_map.get(name)) is None or p.can_request_now()]
+    else:
+        runnable = rotated
+    if len(runnable) > 1:
+        sticky = _live_sticky_public_providers()
+        if sticky:
+            non_sticky = [name for name in runnable if name not in sticky]
+            sticky_runnable = [name for name in runnable if name in sticky]
+            if non_sticky:
+                return [*non_sticky, *sticky_runnable]
+    return runnable
 
 
 async def _poll_sentinel_region(
@@ -200,7 +225,12 @@ async def _poll_sentinel_region(
         region_cursors=region_cursors,
         default_offset=default_offset,
     )
+    provider_map = getattr(manager, "_provider_by_name", None)
     for provider in candidates:
+        if isinstance(provider_map, dict):
+            provider_obj = provider_map.get(provider)
+            if provider_obj is not None and not provider_obj.can_request_now():
+                continue
         try:
             aircraft, by_provider = await manager.query_providers(
                 latitude=region.latitude,

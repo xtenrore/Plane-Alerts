@@ -105,6 +105,14 @@ class AircraftDataProvider(abc.ABC):
             return time.monotonic() - self._last_request_mono >= self._min_interval
         return True
 
+    def time_until_ready_s(self) -> float:
+        """Return seconds until this provider can accept a request, or inf if circuit-open."""
+        if not self._health_allows_request():
+            return math.inf
+        if self._min_interval and self._last_request_mono:
+            return max(0.0, float(self._min_interval) - (time.monotonic() - self._last_request_mono))
+        return 0.0
+
     def _record_request_started(self) -> None:
         self.request_count += 1
         self.last_request_time = time.time()

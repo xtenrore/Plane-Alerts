@@ -4,11 +4,17 @@ Plane Alerts is an aircraft spotting alert platform with native **Android, iPhon
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v7.7.0**
+**Current code version: Plane Alerts v7.8.0**
 
 **Current prediction version: `5.3-3d-proximity-age-aware`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Legacy Telegram: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v7.8.0 — Prediction Lab Fix: Eliminate Live `v35` Provider Starvation & Sentinel Contention
+
+- Adds `AircraftDataProvider.time_until_ready_s()` (`app/aircraft/providers.py`) and updates shadow-only `sentinel_network` (`app/sentinel_network.py`) to yield providers currently pinned as sticky by live `v35` user regions and re-check `can_request_now()` before each query.
+- Updates `v35.SharedRegionPoller.poll()` (`app/worker/v35.py`) to briefly await a healthy closed-circuit provider's remaining `_min_interval` (`<= 2.1s`) instead of immediately falling back to stale `v35_region_continuity` data (`909` live dropouts/24h) or triggering `adsb_no_provider_available` (`128`/24h).
+- See [release notes](docs/releases/v7.8.0.md).
 
 ## v7.7.0 — Interactive Push Plane Info Drawer, Next 60 in Flight Feed, FR24 App / ADSB.fi / ADSB.lol Links & Prediction Lab Fixes
 
