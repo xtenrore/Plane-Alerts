@@ -4,8 +4,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 import json
+import re
 from typing import Any
 
+from app.aircraft.airframe_age import expand_aircraft_type_patterns, resolve_aircraft_age_years
 from app.aircraft.operators import operator_from_aircraft
 from app.aircraft.registry import categories_for, primary_category
 
@@ -58,6 +60,9 @@ class CompiledAircraftFilter:
     profile_rule: dict[str, Any]
     category_rules: dict[str, dict[str, Any]]
     aircraft_rules: dict[str, dict[str, Any]]
+    excluded_airlines: frozenset[str] = frozenset()
+    excluded_airlines_by_type: tuple[tuple[frozenset[str], frozenset[str]], ...] = ()
+    custom_predicates: tuple[dict[str, Any], ...] = ()
 
     @property
     def empty_selection(self) -> bool:
@@ -118,6 +123,25 @@ class CompiledAircraftFilter:
             if operator is not None and operator in rule.airlines:
                 return FilterDecision(False, radius, category, operator, "airline_blacklist")
 
+        if operator is not None and self.excluded_airlines and operator in self.excluded_airlines:
+            return FilterDecision(False, radius, category, operator, "excluded_airline")
+
+        if operator is not None and self.excluded_airlines_by_type:
+            for type_set, airline_set in self.excluded_airlines_by_type:
+                if code in type_set and operator in airline_set:
+                    return FilterDecision(False, radius, category, operator, "excluded_airline_for_type")
+
+        if self.custom_predicates:
+            ok, pred_reason = _evaluate_custom_predicates(
+                self.custom_predicates,
+                aircraft=aircraft,
+                code=code,
+                operator=operator,
+                category=category,
+            )
+            if not ok:
+                return FilterDecision(False, radius, category, operator, pred_reason)
+
         return FilterDecision(True, radius, category, operator)
 
 
@@ -170,12 +194,142 @@ def normalized_filter_config(preferences: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _predicate_matches_aircraft(
+    pred: dict[str, Any],
+    *,
+    aircraft: Any,
+    code: str,
+    operator: str | None,
+    category: str,
+) -> bool:
+    """Return True if all specified conditions in a custom predicate match this aircraft."""
+    raw_types = pred.get("aircraft_types") or []
+    if raw_types:
+        expanded = expand_aircraft_type_patterns(list(raw_types))
+        if code not in expanded:
+            return False
+
+    raw_airlines = [str(v).strip().upper() for v in (pred.get("airlines") or []) if str(v).strip()]
+    if raw_airlines:
+        if operator is None or operator not in raw_airlines:
+            return False
+
+    raw_cats = [str(v).strip() for v in (pred.get("categories") or []) if str(v).strip()]
+    if raw_cats:
+        ac_cats = set(categories_for(code, _role_operator(operator)))
+        ac_cats.add(category)
+        if not ac_cats.intersection(raw_cats):
+            return False
+
+    min_age = _number_or_none(pred.get("min_age_years"))
+    max_age = _number_or_none(pred.get("max_age_years"))
+    if min_age is not None or max_age is not None:
+        age = resolve_aircraft_age_years(aircraft)
+        if age is None:
+            return False
+        if min_age is not None and age < min_age:
+            return False
+        if max_age is not None and age > max_age:
+            return False
+
+    min_alt = _number_or_none(pred.get("min_altitude_ft"))
+    max_alt = _number_or_none(pred.get("max_altitude_ft"))
+    if min_alt is not None or max_alt is not None:
+        alt_m = getattr(aircraft, "altitude", None)
+        if alt_m is None:
+            return False
+        alt_ft = float(alt_m) * 3.280839895
+        if min_alt is not None and alt_ft < min_alt:
+            return False
+        if max_alt is not None and alt_ft > max_alt:
+            return False
+
+    min_spd = _number_or_none(pred.get("min_speed_kt"))
+    max_spd = _number_or_none(pred.get("max_speed_kt"))
+    if min_spd is not None or max_spd is not None:
+        gs = getattr(aircraft, "ground_speed", None)
+        if gs is None:
+            return False
+        gs_kt = float(gs)
+        if min_spd is not None and gs_kt < min_spd:
+            return False
+        if max_spd is not None and gs_kt > max_spd:
+            return False
+
+    reg_prefixes = [str(v).strip().upper() for v in (pred.get("registration_prefixes") or []) if str(v).strip()]
+    if reg_prefixes:
+        reg = str(getattr(aircraft, "registration", "") or "").strip().upper()
+        if not reg or not any(reg.startswith(p) for p in reg_prefixes):
+            return False
+
+    cs_prefixes = [str(v).strip().upper() for v in (pred.get("callsign_prefixes") or []) if str(v).strip()]
+    if cs_prefixes:
+        cs = str(getattr(aircraft, "callsign", "") or "").strip().upper()
+        if not cs or not any(cs.startswith(p) for p in cs_prefixes):
+            return False
+
+    cs_regex = str(pred.get("callsign_regex") or "").strip()
+    if cs_regex:
+        cs = str(getattr(aircraft, "callsign", "") or "").strip().upper()
+        try:
+            if not re.search(cs_regex, cs, re.IGNORECASE):
+                return False
+        except re.error:
+            return False
+
+    if pred.get("military_only") is True and category != "Military":
+        return False
+    if pred.get("gov_only") is True and category != "Government":
+        return False
+
+    return True
+
+
+def _evaluate_custom_predicates(
+    predicates: tuple[dict[str, Any], ...],
+    *,
+    aircraft: Any,
+    code: str,
+    operator: str | None,
+    category: str,
+) -> tuple[bool, str]:
+    require_preds = [p for p in predicates if str(p.get("action") or "exclude").lower() == "require"]
+    exclude_preds = [p for p in predicates if str(p.get("action") or "exclude").lower() != "require"]
+
+    for pred in exclude_preds:
+        if _predicate_matches_aircraft(pred, aircraft=aircraft, code=code, operator=operator, category=category):
+            return False, "custom_predicate_exclude"
+
+    if require_preds:
+        if not any(
+            _predicate_matches_aircraft(pred, aircraft=aircraft, code=code, operator=operator, category=category)
+            for pred in require_preds
+        ):
+            return False, "custom_predicate_require"
+
+    return True, ""
+
+
 def normalized_rule_config(preferences: dict[str, Any]) -> dict[str, Any]:
     raw = preferences.get("filter_rules") if isinstance(preferences.get("filter_rules"), dict) else {}
+    raw_ex_airlines = raw.get("excluded_airlines") or preferences.get("excluded_airlines") or []
+    raw_ex_by_type = raw.get("excluded_airlines_by_type") or preferences.get("excluded_airlines_by_type") or {}
+    clean_by_type: dict[str, list[str]] = {}
+    if isinstance(raw_ex_by_type, dict):
+        for tcode, airlines in raw_ex_by_type.items():
+            key = str(tcode or "").strip().upper()
+            vals = sorted({str(a).strip().upper() for a in (airlines or []) if str(a).strip()})
+            if key and vals:
+                clean_by_type[key] = vals
+    raw_preds = raw.get("custom_predicates") or preferences.get("custom_predicates") or []
+    clean_preds = [dict(p) for p in raw_preds if isinstance(p, dict)]
     return {
         "profile": dict(raw.get("profile") or {}),
         "categories": {str(k): dict(v) for k, v in dict(raw.get("categories") or {}).items() if isinstance(v, dict)},
         "aircraft": {str(k).upper(): dict(v) for k, v in dict(raw.get("aircraft") or {}).items() if isinstance(v, dict)},
+        "excluded_airlines": sorted({str(a).strip().upper() for a in raw_ex_airlines if str(a).strip()}),
+        "excluded_airlines_by_type": clean_by_type,
+        "custom_predicates": clean_preds,
     }
 
 
@@ -194,6 +348,10 @@ def _compile_fingerprint(fingerprint: str) -> CompiledAircraftFilter:
     payload = json.loads(fingerprint)
     selection = payload["filter"]
     rules = payload["rules"]
+    ex_by_type = tuple(
+        (expand_aircraft_type_patterns([tcode]), frozenset(airlines))
+        for tcode, airlines in (rules.get("excluded_airlines_by_type") or {}).items()
+    )
     return CompiledAircraftFilter(
         mode=selection["mode"],
         selected_categories=frozenset(selection["selected_categories"]),
@@ -202,6 +360,9 @@ def _compile_fingerprint(fingerprint: str) -> CompiledAircraftFilter:
         profile_rule=dict(rules["profile"]),
         category_rules={str(k): dict(v) for k, v in rules["categories"].items()},
         aircraft_rules={str(k).upper(): dict(v) for k, v in rules["aircraft"].items()},
+        excluded_airlines=frozenset(rules.get("excluded_airlines") or ()),
+        excluded_airlines_by_type=ex_by_type,
+        custom_predicates=tuple(rules.get("custom_predicates") or ()),
     )
 
 

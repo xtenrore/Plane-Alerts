@@ -26,11 +26,11 @@ export function Button({
 }: ButtonProps) {
   const variants: Record<string, string> = {
     primary:
-      "bg-[#38bdf8] text-[#04131f] font-semibold hover:bg-[#5ccbfa] pressed:bg-[#0ea5e9] shadow-sm",
+      "bg-gradient-to-r from-[#7c6cff] to-[#38bdf8] text-[#09090b] font-semibold hover:brightness-110 pressed:brightness-95 shadow-[0_0_24px_-6px_rgba(124,108,255,0.55)]",
     secondary:
-      "bg-[#142034] text-[#eef4fb] border border-[#263a57] hover:bg-[#1b2b45] pressed:bg-[#111c2e]",
+      "bg-[#151822] text-[#f4f4f8] border border-[#272c3d] hover:bg-[#1c2030] hover:border-[#3b425c] pressed:bg-[#11131a]",
     ghost:
-      "bg-transparent text-[#9cb3cc] hover:text-[#eef4fb] hover:bg-[#142034]/70",
+      "bg-transparent text-[#9aa3b8] hover:text-[#f4f4f8] hover:bg-[#171a24]",
     danger:
       "bg-[#7f1d1d]/80 text-[#fecaca] border border-[#b91c1c]/60 hover:bg-[#991b1b]",
   };
@@ -68,8 +68,8 @@ export function Badge({
   className?: string;
 }) {
   const tones: Record<string, string> = {
-    neutral: "bg-[#162238] text-[#bfd0e4] border-[#253856]",
-    brand: "bg-[#38bdf8]/15 text-[#7dd3fc] border-[#38bdf8]/35",
+    neutral: "bg-[#171a24] text-[#c3cadb] border-[#272c3d]",
+    brand: "bg-[#7c6cff]/15 text-[#c7bfff] border-[#7c6cff]/40",
     success: "bg-emerald-500/15 text-emerald-300 border-emerald-500/35",
     warning: "bg-amber-500/15 text-amber-300 border-amber-500/35",
     danger: "bg-rose-500/15 text-rose-300 border-rose-500/35",
@@ -130,7 +130,7 @@ export function Card({
     <div
       {...rest}
       className={twMerge(
-        "rounded-2xl border border-[#1e2d45] bg-[#0f172a]/90 p-5 shadow-sm",
+        "rounded-2xl border border-[#232736] bg-[#11131a]/95 p-5 shadow-[0_1px_0_0_rgba(255,255,255,0.03)_inset]",
         className
       )}
     >

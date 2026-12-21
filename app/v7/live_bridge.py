@@ -18,6 +18,7 @@ from urllib.parse import urlencode
 
 from app.aircraft.categories import AIRCRAFT_CATEGORIES, validate_icao_code
 from app.bot.flight_links import adsb_fi_url, adsb_lol_url, flightradar24_url
+from app.intelligence.solar_conditions import cached_cloud_cover_pct, evaluate_spotting_conditions
 from app.v7.channels.base import FlightAlertPayload
 from app.v7.channels.dispatcher import notification_dispatcher
 from app.v7.db import V7Database, utc_now_iso, v7_db
@@ -200,6 +201,18 @@ def load_active_v7_monitor_users(db: V7Database = v7_db) -> list[dict[str, Any]]
         if not flt["selected_categories"] and not flt["custom_aircraft"]:
             continue
 
+        try:
+            raw_rules = json.loads(row.get("rules_json") or "{}")
+            if not isinstance(raw_rules, dict):
+                raw_rules = {}
+        except Exception:
+            raw_rules = {}
+
+        poor_mode = str(raw_rules.get("poor_conditions_mode") or "alert_with_warning").strip().lower()
+        if poor_mode not in {"suppress", "alert_with_warning"}:
+            poor_mode = "alert_with_warning"
+        poor_cloud_pct = float(raw_rules.get("poor_cloud_threshold_pct") or 80.0)
+
         v7_uid = str(row["user_id"])
         synth_uid = v7_synthetic_user_id(v7_uid)
         active_uids.add(synth_uid)
@@ -207,9 +220,13 @@ def load_active_v7_monitor_users(db: V7Database = v7_db) -> list[dict[str, Any]]
             "v7_user_id": v7_uid,
             "profile_id": str(row["profile_id"]),
             "profile_name": str(row["profile_name"] or "Default"),
+            "latitude": float(row["latitude"]),
+            "longitude": float(row["longitude"]),
             "min_alt_ft": row.get("min_alt_ft"),
             "max_alt_ft": row.get("max_alt_ft"),
             "min_elevation_deg": row.get("min_elevation_deg"),
+            "poor_conditions_mode": poor_mode,
+            "poor_cloud_threshold_pct": poor_cloud_pct,
         }
 
         rev = str(row.get("updated_at") or "v7")
@@ -228,6 +245,17 @@ def load_active_v7_monitor_users(db: V7Database = v7_db) -> list[dict[str, Any]]
             "selected_categories": [],
             "selected_types": sorted(expanded_selected_types),
             "excluded_types": sorted(disabled_set),
+        }
+        filter_rules: dict[str, Any] = {
+            "profile": {
+                "min_altitude_ft": row.get("min_alt_ft"),
+                "max_altitude_ft": row.get("max_alt_ft"),
+            },
+            "categories": {},
+            "aircraft": {},
+            "excluded_airlines": list(raw_rules.get("excluded_airlines") or []),
+            "excluded_airlines_by_type": dict(raw_rules.get("excluded_airlines_by_type") or {}),
+            "custom_predicates": list(raw_rules.get("custom_predicates") or []),
         }
         loc_payload: dict[str, Any] = {
             "user_id": synth_uid,
@@ -253,6 +281,7 @@ def load_active_v7_monitor_users(db: V7Database = v7_db) -> list[dict[str, Any]]
                     "custom_aircraft": flt["custom_aircraft"],
                     "disabled_types": flt["disabled_types"],
                     "aircraft_filter": explicit_filter,
+                    "filter_rules": filter_rules,
                     "min_alt_ft": row.get("min_alt_ft"),
                     "max_alt_ft": row.get("max_alt_ft"),
                     "min_elevation_deg": row.get("min_elevation_deg"),
@@ -325,6 +354,27 @@ async def dispatch_v7_approach_notification(
     cpa_km = getattr(prediction, "projected_closest_km", None)
     eta_s = getattr(prediction, "time_to_cpa_s", None)
 
+    # Evaluate local solar + cloud spotting conditions (nighttime / heavy clouds)
+    cond_assessment = None
+    if binding.get("latitude") is not None and binding.get("longitude") is not None:
+        obs_lat = float(binding["latitude"])
+        obs_lon = float(binding["longitude"])
+        cloud_pct = cached_cloud_cover_pct(obs_lat, obs_lon)
+        cond_assessment = evaluate_spotting_conditions(
+            obs_lat,
+            obs_lon,
+            cloud_cover_pct=cloud_pct,
+            cloud_threshold_pct=float(binding.get("poor_cloud_threshold_pct") or 80.0),
+        )
+        if cond_assessment.conditions_poor and binding.get("poor_conditions_mode") == "suppress":
+            logger.info(
+                "v7_alert_suppressed_poor_conditions user=%s callsign=%s reasons=%s",
+                v7_user_id,
+                callsign,
+                cond_assessment.reasons,
+            )
+            return None
+
     parts: list[str] = []
     if cpa_km is not None:
         parts.append(f"CPA {float(cpa_km):.1f} km")
@@ -335,6 +385,8 @@ async def dispatch_v7_approach_notification(
     if gs_kt is not None:
         parts.append(f"{gs_kt} kt")
     parts.append(f"Profile: {binding['profile_name']}")
+    if cond_assessment is not None and cond_assessment.conditions_poor:
+        parts.append(f"Warning: {cond_assessment.badge_text}")
 
     title = _stage_title(stage, callsign, ac_type)
     body = " · ".join(parts)
@@ -453,6 +505,7 @@ async def dispatch_v7_approach_notification(
             "fr24_url": fr24,
             "adsb_fi_url": fi_url,
             "adsb_lol_url": lol_url,
+            "spotting_conditions": cond_assessment.to_dict() if cond_assessment is not None else None,
         },
     )
     try:

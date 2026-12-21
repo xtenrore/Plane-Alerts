@@ -1,8 +1,8 @@
 # Self-hosting Plane Alerts
 
-Plane Alerts v7.8.0 supports guided and manual self-hosting on Linux x86-64, Linux ARM64, Raspberry Pi 4/5 with a 64-bit OS, Windows x64 and Windows ARM64. The alert-critical prediction path remains the same deterministic/statistical code used in production.
+Plane Alerts v7.9.0 supports guided and manual self-hosting on Linux x86-64, Linux ARM64, Raspberry Pi 4/5 with a 64-bit OS, Windows x64 and Windows ARM64. The alert-critical prediction path remains the same deterministic/statistical code used in production.
 
-By default, v7.0.0 binds to `0.0.0.0:8000` so headless Raspberry Pis and home servers are immediately reachable from any device on your LAN (`http://<LAN_IP>:8000` — reserve a **Static DHCP IP** in your router so the address never changes). You can complete setup either via the interactive SSH terminal (`--terminal`) or in the browser (`--browser-setup` → `/setup`), choose **LAN Only** or **LAN + Connected to `planealerts.xtenrore.com`** (zero port forwarding via outbound WebSocket relay with 6-digit pairing), and receive native Android, iPhone, and Desktop Web Push notifications with no Telegram required (Legacy Telegram remains an optional opt-in channel).
+You can use Plane Alerts via **either the Web App (native Android, iPhone, and Desktop Web Push) or Telegram (`@PlaneSpotterXYZBot`)**. By default, v7 binds to `0.0.0.0:8000` so headless Raspberry Pis and home servers are immediately reachable from any device on your LAN (`http://<LAN_IP>:8000` — reserve a **Static DHCP IP** in your router so the address never changes). You can complete setup either via the interactive SSH terminal (`--terminal`) or in the browser (`--browser-setup` → `/setup`), choose **LAN Only** or **LAN + Connected to `planealerts.xtenrore.com`** (zero port forwarding via outbound WebSocket relay with 6-digit pairing).
 
 Host-level settings (anonymous community telemetry on/off, overnight auto-updates on/off, update check interval `1/3/7` days, preferred overnight hour, and Prediction Lab FIFO storage cap) can be managed directly from the terminal via `python -m app.settings_cli` (or `./scripts/plane-alerts-settings.sh`) as well as in `.env`.
 
@@ -71,7 +71,7 @@ docker compose exec plane-alerts planealerts doctor --json
 
 Since v5.5.1, new high-volume Prediction Lab audit/evaluation writes are stored outside MongoDB. Evidence is written asynchronously to `PREDICTION_LAB_ROOT`, which is `/data/prediction_lab` in the supplied Compose configuration and a persistent community-data path for guided native installs.
 
-For a single self-hosted instance, keeping that persistent path is sufficient for runtime durability. The repository's Railway-to-Git synchronization workflow is production-operations tooling and is not required for ordinary self-hosting.
+For a single self-hosted instance, keeping that persistent path is sufficient for runtime durability. No external cloud sync workflow is required for ordinary self-hosting.
 
 On Mongo-backed upgrades, the historical collections `prediction_lab_audit`, `prediction_shadow_evaluations` and `prediction_sentinel_routes` are exported with source/export count and SHA-256 integrity verification before retirement. Normal application collections and `flight_route_samples` remain in MongoDB.
 

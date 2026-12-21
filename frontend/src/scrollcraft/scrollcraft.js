@@ -594,7 +594,15 @@
         var r = a.el.getBoundingClientRect();
         a.top = r.top + scrollY;
         a.height = r.height;
+        if (a.rail) {
+          a.railOver = Math.max(0, a.rail.scrollWidth - vw);
+          if (typeof a.railCurrent !== 'number') {
+            a.railCurrent = 0;
+            a.railTarget = 0;
+          }
+        }
       });
+      docMaxScroll = Math.max(document.body.scrollHeight - vh, 1);
       if (acts.length) {
         acts.forEach(function (a) {
           if (a.seq && a.seq.el) {
@@ -898,10 +906,15 @@
 
         // horizontal rail
         if (a.rail) {
-          var over = a.rail.scrollWidth - vw;
+          var over = typeof a.railOver === 'number' ? a.railOver : Math.max(0, a.rail.scrollWidth - vw);
           if (over > 0) {
             var extra = over * (a.railExtra || 0);
-            a.rail.style.transform = 'translate3d(' + (-(over + extra) * a.p).toFixed(2) + 'px,0,0)';
+            var targetX = -(over + extra) * a.p;
+            a.railTarget = targetX;
+            if (reduce || typeof a.railCurrent !== 'number') {
+              a.railCurrent = targetX;
+              a.rail.style.transform = 'translate3d(' + targetX.toFixed(2) + 'px,0,0)';
+            }
           }
         }
 
@@ -1013,17 +1026,34 @@
       }
 
       if (progressBar) {
-        var max = Math.max(document.body.scrollHeight - vh, 1);
+        var max = docMaxScroll > 0 ? docMaxScroll : Math.max(document.body.scrollHeight - vh, 1);
         progressBar.style.transform = 'scaleX(' + clamp01(y / max).toFixed(4) + ')';
       }
     }
 
-    // ---- video seek loop --------------------------------------------------
+    var docMaxScroll = 1;
+
+    // ---- video seek & smooth rail loop ------------------------------------
     // Split from read() on purpose: seeking is asynchronous and rate-limited by
     // the decoder, while read() must stay cheap enough to run on every scroll
     // event. The lerp here is also what turns a jittery wheel into a glide.
     function tick() {
       if (scDead) return;
+      // Smooth GPU-composited horizontal pan rails (avoids stepped mouse-wheel judder)
+      if (!reduce) {
+        for (var rIdx = 0; rIdx < acts.length; rIdx++) {
+          var ra = acts[rIdx];
+          if (!ra.rail || typeof ra.railTarget !== 'number') continue;
+          var diff = ra.railTarget - (ra.railCurrent || 0);
+          if (Math.abs(diff) > 0.15) {
+            ra.railCurrent = (ra.railCurrent || 0) + diff * 0.18;
+            ra.rail.style.transform = 'translate3d(' + ra.railCurrent.toFixed(2) + 'px,0,0)';
+          } else if (diff !== 0) {
+            ra.railCurrent = ra.railTarget;
+            ra.rail.style.transform = 'translate3d(' + ra.railCurrent.toFixed(2) + 'px,0,0)';
+          }
+        }
+      }
       // Deadband. A phone decoder cannot service a seek every frame, so asking
       // for one costs more than it shows; 20ms of clip is under a frame of
       // footage anyway.
