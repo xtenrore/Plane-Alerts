@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import threading
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Iterable
 from uuid import uuid4
@@ -504,6 +505,7 @@ class SQLiteDatabase:
             )
         """)
         self._lock = asyncio.Lock()
+        self._thread_lock = threading.RLock()
         self._collections: dict[str, SQLiteCollection] = {}
 
     def __getitem__(self, name: str) -> SQLiteCollection:
@@ -544,13 +546,29 @@ class SQLiteDatabase:
         await self._run(op)
         return destination
 
+    def _begin_immediate_sync(self) -> None:
+        if self._connection.in_transaction:
+            self._connection.rollback()
+        self._connection.execute("BEGIN IMMEDIATE")
+
+    def _rollback_if_active_sync(self) -> None:
+        if self._connection.in_transaction:
+            self._connection.rollback()
+
     async def close(self) -> None:
         async with self._lock:
-            await asyncio.to_thread(self._connection.close)
+            def op() -> None:
+                with self._thread_lock:
+                    self._rollback_if_active_sync()
+                    self._connection.close()
+            await asyncio.to_thread(op)
 
     async def _run(self, func):
         async with self._lock:
-            return await asyncio.to_thread(func)
+            def guarded():
+                with self._thread_lock:
+                    return func()
+            return await asyncio.to_thread(guarded)
 
     async def _execute_scalar(self, sql: str) -> Any:
         def op() -> Any:
@@ -582,10 +600,13 @@ class SQLiteDatabase:
                     expired.append(str(row["doc_key"]))
                     break
         if expired:
+            in_tx = self._connection.in_transaction
             self._connection.executemany(
                 "DELETE FROM plane_documents WHERE collection=? AND doc_key=?",
                 [(collection, key) for key in expired],
             )
+            if not in_tx and self._connection.in_transaction:
+                self._connection.commit()
 
     def _all_sync(self, collection: str) -> list[dict[str, Any]]:
         self._purge_expired_sync(collection)
@@ -627,14 +648,14 @@ class SQLiteDatabase:
 
     async def _insert_document(self, collection: str, document: dict[str, Any]) -> None:
         def op() -> None:
-            self._connection.execute("BEGIN IMMEDIATE")
+            self._begin_immediate_sync()
             try:
                 if any(doc.get("_id") == document.get("_id") for doc in self._all_sync(collection)):
                     raise ValueError(f"Duplicate _id in {collection}")
                 self._write_document_sync(collection, document)
                 self._connection.execute("COMMIT")
             except Exception:
-                self._connection.execute("ROLLBACK")
+                self._rollback_if_active_sync()
                 raise
         await self._run(op)
 
@@ -651,7 +672,7 @@ class SQLiteDatabase:
 
     async def _update_documents(self, collection: str, query: dict[str, Any], update: dict[str, Any], *, multi: bool, upsert: bool) -> Any:
         def op() -> Any:
-            self._connection.execute("BEGIN IMMEDIATE")
+            self._begin_immediate_sync()
             try:
                 documents = self._all_sync(collection)
                 matching = [doc for doc in documents if _matches(doc, query)]
@@ -673,13 +694,13 @@ class SQLiteDatabase:
                 self._connection.execute("COMMIT")
                 return SimpleNamespace(matched_count=len(targets), modified_count=modified, upserted_id=upserted_id, acknowledged=True)
             except Exception:
-                self._connection.execute("ROLLBACK")
+                self._rollback_if_active_sync()
                 raise
         return await self._run(op)
 
     async def _replace_one(self, collection: str, query: dict[str, Any], replacement: dict[str, Any], *, upsert: bool) -> Any:
         def op() -> Any:
-            self._connection.execute("BEGIN IMMEDIATE")
+            self._begin_immediate_sync()
             try:
                 documents = self._all_sync(collection)
                 existing = next((doc for doc in documents if _matches(doc, query)), None)
@@ -701,13 +722,13 @@ class SQLiteDatabase:
                 self._connection.execute("COMMIT")
                 return SimpleNamespace(matched_count=matched, modified_count=modified, upserted_id=upserted_id, acknowledged=True)
             except Exception:
-                self._connection.execute("ROLLBACK")
+                self._rollback_if_active_sync()
                 raise
         return await self._run(op)
 
     async def _delete_documents(self, collection: str, query: dict[str, Any], *, multi: bool) -> Any:
         def op() -> Any:
-            self._connection.execute("BEGIN IMMEDIATE")
+            self._begin_immediate_sync()
             try:
                 matches = [doc for doc in self._all_sync(collection) if _matches(doc, query)]
                 targets = matches if multi else matches[:1]
@@ -719,7 +740,7 @@ class SQLiteDatabase:
                 self._connection.execute("COMMIT")
                 return SimpleNamespace(deleted_count=len(targets), acknowledged=True)
             except Exception:
-                self._connection.execute("ROLLBACK")
+                self._rollback_if_active_sync()
                 raise
         return await self._run(op)
 

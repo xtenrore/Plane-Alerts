@@ -2,6 +2,11 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v8.0.0 — Master Plan Flagship Release: Cancellation-Safe SQLite Transactions & Full Smart Spotting Suite
+
+- **Cancellation-Safe SQLite Transactions (`app/local_database_v55.py`, `tests/test_v80_release.py`):** Added a thread-level `RLock` inside `SQLiteDatabase._run()` plus `_begin_immediate_sync()` / `_rollback_if_active_sync()` guards and explicit TTL purge commits, permanently eliminating live `OperationalError: cannot start a transaction within a transaction` errors surfaced during `notification_telemetry` `asyncio.wait_for` cancellations.
+- **Flagship v8 Platform Milestone:** Ships the complete master-plan suite (Jules/Gemini CLI UI theme, smooth ScrollCraft horizontal rail, animated onboarding + Leaflet dark map, airline-on-plane exclusions, solar+cloud visibility modes, AI natural-language Profile Builder, Smart `r = 15 km` location mode, and Public No-Auth API `/api/v1/*`). Details: `docs/releases/v8.0.0.md`.
+
 ## v7.9.0 — Core Bug Fixes, Smart Alerting Engines, AI Profile Builder, Smart 15 km Location & Public API v1
 
 - **Critical Live & Data Bug Fixes (`app/intelligence/terrain_visibility_v6.py`, `app/bot/next60.py`, `app/v7/user_routes.py`, `app/v7/node_routes.py`):** Fixed the `NameError: name 'time' is not defined` cache-read crash in `terrain_visibility_v6.py`, fixed Next 60 passed-plane pruning across Web and Telegram (including automatic Telegram message pruning as flights pass), added live `max_age_minutes` feed expiration on `/api/v7/me/passes`, and aggregated main-server `spotted_passes` into `/api/v7/leaderboard` rare catch totals.
