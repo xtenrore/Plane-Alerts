@@ -4,11 +4,17 @@ Plane Alerts is an aircraft spotting alert platform you can use via **either the
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v7.9.0**
+**Current code version: Plane Alerts v8.0.0**
 
 **Current prediction version: `7.0`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Telegram Bot: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v8.0.0 — Master Plan Flagship Release: Cancellation-Safe SQLite Transactions & Full Smart Spotting Suite
+
+- **Cancellation-Safe SQLite Transactions (`app/local_database_v55.py`, `tests/test_v80_release.py`)**: Fixes live `OperationalError: cannot start a transaction within a transaction` errors under `asyncio.wait_for` timeout cancellation by guarding SQLite worker threads with a thread-level `RLock` and `in_transaction` rollback/commit checks.
+- **Full Master-Plan Platform**: Consolidates the Jules / Gemini CLI dark UI theme, smooth 60–120 fps horizontal ScrollCraft panning, animated First-Run Onboarding Wizard + Leaflet CARTO Dark map picker, `"Request a Setting"` → Prediction Lab handoff, live Next 60 / Recent Passes auto-pruning, server-aggregated rare catches, per-aircraft airline exclusions, cached airframe-age predicates, NOAA solar + cloud poor-visibility controls, bottom-bar AI Profile Builder, Live & Smart `r = 15 km` location mode, and Public No-Auth API (`/api/v1/*`).
+- See [release notes](docs/releases/v8.0.0.md).
 
 ## v7.9.0 — Jules/Gemini CLI Redesign, Animated Onboarding, Smart Alerting, AI Profile Builder, Smart 15 km Location & Public API v1
 
