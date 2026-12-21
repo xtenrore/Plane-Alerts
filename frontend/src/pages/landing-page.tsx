@@ -108,6 +108,12 @@ export function LandingPage() {
   const panViewportRef = useRef<HTMLDivElement | null>(null);
   const scRef = useRef<ScrollCraftInstance | null>(null);
   const lastProgressRef = useRef<number>(0.18);
+  const sweepRef = useRef<SVGGElement | null>(null);
+  const planeDotRef = useRef<SVGGElement | null>(null);
+  const progressTextRef = useRef<SVGTextElement | null>(null);
+  const etaTextRef = useRef<HTMLDivElement | null>(null);
+  const cpaTextRef = useRef<HTMLDivElement | null>(null);
+  const elevTextRef = useRef<HTMLSpanElement | null>(null);
 
   const [sort, setSort] = useState<"score" | "rare_passes" | "passes" | "uptime">("score");
   const [summary, setSummary] = useState<LeaderboardSummary>({
@@ -120,16 +126,32 @@ export function LandingPage() {
   });
   const [leaders, setLeaders] = useState<LeaderboardRow[]>([]);
   const [loadingLb, setLoadingLb] = useState(true);
-  const [radarProgress, setRadarProgress] = useState(0.18);
   const [motionPaused, setMotionPaused] = useState(false);
 
-  // Mount official ScrollCraft runtime (capital C, .mount()) & sync radar corridor without 60fps re-render spam
+  // Mount official ScrollCraft runtime & drive hero radar via direct DOM refs (ZERO full-page React re-renders!)
   useEffect(() => {
     const el = rootRef.current;
     if (!el) return;
 
     const sc = window.ScrollCraft?.mount(el) ?? null;
     scRef.current = sc;
+
+    const paintRadar = (val: number) => {
+      const px = 48 + val * 264;
+      const py = 236 - Math.sin(val * Math.PI) * 92 - val * 98;
+      const deg = (val * 310 + 35) % 360;
+      const eta = Math.max(0, Math.round((1 - val) * 240));
+      const cpa = (1.1 + Math.abs(0.55 - val) * 9.8).toFixed(1);
+      const elev = Math.round(14 + Math.sin(val * Math.PI) * 58);
+
+      if (sweepRef.current) sweepRef.current.setAttribute("transform", `rotate(${deg.toFixed(1)} 180 140)`);
+      if (planeDotRef.current) planeDotRef.current.setAttribute("transform", `translate(${px.toFixed(1)} ${py.toFixed(1)})`);
+      if (progressTextRef.current) progressTextRef.current.textContent = `CORRIDOR PROGRESS ${Math.round(val * 100)}%`;
+      if (etaTextRef.current) etaTextRef.current.textContent = `${Math.floor(eta / 60)}:${String(eta % 60).padStart(2, "0")}`;
+      if (cpaTextRef.current) cpaTextRef.current.textContent = `${cpa} km`;
+      if (elevTextRef.current) elevTextRef.current.textContent = `${elev}°`;
+    };
+    paintRadar(lastProgressRef.current);
 
     let rafId = 0;
     let lastTs = performance.now();
@@ -142,18 +164,20 @@ export function LandingPage() {
         const isDesktopPinned = window.innerWidth >= 1024 && window.innerHeight >= 680;
         let next = lastProgressRef.current;
         if (isDesktopPinned) {
-          const rawStr = heroActRef.current.style.getPropertyValue("--sc-p");
-          const parsed = parseFloat(rawStr);
-          if (!Number.isNaN(parsed)) {
-            next = Math.max(0, Math.min(1, parsed));
+          // Only update while hero act is still in/near viewport (skip work when scrolled into Act 2/3)
+          if (window.scrollY < window.innerHeight * 2.2) {
+            const rawStr = heroActRef.current.style.getPropertyValue("--sc-p");
+            const parsed = parseFloat(rawStr);
+            if (!Number.isNaN(parsed)) {
+              next = Math.max(0, Math.min(1, parsed));
+            }
           }
-        } else if (!window.ScrollCraft?.reduce) {
-          // On compact/mobile layouts where Act 1 flows unpinned, glide the corridor smoothly
+        } else if (!window.ScrollCraft?.reduce && window.scrollY < window.innerHeight * 1.4) {
           next = (lastProgressRef.current + dt * 0.11) % 1;
         }
-        if (Math.abs(next - lastProgressRef.current) >= 0.004) {
+        if (Math.abs(next - lastProgressRef.current) >= 0.002) {
           lastProgressRef.current = next;
-          setRadarProgress(next);
+          paintRadar(next);
         }
       }
       rafId = requestAnimationFrame(syncRadar);
@@ -213,8 +237,8 @@ export function LandingPage() {
     vp.scrollBy({ left: dir * 340, behavior: "smooth" });
   };
 
-  // Derived deterministic overhead pass telemetry from scroll progress (Signature Move)
-  const p = radarProgress;
+  // Initial static telemetry values (subsequent scroll frames update via direct DOM refs)
+  const p = 0.18;
   const planeX = 48 + p * 264;
   const planeY = 236 - Math.sin(p * Math.PI) * 92 - p * 98;
   const sweepDeg = (p * 310 + 35) % 360;
@@ -397,7 +421,7 @@ export function LandingPage() {
                     <circle cx="180" cy="140" r="36" fill="none" stroke="#38bdf8" strokeOpacity="0.45" strokeWidth="1.2" />
                     <line x1="180" y1="18" x2="180" y2="262" stroke="#16253d" strokeWidth="1" />
                     <line x1="40" y1="140" x2="320" y2="140" stroke="#16253d" strokeWidth="1" />
-                    <g transform={`rotate(${sweepDeg} 180 140)`}>
+                    <g ref={sweepRef} transform={`rotate(${sweepDeg} 180 140)`}>
                       <line x1="180" y1="140" x2="180" y2="28" stroke="#38bdf8" strokeOpacity="0.5" strokeWidth="1.5" />
                     </g>
                     <path
@@ -409,14 +433,14 @@ export function LandingPage() {
                       strokeOpacity="0.7"
                     />
                     <circle cx="180" cy="140" r="4.5" fill="#eef4fb" />
-                    <g transform={`translate(${planeX} ${planeY})`}>
+                    <g ref={planeDotRef} transform={`translate(${planeX} ${planeY})`}>
                       <circle r="10" fill="#38bdf8" fillOpacity="0.18" />
                       <circle r="4.5" fill="#38bdf8" />
                     </g>
                     <text x="14" y="24" fill="#7d98b6" fontSize="10" fontFamily="JetBrains Mono, monospace">
                       15 KM RADIUS · TERRAIN LOS CLEAR
                     </text>
-                    <text x="14" y="266" fill="#38bdf8" fontSize="10" fontFamily="JetBrains Mono, monospace">
+                    <text ref={progressTextRef} x="14" y="266" fill="#38bdf8" fontSize="10" fontFamily="JetBrains Mono, monospace">
                       {`CORRIDOR PROGRESS ${Math.round(p * 100)}%`}
                     </text>
                   </svg>
@@ -435,13 +459,13 @@ export function LandingPage() {
                   <div className="grid grid-cols-2 gap-2.5">
                     <div className="rounded-xl border border-[#1c2d48] bg-[#0d172a] p-2.5">
                       <div className="font-mono text-[10px] uppercase text-[#8ea7c4]">ETA</div>
-                      <div className="mt-0.5 font-mono text-base font-semibold text-[#eef4fb]">
+                      <div ref={etaTextRef} className="mt-0.5 font-mono text-base font-semibold text-[#eef4fb]">
                         {Math.floor(etaSeconds / 60)}:{String(etaSeconds % 60).padStart(2, "0")}
                       </div>
                     </div>
                     <div className="rounded-xl border border-[#1c2d48] bg-[#0d172a] p-2.5">
                       <div className="font-mono text-[10px] uppercase text-[#8ea7c4]">CPA</div>
-                      <div className="mt-0.5 font-mono text-base font-semibold text-[#38bdf8]">
+                      <div ref={cpaTextRef} className="mt-0.5 font-mono text-base font-semibold text-[#38bdf8]">
                         {cpaKm} km
                       </div>
                     </div>
@@ -450,7 +474,7 @@ export function LandingPage() {
                   <div className="rounded-xl border border-[#1c2d48] bg-[#0d172a] p-2.5">
                     <div className="flex items-center justify-between text-xs">
                       <span className="text-[#8ea7c4]">Max Elevation</span>
-                      <span className="font-mono font-semibold text-[#eef4fb]">{elevDeg}°</span>
+                      <span ref={elevTextRef} className="font-mono font-semibold text-[#eef4fb]">{elevDeg}°</span>
                     </div>
                     <div className="mt-1.5 flex items-center justify-between text-xs">
                       <span className="text-[#8ea7c4]">Push Channel</span>
@@ -508,13 +532,13 @@ export function LandingPage() {
           </div>
 
           <div ref={panViewportRef} className="pa-sc-pan-viewport pa-scroll-x">
-            <div data-sc-pan="0.02" className="pa-sc-pan-rail flex gap-5 will-change-transform">
+            <div data-sc-pan="0.02" className="pa-sc-pan-rail flex gap-5 will-change-transform [backface-visibility:hidden]">
               {CAPABILITY_CARDS.map((item) => {
                 const Icon = item.icon;
                 return (
                   <article
                     key={item.title}
-                    className="w-[300px] shrink-0 rounded-2xl border border-[#1e2f4a] bg-[#0e182b] p-6 sm:w-[360px]"
+                    className="w-[300px] shrink-0 rounded-2xl border border-[#1e2f4a] bg-[#0e182b] p-6 sm:w-[360px] [contain:layout_style_paint]"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="flex size-10 items-center justify-center rounded-xl border border-[#253b5e] bg-[#13223b]">

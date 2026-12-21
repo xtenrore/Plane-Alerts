@@ -105,13 +105,32 @@ def _detail_text(now: datetime, doc: dict[str, Any]) -> str:
     return (f"✈️ <b>{callsign}</b>\nAircraft: <b>{aircraft_type}</b>\nETA to closest approach: <b>{_eta_text(now, doc)}</b>\nProjected closest: <b>{_distance_text(doc)}</b>\nConfidence: <b>{confidence}</b>\nState: {stage_text}\nSource: {source_text}\nICAO24: <code>{icao}</code>")
 
 
+_PASSED_STAGES = frozenset({"passed", "completed", "cancelled", "canceled", "departed", "receding_passed"})
+_AUTO_PRUNE_TASKS: dict[tuple[int, int], asyncio.Task[Any]] = {}
+_MAX_AUTO_PRUNE_TASKS = 256
+
+
+def _is_passed_doc(now: datetime, doc: dict[str, Any]) -> bool:
+    stage = str(doc.get("stage") or "").strip().lower()
+    if stage in _PASSED_STAGES:
+        return True
+    miss_state = str(doc.get("candidate_state") or "").strip().lower()
+    if miss_state in {"will not approach", "moving away", "turning away", "passed"}:
+        return True
+    cpa = _aware(doc.get("predicted_cpa_at"))
+    if cpa is None:
+        return True
+    return (cpa - now).total_seconds() <= 0.0
+
+
 def render_next60_native(now: datetime, docs: list[dict[str, Any]]) -> tuple[str, InlineKeyboardMarkup | None]:
     buckets: dict[str, list[dict[str, Any]]] = {"0–15 min": [], "15–30 min": [], "30–60 min": []}; visible: list[dict[str, Any]] = []
     for doc in docs:
+        if _is_passed_doc(now, doc): continue
         cpa = _aware(doc.get("predicted_cpa_at"))
         if cpa is None: continue
         horizon = (cpa - now).total_seconds() / 60.0
-        if horizon < 0 or horizon > 60: continue
+        if horizon <= 0 or horizon > 60: continue
         buckets[_bucket(horizon)].append(doc); visible.append(doc)
     lines = ["✈️ <b>Next 60 Minutes</b>", "<i>Type · flight · ETA · closest pass</i>"]
     if not visible:
@@ -135,10 +154,11 @@ def render_next60_native(now: datetime, docs: list[dict[str, Any]]) -> tuple[str
 def render_next60(now: datetime, docs: list[dict[str, Any]]) -> str:
     buckets: dict[str, list[dict[str, Any]]] = {"0–15 min": [], "15–30 min": [], "30–60 min": []}
     for doc in docs:
+        if _is_passed_doc(now, doc): continue
         cpa = _aware(doc.get("predicted_cpa_at"))
         if cpa is None: continue
         horizon = (cpa - now).total_seconds() / 60.0
-        if 0 <= horizon <= 60: buckets[_bucket(horizon)].append(doc)
+        if 0 < horizon <= 60: buckets[_bucket(horizon)].append(doc)
     lines = ["✈️ <b>Plane Alerts · Next 60 Minutes</b>"]
     for label in ("0–15 min", "15–30 min", "30–60 min"):
         lines.append(f"\n<b>{label}</b>"); rows = sorted(buckets[label], key=lambda d: _aware(d.get("predicted_cpa_at")) or now)
@@ -247,6 +267,9 @@ def _live_state_doc(state: dict[str, Any], now: datetime, type_cache: dict[str, 
     miss_state = str(state.get("candidate_state") or "")
     if miss_state in {"Will not approach", "Moving away", "Turning away", "Passed"}:
         return None
+    stage_lower = str(state.get("stage") or "").strip().lower()
+    if stage_lower in _PASSED_STAGES:
+        return None
     try:
         eta_s = float(state.get("time_to_cpa_s"))
     except (TypeError, ValueError):
@@ -259,7 +282,7 @@ def _live_state_doc(state: dict[str, Any], now: datetime, type_cache: dict[str, 
         return None
     cpa_at = captured + timedelta(seconds=eta_s)
     horizon_s = (cpa_at - now).total_seconds()
-    if horizon_s < 0 or horizon_s > 3600:
+    if horizon_s <= 0 or horizon_s > 3600:
         return None
     cache = type_cache or {}
     icao = str(state.get("aircraft_icao24") or "").lower().strip()
@@ -357,6 +380,69 @@ async def build_next60_docs(user_id: int, now: datetime) -> list[dict[str, Any]]
     return docs[:MAX_ROWS]
 
 
+def _schedule_next60_auto_prune(sent_message: Any, user_id: int, initial_docs: list[dict[str, Any]]) -> None:
+    """Automatically edit a Telegram /next60 message to drop flights once they pass."""
+    if sent_message is None or not hasattr(sent_message, "edit_text"):
+        return
+    chat_id = getattr(sent_message, "chat_id", None)
+    msg_id = getattr(sent_message, "message_id", None)
+    if chat_id is None or msg_id is None:
+        return
+    key = (int(chat_id), int(msg_id))
+    prev = _AUTO_PRUNE_TASKS.pop(key, None)
+    if prev is not None and not prev.done():
+        prev.cancel()
+    if len(_AUTO_PRUNE_TASKS) >= _MAX_AUTO_PRUNE_TASKS:
+        oldest_key = next(iter(_AUTO_PRUNE_TASKS))
+        old_task = _AUTO_PRUNE_TASKS.pop(oldest_key, None)
+        if old_task is not None and not old_task.done():
+            old_task.cancel()
+
+    async def _worker() -> None:
+        active_docs = [d for d in initial_docs if not _is_passed_doc(datetime.now(timezone.utc), d)]
+        deadline = datetime.now(timezone.utc) + timedelta(minutes=30)
+        try:
+            while active_docs and datetime.now(timezone.utc) < deadline:
+                now_dt = datetime.now(timezone.utc)
+                next_cpas = [
+                    (_aware(d.get("predicted_cpa_at")) - now_dt).total_seconds()
+                    for d in active_docs
+                    if _aware(d.get("predicted_cpa_at")) is not None
+                ]
+                if not next_cpas:
+                    break
+                wait_s = max(5.0, min(120.0, min(next_cpas) + 3.0))
+                await asyncio.sleep(wait_s)
+                now_dt = datetime.now(timezone.utc)
+                remaining = [d for d in active_docs if not _is_passed_doc(now_dt, d)]
+                if len(remaining) != len(active_docs):
+                    active_docs = remaining
+                    try:
+                        fresh = await build_next60_docs(user_id, now_dt)
+                        active_docs = [d for d in fresh if not _is_passed_doc(now_dt, d)]
+                    except Exception:
+                        pass
+                    text, keyboard = render_next60_native(now_dt, active_docs)
+                    try:
+                        await sent_message.edit_text(
+                            text,
+                            parse_mode=ParseMode.HTML,
+                            reply_markup=keyboard,
+                            disable_web_page_preview=True,
+                        )
+                    except Exception:
+                        break
+        except asyncio.CancelledError:
+            return
+        finally:
+            _AUTO_PRUNE_TASKS.pop(key, None)
+
+    try:
+        _AUTO_PRUNE_TASKS[key] = asyncio.create_task(_worker())
+    except RuntimeError:
+        pass
+
+
 async def cmd_next60(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     del context; user = update.effective_user; message = update.message
     if user is None or message is None: return
@@ -364,7 +450,9 @@ async def cmd_next60(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     if not user_doc or not user_doc.get("setup_complete"):
         await message.reply_text("Finish /start setup first so Plane Alerts knows which location to forecast for."); return
     now = datetime.now(timezone.utc); docs = await build_next60_docs(user.id, now); text, keyboard = render_next60_native(now, docs)
-    await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard, disable_web_page_preview=True)
+    sent = await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard, disable_web_page_preview=True)
+    if docs:
+        _schedule_next60_auto_prune(sent, user.id, docs)
 
 
 async def cb_next60_more(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

@@ -453,15 +453,35 @@ async def public_local_hosters_leaderboard(
             }
         )
 
+    # Also include this main server's own spotted_passes not already attributed to a public remote node
+    server_row = await v7_db.afetch_one(
+        """
+        SELECT
+            COUNT(DISTINCT sp.icao_hex) AS server_aircraft_tracked,
+            COUNT(*) AS server_passes_detected,
+            COALESCE(SUM(CASE WHEN sp.rarity_score >= 60 THEN 1 ELSE 0 END), 0) AS server_rare_passes
+        FROM spotted_passes sp
+        WHERE sp.node_id IS NULL
+           OR sp.node_id NOT IN (
+               SELECT l.node_id
+               FROM node_leaderboard_stats l
+               JOIN users u ON u.id = l.user_id
+               WHERE l.public_opt_in = 1 AND u.is_suspended = 0
+           )
+        """
+    ) or {}
+
     return {
         "sort": sort,
         "summary": {
             "total_hosters": int(summary_row.get("total_hosters") or 0),
             "online_nodes": int(summary_row.get("online_nodes") or 0),
-            "total_aircraft_tracked": int(summary_row.get("total_aircraft_tracked") or 0),
-            "total_passes_detected": int(summary_row.get("total_passes_detected") or 0),
-            "total_rare_passes": int(summary_row.get("total_rare_passes") or 0),
+            "total_aircraft_tracked": int(summary_row.get("total_aircraft_tracked") or 0) + int(server_row.get("server_aircraft_tracked") or 0),
+            "total_passes_detected": int(summary_row.get("total_passes_detected") or 0) + int(server_row.get("server_passes_detected") or 0),
+            "total_rare_passes": int(summary_row.get("total_rare_passes") or 0) + int(server_row.get("server_rare_passes") or 0),
             "total_uptime_hours": round(int(summary_row.get("total_uptime_seconds") or 0) / 3600.0, 1),
+            "server_passes_detected": int(server_row.get("server_passes_detected") or 0),
+            "server_rare_passes": int(server_row.get("server_rare_passes") or 0),
         },
         "leaders": leaders,
     }

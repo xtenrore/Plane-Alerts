@@ -419,16 +419,30 @@ def _find_cached_live_aircraft(icao_hex: str = "", callsign: str = "") -> dict[s
 async def list_my_spotted_passes(
     min_rarity: int = Query(default=0, ge=0, le=100),
     limit: int = Query(default=40, ge=1, le=200),
+    max_age_minutes: int = Query(default=0, ge=0, le=10080),
     ctx: AuthContext = Depends(require_auth),
 ) -> dict[str, Any]:
-    rows = await v7_db.afetch_all(
-        """
-        SELECT * FROM spotted_passes
-        WHERE user_id = ? AND rarity_score >= ?
-        ORDER BY spotted_at_utc DESC LIMIT ?
-        """,
-        (ctx.user_id, min_rarity, limit),
-    )
+    if max_age_minutes > 0:
+        from datetime import timedelta
+
+        cutoff = (datetime.now(timezone.utc) - timedelta(minutes=max_age_minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rows = await v7_db.afetch_all(
+            """
+            SELECT * FROM spotted_passes
+            WHERE user_id = ? AND rarity_score >= ? AND spotted_at_utc >= ?
+            ORDER BY spotted_at_utc DESC LIMIT ?
+            """,
+            (ctx.user_id, min_rarity, cutoff, limit),
+        )
+    else:
+        rows = await v7_db.afetch_all(
+            """
+            SELECT * FROM spotted_passes
+            WHERE user_id = ? AND rarity_score >= ?
+            ORDER BY spotted_at_utc DESC LIMIT ?
+            """,
+            (ctx.user_id, min_rarity, limit),
+        )
     items = []
     for r in rows:
         item = dict(r)
@@ -442,7 +456,7 @@ async def list_my_spotted_passes(
             registration=str(item.get("registration") or ""),
         )
         items.append(item)
-    return {"items": items}
+    return {"items": items, "max_age_minutes": max_age_minutes}
 
 
 @router.get("/next60")
@@ -521,14 +535,32 @@ async def get_my_next60(
             key = f"live-{anon}"
         merged[key] = doc
 
+    # Cross-check recently spotted passes (last 10 min) so already-passed planes never linger in Next 60
+    from datetime import timedelta
+
+    recent_cutoff = (now - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    recent_pass_rows = await v7_db.afetch_all(
+        "SELECT icao_hex, callsign FROM spotted_passes WHERE user_id = ? AND spotted_at_utc >= ?",
+        (ctx.user_id, recent_cutoff),
+    )
+    recently_passed_hex = {str(r.get("icao_hex") or "").strip().upper() for r in recent_pass_rows if r.get("icao_hex")}
+    recently_passed_cs = {str(r.get("callsign") or "").strip().upper() for r in recent_pass_rows if r.get("callsign")}
+    _passed_stages = {"passed", "completed", "cancelled", "canceled", "departed", "receding_passed"}
+
     rows: list[dict[str, Any]] = []
     for doc in merged.values():
+        stage_norm = str(doc.get("stage") or "").strip().lower()
+        if stage_norm in _passed_stages:
+            continue
         cpa_at = doc.get("predicted_cpa_at")
         if not isinstance(cpa_at, datetime):
             continue
         cpa_utc = cpa_at.replace(tzinfo=timezone.utc) if cpa_at.tzinfo is None else cpa_at.astimezone(timezone.utc)
-        eta_s = max(0.0, (cpa_utc - now).total_seconds())
-        minutes = max(0, int(round(eta_s / 60.0)))
+        raw_eta_s = (cpa_utc - now).total_seconds()
+        if raw_eta_s <= 0.0 or raw_eta_s > 3600.0:
+            continue
+        eta_s = raw_eta_s
+        minutes = max(1, int(round(eta_s / 60.0)))
         if minutes > 60:
             continue
         ac_type = str(doc.get("aircraft_type") or "").strip().upper()
@@ -536,6 +568,8 @@ async def get_my_next60(
             continue
         callsign = str(doc.get("callsign") or doc.get("aircraft_icao24") or "Unknown").strip().upper()
         icao_hex = str(doc.get("aircraft_icao24") or "").strip().upper()
+        if (icao_hex and icao_hex in recently_passed_hex) or (callsign and callsign in recently_passed_cs):
+            continue
         cached_live = _find_cached_live_aircraft(icao_hex=icao_hex, callsign=callsign)
         if cached_live:
             if not icao_hex:

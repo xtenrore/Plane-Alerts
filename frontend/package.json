@@ -9,7 +9,9 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@types/leaflet": "^1.9.23",
     "@untitledui/icons": "^0.0.23",
+    "leaflet": "^1.9.4",
     "react": "^19.0.0",
     "react-aria-components": "^1.7.0",
     "react-dom": "^19.0.0",

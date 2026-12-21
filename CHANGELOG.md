@@ -2,6 +2,11 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v7.9.0 — Core Bug Fixes, Smart Alerting Engines, AI Profile Builder, Smart 15 km Location & Public API v1
+
+- **Critical Live & Data Bug Fixes (`app/intelligence/terrain_visibility_v6.py`, `app/bot/next60.py`, `app/v7/user_routes.py`, `app/v7/node_routes.py`):** Fixed the `NameError: name 'time' is not defined` cache-read crash in `terrain_visibility_v6.py`, fixed Next 60 passed-plane pruning across Web and Telegram (including automatic Telegram message pruning as flights pass), added live `max_age_minutes` feed expiration on `/api/v7/me/passes`, and aggregated main-server `spotted_passes` into `/api/v7/leaderboard` rare catch totals.
+- **Smart Alerting, AI Profile Compiler, Smart `r = 15 km` Location & Public API v1 (`app/aircraft/filtering.py`, `app/aircraft/airframe_age.py`, `app/intelligence/solar_conditions.py`, `app/v7/ai_profile_builder.py`, `app/v7/smart_location.py`, `app/v7/public_api_v1.py`, `app/v7/migrations/004_onboarding_smart_profiles.sql`):** Added per-aircraft airline exclusions, deterministic custom predicate rules (including cached airframe age checks), local NOAA solar + cloud poor-visibility suppress/warn controls, AI natural-language profile drafting with clarification & honest refusal, Smart `r = 15 km` corridor threat checking, onboarding state & Prediction Lab setting-request persistence, and a generous no-auth per-IP rate-limited `/api/v1/*` Public API. Details: `docs/releases/v7.9.0.md`.
+
 ## v7.8.0 — Prediction Lab Fix: Eliminate Live `v35` Provider Starvation & Sentinel Contention
 
 - **Live `v35` vs. Shadow Sentinel Provider Pacing & Contention Fix (`app/aircraft/providers.py`, `app/sentinel_network.py`, `app/worker/v35.py`, `tests/test_prediction_lab_v78_fixes.py`):** Added `AircraftDataProvider.time_until_ready_s()`, updated shadow-only `sentinel_network` to deprioritize providers pinned as sticky by active live `v35` user regions and re-check `can_request_now()` immediately before each query, and updated `v35.SharedRegionPoller.poll()` to briefly await a healthy closed-circuit provider's remaining `_min_interval` (`<= 2.1s`) instead of dropping out to stale `v35_region_continuity` data (`909`/24h) or emitting `adsb_no_provider_available` (`128`/24h). Details: `docs/releases/v7.8.0.md`.

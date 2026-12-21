@@ -28,6 +28,12 @@ import { useAuth } from "@/providers/auth-context";
 import { Badge, Button, Card, ToastBanner, ToggleSwitch } from "@/components/base/ui-primitives";
 import { PushGuideModal } from "@/components/application/push-guide-modal";
 import { PlaneInfoData, PlaneInfoDrawer, PlaneLinks } from "@/components/application/plane-info-drawer";
+import { OnboardingWizard } from "@/components/application/onboarding-wizard";
+import {
+  AiProfileBuilderBar,
+  AirlineAndConditionsPanel,
+  SmartLocationCard,
+} from "@/components/application/smart-profile-controls";
 
 type TabId = "overview" | "profiles" | "push" | "summary" | "nodes" | "email";
 
@@ -114,7 +120,17 @@ interface ProfileRow {
   max_alt_ft: number | null;
   min_elevation_deg: number | null;
   notifications_enabled: boolean;
+  location_mode?: string;
+  location_interval_minutes?: number;
   filter?: ProfileFilterConfig;
+  rules?: {
+    excluded_airlines?: string[];
+    excluded_airlines_by_type?: Record<string, string[]>;
+    custom_predicates?: Record<string, unknown>[];
+    poor_conditions_mode?: "suppress" | "alert_with_warning";
+    is_custom_profile?: boolean;
+    custom_summary?: string[];
+  };
 }
 
 const POPULAR_CUSTOM_ICAOS = ["A388", "B744", "B748", "B77W", "A35K", "A124", "C17", "F35", "GLEX", "B52"];
@@ -272,6 +288,12 @@ export function DashboardPage() {
   const [filterMaxAlt, setFilterMaxAlt] = useState("");
   const [filterMinElev, setFilterMinElev] = useState("");
   const [filterAlertsEnabled, setFilterAlertsEnabled] = useState(true);
+  const [filterExcludedAirlines, setFilterExcludedAirlines] = useState<string[]>([]);
+  const [filterExcludedByType, setFilterExcludedByType] = useState<Record<string, string[]>>({});
+  const [filterPoorConditionsMode, setFilterPoorConditionsMode] = useState<"suppress" | "alert_with_warning">("alert_with_warning");
+  const [onboardingNeeded, setOnboardingNeeded] = useState(false);
+  const [onboardingState, setOnboardingState] = useState<Record<string, unknown>>({});
+  const [showFullPassHistory, setShowFullPassHistory] = useState(false);
   const [savingPlaneFilter, setSavingPlaneFilter] = useState(false);
   const planeFilterSectionRef = useRef<HTMLDivElement | null>(null);
   const [subs, setSubs] = useState<PushSubRow[]>([]);
@@ -293,11 +315,12 @@ export function DashboardPage() {
   const [emailProvs, setEmailProvs] = useState<UserEmailProvRow[]>([]);
   const [hostedFrom, setHostedFrom] = useState("planealerts-summary@mail.xtenrore.com");
 
-  // Form states
+  // Form states (neutral 0, 0 defaults until user sets GPS or specific coordinates)
   const [newProfName, setNewProfName] = useState("Home Horizon");
-  const [newProfLat, setNewProfLat] = useState("41.0082");
-  const [newProfLon, setNewProfLon] = useState("28.9784");
+  const [newProfLat, setNewProfLat] = useState("0");
+  const [newProfLon, setNewProfLon] = useState("0");
   const [newProfRadius, setNewProfRadius] = useState("15");
+  const [locatingGps, setLocatingGps] = useState(false);
 
   const [alwaysRareInput, setAlwaysRareInput] = useState("");
   const [ignoreInput, setIgnoreInput] = useState("");
@@ -331,6 +354,9 @@ export function DashboardPage() {
   const [emailSavedMsg, setEmailSavedMsg] = useState("");
   const [testingEmail, setTestingEmail] = useState(false);
   const [busyRowId, setBusyRowId] = useState<string | null>(null);
+  const [activatingProfileId, setActivatingProfileId] = useState<string | null>(null);
+  const [deletingProfileId, setDeletingProfileId] = useState<string | null>(null);
+  const [confirmDeleteProfileId, setConfirmDeleteProfileId] = useState<string | null>(null);
 
   const notify = useCallback((tone: "success" | "error", text: string) => {
     const id = Date.now() + Math.random();
@@ -362,6 +388,9 @@ export function DashboardPage() {
       setFilterCategories(["All Aircraft"]);
       setFilterCustomTypes([]);
       setFilterDisabledTypes([]);
+      setFilterExcludedAirlines([]);
+      setFilterExcludedByType({});
+      setFilterPoorConditionsMode("alert_with_warning");
       setFilterMinAlt("");
       setFilterMaxAlt("");
       setFilterMinElev("");
@@ -373,6 +402,11 @@ export function DashboardPage() {
     setFilterCategories(flt.selected_categories?.length ? flt.selected_categories : flt.custom_aircraft?.length ? [] : ["All Aircraft"]);
     setFilterCustomTypes(flt.custom_aircraft || []);
     setFilterDisabledTypes(flt.disabled_types || []);
+    setFilterExcludedAirlines(prof.rules?.excluded_airlines || []);
+    setFilterExcludedByType(prof.rules?.excluded_airlines_by_type || {});
+    setFilterPoorConditionsMode(
+      prof.rules?.poor_conditions_mode === "suppress" ? "suppress" : "alert_with_warning"
+    );
     setFilterMinAlt(prof.min_alt_ft !== null && prof.min_alt_ft !== undefined ? String(prof.min_alt_ft) : "");
     setFilterMaxAlt(prof.max_alt_ft !== null && prof.max_alt_ft !== undefined ? String(prof.max_alt_ft) : "");
     setFilterMinElev(prof.min_elevation_deg !== null && prof.min_elevation_deg !== undefined ? String(prof.min_elevation_deg) : "");
@@ -467,13 +501,16 @@ export function DashboardPage() {
       apiGet<{ rarity: RarityConfig }>("/api/v7/me/rarity"),
       apiGet<{ settings: SummaryConfig }>("/api/v7/me/daily-summary"),
       apiGet<{ items: SummaryArchiveRow[] }>("/api/v7/me/daily-summary/history"),
-      apiGet<{ items: PassRow[] }>("/api/v7/me/passes?limit=25"),
+      apiGet<{ items: PassRow[] }>(
+        showFullPassHistory ? "/api/v7/me/passes?limit=40" : "/api/v7/me/passes?limit=25&max_age_minutes=20"
+      ),
       apiGet<{ nodes: NodeRow[] }>("/api/v7/nodes"),
       apiGet<{ providers: UserEmailProvRow[]; hosted_default_from: string }>("/api/v7/me/email-providers"),
       apiGet<Next60Response>("/api/v7/me/next60"),
+      apiGet<{ needs_onboarding: boolean; state: Record<string, unknown> }>("/api/v7/me/onboarding"),
     ]);
 
-    const [pR, subR, tgR, rR, sR, hR, passR, nR, eR, n60R] = results;
+    const [pR, subR, tgR, rR, sR, hR, passR, nR, eR, n60R, obR] = results;
 
     if (pR.status === "fulfilled") {
       const pRes = pR.value;
@@ -521,13 +558,17 @@ export function DashboardPage() {
     if (n60R.status === "fulfilled") {
       setNext60(n60R.value);
     }
+    if (obR && obR.status === "fulfilled") {
+      setOnboardingNeeded(Boolean(obR.value.needs_onboarding));
+      setOnboardingState(obR.value.state || {});
+    }
 
     const failures = results.filter((r) => r.status === "rejected");
     if (failures.length === results.length) {
       setDataError("Could not reach Plane Alerts server. Check your connection and retry.");
     }
     setDataLoading(false);
-  }, [hydrateProfileFilter]);
+  }, [hydrateProfileFilter, showFullPassHistory]);
 
   useEffect(() => {
     if (!loading && !user) {
@@ -542,14 +583,43 @@ export function DashboardPage() {
     }
   }, [loading, user, navigate, loadAll, location.pathname, location.search]);
 
-  // Auto-refresh Next 60 every 45s while viewing Flight Feed
+  // Auto-refresh Next 60 every 30s + client-side 5s live auto-pruning of passed planes (no Refresh click needed!)
   useEffect(() => {
     if (!user || tab !== "overview") return;
-    const id = window.setInterval(() => {
+    const pollId = window.setInterval(() => {
       void loadNext60();
-    }, 45000);
-    return () => window.clearInterval(id);
-  }, [user, tab, loadNext60]);
+    }, 30_000);
+    const pruneId = window.setInterval(() => {
+      const nowMs = Date.now();
+      setNext60((prev) => {
+        if (!prev || !prev.rows?.length) return prev;
+        const alive = prev.rows
+          .map((r) => {
+            const cpaMs = Date.parse(r.predicted_cpa_at);
+            if (Number.isNaN(cpaMs)) return r;
+            const remS = Math.round((cpaMs - nowMs) / 1000);
+            if (remS <= 0) return null;
+            const mins = Math.max(1, Math.round(remS / 60));
+            const bucket: Next60Row["bucket"] = mins <= 15 ? "0–15" : mins <= 30 ? "15–30" : "30–60";
+            return { ...r, eta_seconds: remS, minutes: mins, bucket };
+          })
+          .filter((x): x is Next60Row => x !== null);
+        if (alive.length === prev.rows.length) return prev;
+        return { ...prev, rows: alive, count: alive.length };
+      });
+      if (!showFullPassHistory) {
+        const cutoffMs = nowMs - 20 * 60 * 1000;
+        setPasses((prev) => prev.filter((p) => {
+          const ts = Date.parse(p.spotted_at_utc);
+          return Number.isNaN(ts) || ts >= cutoffMs;
+        }));
+      }
+    }, 5_000);
+    return () => {
+      window.clearInterval(pollId);
+      window.clearInterval(pruneId);
+    };
+  }, [user, tab, loadNext60, showFullPassHistory]);
 
   // Open Plane Info drawer automatically when arriving from a Web Push notification click
   useEffect(() => {
@@ -733,17 +803,33 @@ export function DashboardPage() {
     setDisabledIcaoDraft("");
   };
 
-  const buildFilterPayload = () => ({
-    filter: {
-      selected_categories: filterCategories,
-      custom_aircraft: filterCustomTypes,
-      disabled_types: filterDisabledTypes,
-    },
-    min_alt_ft: filterMinAlt.trim() ? parseInt(filterMinAlt.trim(), 10) : null,
-    max_alt_ft: filterMaxAlt.trim() ? parseInt(filterMaxAlt.trim(), 10) : null,
-    min_elevation_deg: filterMinElev.trim() ? parseFloat(filterMinElev.trim()) : null,
-    notifications_enabled: filterAlertsEnabled,
-  });
+  const buildFilterPayload = () => {
+    const existingProfile = profiles.find((p) => p.id === selectedProfileId);
+    const existingPreds = existingProfile?.rules?.custom_predicates || [];
+    const hasCustom =
+      existingPreds.length > 0 ||
+      filterExcludedAirlines.length > 0 ||
+      Object.keys(filterExcludedByType).length > 0;
+    return {
+      filter: {
+        selected_categories: filterCategories,
+        custom_aircraft: filterCustomTypes,
+        disabled_types: filterDisabledTypes,
+      },
+      rules: {
+        ...(existingProfile?.rules || {}),
+        excluded_airlines: filterExcludedAirlines,
+        excluded_airlines_by_type: filterExcludedByType,
+        poor_conditions_mode: filterPoorConditionsMode,
+        custom_predicates: existingPreds,
+        is_custom_profile: hasCustom || Boolean(existingProfile?.rules?.is_custom_profile),
+      },
+      min_alt_ft: filterMinAlt.trim() ? parseInt(filterMinAlt.trim(), 10) : null,
+      max_alt_ft: filterMaxAlt.trim() ? parseInt(filterMaxAlt.trim(), 10) : null,
+      min_elevation_deg: filterMinElev.trim() ? parseFloat(filterMinElev.trim()) : null,
+      notifications_enabled: filterAlertsEnabled,
+    };
+  };
 
   const handleCreateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1251,10 +1337,19 @@ export function DashboardPage() {
                     <h2 className="font-display text-lg font-bold">Recent Spotted Passes &amp; Rarity</h2>
                     <p className="text-xs text-[#9cb3cc]">Overhead passes scored against your personal rarity rules.</p>
                   </div>
-                  <Button variant="secondary" size="sm" onClick={() => void loadAll()}>
-                    <RefreshCw01 className="size-3.5" aria-hidden="true" />
-                    Refresh
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setShowFullPassHistory((v) => !v)}
+                    >
+                      {showFullPassHistory ? "Live Feed (20m)" : "Full History"}
+                    </Button>
+                    <Button variant="secondary" size="sm" onClick={() => void loadAll()}>
+                      <RefreshCw01 className="size-3.5" aria-hidden="true" />
+                      Refresh
+                    </Button>
+                  </div>
                 </div>
 
                 {passes.length === 0 ? (
@@ -1361,25 +1456,43 @@ export function DashboardPage() {
                         <Plus className="size-4" aria-hidden="true" />
                         {savingProfile ? "Saving Profile..." : "Save & Activate Profile"}
                       </Button>
-                      <Button
-                        variant="secondary"
+                      <button
+                        type="button"
+                        disabled={locatingGps}
                         onClick={() => {
-                          if (!navigator.geolocation) {
-                            notify("error", "Geolocation unavailable in this browser.");
+                          if (!window.isSecureContext && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1") {
+                            notify("error", "Browser GPS requires HTTPS (open via https://planealerts.xtenrore.com) or enter coordinates manually.");
                             return;
                           }
+                          if (!navigator.geolocation) {
+                            notify("error", "Geolocation is unavailable in this browser.");
+                            return;
+                          }
+                          setLocatingGps(true);
                           navigator.geolocation.getCurrentPosition(
                             (pos) => {
                               setNewProfLat(pos.coords.latitude.toFixed(5));
                               setNewProfLon(pos.coords.longitude.toFixed(5));
+                              setLocatingGps(false);
                               notify("success", "Coordinates updated from GPS.");
                             },
-                            () => notify("error", "Could not read GPS location.")
+                            (err) => {
+                              setLocatingGps(false);
+                              if (err.code === 1) {
+                                notify("error", "Location permission denied. Enable location access in your browser/site settings.");
+                              } else if (err.code === 3) {
+                                notify("error", "GPS timed out. Try again outdoors or enter coordinates manually.");
+                              } else {
+                                notify("error", "Could not read GPS position from this device.");
+                              }
+                            },
+                            { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
                           );
                         }}
+                        className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-[#263a57] bg-[#142034] px-4 text-sm font-medium text-[#eef4fb] transition-colors hover:bg-[#1b2b45] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
                       >
-                        Use My GPS
-                      </Button>
+                        {locatingGps ? "Locating GPS..." : "Use My GPS"}
+                      </button>
                     </div>
                   </form>
                 </Card>
@@ -1418,6 +1531,7 @@ export function DashboardPage() {
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className="font-semibold text-[#eef4fb]">{p.name}</span>
                                   {p.is_active ? <Badge tone="success">Active</Badge> : null}
+                                  {p.rules?.is_custom_profile ? <Badge tone="brand">Custom Profile</Badge> : null}
                                   {!p.notifications_enabled ? <Badge tone="warning">Muted</Badge> : null}
                                 </div>
                                 <div className="mt-0.5 font-mono text-xs text-[#8ea7c4]">
@@ -1433,11 +1547,12 @@ export function DashboardPage() {
                                   ) : null}
                                 </div>
                               </div>
-                              <div className="flex flex-wrap items-center gap-1.5">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <Button
                                   size="sm"
                                   variant={isSelected ? "primary" : "secondary"}
                                   onClick={() => {
+                                    setConfirmDeleteProfileId(null);
                                     hydrateProfileFilter(p);
                                     planeFilterSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
                                   }}
@@ -1446,12 +1561,13 @@ export function DashboardPage() {
                                   Pick Planes
                                 </Button>
                                 {!p.is_active ? (
-                                  <Button
-                                    size="sm"
-                                    variant="secondary"
-                                    disabled={busyRowId === p.id}
-                                    onClick={async () => {
-                                      setBusyRowId(p.id);
+                                  <button
+                                    type="button"
+                                    disabled={activatingProfileId === p.id || deletingProfileId === p.id}
+                                    onClick={async (e) => {
+                                      e.stopPropagation();
+                                      setConfirmDeleteProfileId(null);
+                                      setActivatingProfileId(p.id);
                                       try {
                                         await apiPost(`/api/v7/me/profiles/${p.id}/activate`);
                                         notify("success", `Activated "${p.name}".`);
@@ -1459,33 +1575,67 @@ export function DashboardPage() {
                                       } catch (err) {
                                         notify("error", err instanceof Error ? err.message : "Could not activate profile.");
                                       } finally {
-                                        setBusyRowId(null);
+                                        setActivatingProfileId(null);
                                       }
                                     }}
+                                    className="inline-flex h-8 items-center justify-center rounded-lg border border-[#263a57] bg-[#142034] px-3 text-xs font-medium text-[#eef4fb] transition-colors hover:bg-[#1b2b45] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
                                   >
-                                    {busyRowId === p.id ? "Activating..." : "Activate"}
-                                  </Button>
+                                    {activatingProfileId === p.id ? "Activating..." : "Activate"}
+                                  </button>
                                 ) : null}
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  disabled={busyRowId === p.id}
-                                  aria-label={`Delete profile ${p.name}`}
-                                  onClick={async () => {
-                                    setBusyRowId(p.id);
-                                    try {
-                                      await apiDelete(`/api/v7/me/profiles/${p.id}`);
-                                      notify("success", `Profile "${p.name}" removed.`);
-                                      await loadAll();
-                                    } catch (err) {
-                                      notify("error", err instanceof Error ? err.message : "Could not delete profile.");
-                                    } finally {
-                                      setBusyRowId(null);
-                                    }
-                                  }}
-                                >
-                                  <Trash01 className="size-4 text-rose-400" aria-hidden="true" />
-                                </Button>
+
+                                {/* Isolated destructive action zone: never shares state or hitbox with Activate */}
+                                <div className="ml-2 flex items-center gap-1.5 border-l border-[#1f314d] pl-3">
+                                  {confirmDeleteProfileId === p.id ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={deletingProfileId === p.id}
+                                        onClick={async (e) => {
+                                          e.stopPropagation();
+                                          setDeletingProfileId(p.id);
+                                          try {
+                                            await apiDelete(`/api/v7/me/profiles/${p.id}`);
+                                            setConfirmDeleteProfileId(null);
+                                            notify("success", `Profile "${p.name}" removed.`);
+                                            await loadAll();
+                                          } catch (err) {
+                                            notify("error", err instanceof Error ? err.message : "Could not delete profile.");
+                                          } finally {
+                                            setDeletingProfileId(null);
+                                          }
+                                        }}
+                                        className="inline-flex h-8 items-center justify-center rounded-lg border border-rose-500/60 bg-rose-950/90 px-2.5 text-xs font-semibold text-rose-200 hover:bg-rose-900 disabled:opacity-50 cursor-pointer"
+                                      >
+                                        {deletingProfileId === p.id ? "Deleting..." : "Confirm Delete"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={deletingProfileId === p.id}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setConfirmDeleteProfileId(null);
+                                        }}
+                                        className="inline-flex h-8 items-center justify-center rounded-lg border border-[#263a57] bg-[#101a2d] px-2 text-xs text-[#9cb3cc] hover:text-[#eef4fb] cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={deletingProfileId === p.id || activatingProfileId === p.id}
+                                      aria-label={`Delete profile ${p.name}`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setConfirmDeleteProfileId(p.id);
+                                      }}
+                                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/25 bg-rose-500/10 text-rose-400 transition-colors hover:border-rose-400/60 hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                                    >
+                                      <Trash01 className="size-4" aria-hidden="true" />
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             </div>
                           </div>
@@ -1786,6 +1936,16 @@ export function DashboardPage() {
                     </div>
                   </div>
 
+                  {/* Airline-on-Plane Exclusions & Poor Weather/Nighttime Conditions Toggle */}
+                  <AirlineAndConditionsPanel
+                    excludedAirlines={filterExcludedAirlines}
+                    excludedByType={filterExcludedByType}
+                    poorConditionsMode={filterPoorConditionsMode}
+                    onChangeExcludedAirlines={setFilterExcludedAirlines}
+                    onChangeExcludedByType={setFilterExcludedByType}
+                    onChangePoorConditionsMode={setFilterPoorConditionsMode}
+                  />
+
                   <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-[#1c2d48] pt-4">
                     <ToggleSwitch
                       checked={filterAlertsEnabled}
@@ -1815,6 +1975,16 @@ export function DashboardPage() {
                   </div>
                 </Card>
               </div>
+
+              {/* Row 3: Live Location & Smart r = 15 km Radius Tracking */}
+              <SmartLocationCard
+                activeProfile={profiles.find((p) => p.is_active) || profiles[0] || null}
+                onRefresh={loadAll}
+                onNotify={notify}
+              />
+
+              {/* Row 4: Bottom-Bar AI Natural-Language Profile Builder */}
+              <AiProfileBuilderBar onApplied={loadAll} onNotify={notify} />
             </div>
           ) : null}
 
@@ -2456,6 +2626,18 @@ export function DashboardPage() {
         activeCount={activeSubsCount}
         feedback={modalFeedback}
       />
+
+      {onboardingNeeded ? (
+        <OnboardingWizard
+          initialState={onboardingState}
+          onNotify={notify}
+          onComplete={async (openAdvanced) => {
+            setOnboardingNeeded(false);
+            await loadAll();
+            if (openAdvanced) setTab("profiles");
+          }}
+        />
+      ) : null}
     </div>
   );
 }

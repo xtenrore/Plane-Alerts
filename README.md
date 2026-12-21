@@ -1,14 +1,21 @@
 # Plane Alerts
 
-Plane Alerts is an aircraft spotting alert platform with native **Android, iPhone, and Desktop Web Push notifications** (plus opt-in Legacy Telegram). It combines live ADS-B observations with deterministic trajectory, closest-point-of-approach (CPA), ETA, confidence and destination/path validation so alerts are based on whether an aircraft is physically expected to pass the observer rather than simple proximity or a temporary heading.
+Plane Alerts is an aircraft spotting alert platform you can use via **either the Web App (native Android, iPhone, and Desktop Web Push notifications) or Telegram (`@PlaneSpotterXYZBot`)**. It combines live ADS-B observations with deterministic trajectory, closest-point-of-approach (CPA), ETA, confidence and destination/path validation so alerts are based on whether an aircraft is physically expected to pass the observer rather than simple proximity or a temporary heading.
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v7.8.0**
+**Current code version: Plane Alerts v7.9.0**
 
 **Current prediction version: `7.0`**
 
-Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Legacy Telegram: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Telegram Bot: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v7.9.0 — Jules/Gemini CLI Redesign, Animated Onboarding, Smart Alerting, AI Profile Builder, Smart 15 km Location & Public API v1
+
+- **Critical Bug Fixes & Smooth Scroll**: Fixed live `terrain_visibility_v6.py:832` `NameError`, Next 60 passed-plane auto-pruning across Web & Telegram (zero Refresh click required), Recent Spotted Passes 20-minute live feed TTL, Landing Page server rare catches aggregation, `0, 0` default coordinates, native `Use My GPS` diagnostics, isolated Profile `Delete` confirmation (never triggering `Activate`), and silky 60–120 fps horizontal ScrollCraft panning (`railOver` caching + damped GPU `translate3d` + ref-driven hero radar).
+- **Jules / Gemini CLI Theme & First-Run Onboarding**: Redesigned the UI in a precision obsidian/violet/cyan dark aesthetic using strictly human-authored Untitled UI components, and added an animated first-run onboarding wizard with device-detected PWA install guides, interactive Leaflet dark map location picking, and `"Request a Setting"` → Prediction Lab handoff.
+- **Smart Alerting, AI Profile Builder, Smart `r = 15 km` Location & Public API v1**: Added per-aircraft airline exclusions, cached airframe manufacture-year/age predicates, local NOAA solar + cloud poor-visibility suppress/warn controls, a bottom-bar AI natural-language profile builder with clarification & honest refusal, Live & Smart `r = 15 km` corridor tracking, and a generous no-auth per-IP rate-limited Public API (`/api/v1/*`, `120 req/min`, `5,000 req/day`).
+- See [release notes](docs/releases/v7.9.0.md).
 
 ## v7.8.0 — Prediction Lab Fix: Eliminate Live `v35` Provider Starvation & Sentinel Contention
 
@@ -251,9 +258,9 @@ Never commit `.env` or expose provider credentials in logs or issue reports.
 
 ## Testing and release safety
 
-Railway production CI compiles the application, rebuilds and verifies airport reference data, runs the full pytest suite, replays Error Museum/provider/arrival/storage regressions, runs deterministic performance checks and validates dependency consistency. Production deployment uses the exact successful current `main` commit.
+Production CI compiles the application, rebuilds and verifies airport reference data, runs the full pytest suite, replays Error Museum/provider/arrival/storage regressions, runs deterministic performance checks and validates dependency consistency. Production deployment uses the exact successful current `main` commit.
 
-Railway production releases and community/self-host stable releases are separate channels. Long Windows ARM64, Linux ARM64, Raspberry Pi, installer, updater and rollback matrices belong to the weekly community-release validation process and are not implied by a Railway-only deployment.
+Hosted releases and community/self-host stable releases are verified through automated CI, while Windows ARM64, Linux ARM64, Raspberry Pi, installer, updater and rollback matrices are validated by the Community Release workflow.
 
 ## Documentation
 

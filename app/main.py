@@ -27,6 +27,7 @@ from app.v7.daily_summary import daily_summary_scheduler_loop
 from app.v7.db import v7_db
 from app.v7.email.manager import email_manager
 from app.v7.frontend_routes import frontend_router, has_built_frontend, serve_spa_index
+from app.v7.public_api_v1 import router as public_api_v1_router
 from app.v7.relay_client import community_relay_client
 from app.v7.router import router as v7_router
 from app.v7.verification_dispatcher import register_email_sender
@@ -274,6 +275,7 @@ app.include_router(admin_router, prefix="/admin", tags=["admin"])
 app.include_router(admin_v36_router, prefix="/admin", tags=["admin-v3.6"])
 app.include_router(ai_ops_router)
 app.include_router(v7_router)
+app.include_router(public_api_v1_router)
 app.include_router(frontend_router)
 
 
@@ -327,6 +329,11 @@ async def next60_api(request: Request) -> Response:
 
 @app.api_route("/", methods=["GET", "HEAD"], response_class=Response)
 async def root_health_check(request: Request) -> Response:
+    host = (request.headers.get("host") or "").lower().split(":")[0]
+    if request.method == "GET" and host.startswith("api."):
+        from app.v7.public_api_v1 import public_api_docs_portal
+
+        return await public_api_docs_portal()
     accept = (request.headers.get("accept") or "").lower()
     if request.method == "GET" and "text/html" in accept and has_built_frontend():
         return serve_spa_index()
