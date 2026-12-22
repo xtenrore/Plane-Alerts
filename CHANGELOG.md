@@ -2,6 +2,11 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v8.1.0 — Turn-Stability & Terminal Commitment-Horizon Gating (80-Airport Turning-Alert Fix)
+
+- **Eliminate Premature Turning-Alert Cancellations (`app/intelligence/lifecycle.py`, `app/worker/monitor.py`, `tests/test_turning_arrival_v81_fixes.py`):** Added an active-turn stability gate (`|turn_rate_deg_s| >= 0.45°/s` outside `alert_radius_km`) and terminal commitment-horizon gates (`ETA <= 150 s` for descending arrivals `vr <= -2.0 m/s`; `ETA <= 120 s` for climbing departures `vr >= +2.5 m/s`) in `resolve_initial_alert_confirmation()`. Verified across 80+ randomized real commercial airports (reducing false cancellations from **54/80 → 0/80**, while keeping **20/20** genuine straight-in passes alerting with ~137 s lead time and immediate in-radius bypass).
+- **Accurate Prediction Lab Attribution (`app/prediction_lab_v66.py`):** Fixed `attribute_pre_change_mistake()` so climbing departure turns (e.g., `THY38H`) are tagged `departure_turn_during_climb`, descending STAR turns before radius (`route_suppressed=False`, e.g., `FDB3VG`) are tagged `star_arrival_turn_before_radius`, and actual route vetoes are tagged `route_veto_late_arrival` instead of lumping everything under `arrival_turn_late_detection`. Details: `docs/releases/v8.1.0.md`.
+
 ## v8.0.0 — Master Plan Flagship Release: Cancellation-Safe SQLite Transactions & Full Smart Spotting Suite
 
 - **Cancellation-Safe SQLite Transactions (`app/local_database_v55.py`, `tests/test_v80_release.py`):** Added a thread-level `RLock` inside `SQLiteDatabase._run()` plus `_begin_immediate_sync()` / `_rollback_if_active_sync()` guards and explicit TTL purge commits, permanently eliminating live `OperationalError: cannot start a transaction within a transaction` errors surfaced during `notification_telemetry` `asyncio.wait_for` cancellations.

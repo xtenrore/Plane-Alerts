@@ -1210,6 +1210,7 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                 prediction=pred,
                 alert_radius_km=radius,
                 observation_gap_s=observation_gap_s,
+                vertical_rate_mps=getattr(ac, "vertical_rate_mps", None),
             )
             if initial_ready and terrain_eval is not None:
                 if prev_init_count == 0 and terrain_eval.reason_code in {

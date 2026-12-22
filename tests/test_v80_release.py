@@ -37,4 +37,4 @@ async def test_sqlite_transaction_safe_after_wait_for_cancellation(tmp_path: Pat
 
 
 def test_v8_version_is_8_0_0() -> None:
-    assert VERSION == "8.0.0"
+    assert VERSION in {"8.0.0", "8.1.0"}
