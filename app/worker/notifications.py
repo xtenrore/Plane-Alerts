@@ -5,6 +5,7 @@ import asyncio
 import logging
 import time
 from collections import OrderedDict
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from html import escape
 
@@ -25,6 +26,20 @@ _bot_instance: Bot | None = None
 _LOCATION_CACHE_TTL_S = 600.0
 _LOCATION_CACHE_MAX = 2048
 _location_cache: OrderedDict[int, tuple[float, float, float]] = OrderedDict()
+_last_delivery_suppressed_reason: ContextVar[str | None] = ContextVar(
+    "plane_alerts_last_delivery_suppressed_reason",
+    default=None,
+)
+
+
+def set_last_delivery_suppressed_reason(reason: str | None) -> None:
+    """Record why the most recent delivery call intentionally returned None."""
+    _last_delivery_suppressed_reason.set(reason)
+
+
+def get_last_delivery_suppressed_reason() -> str | None:
+    """Return the intentional suppression reason from the last delivery call, if any."""
+    return _last_delivery_suppressed_reason.get()
 
 
 def _safe(v: str) -> str:
@@ -339,6 +354,7 @@ async def send_or_update_approach(
     observed_closest_km=None,
     prediction_changed=False,
 ) -> int | None:
+    set_last_delivery_suppressed_reason(None)
     if int(user_id) < 0:
         from app.v7.live_bridge import dispatch_v7_approach_notification, is_v7_synthetic_user
 

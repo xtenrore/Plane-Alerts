@@ -2,6 +2,11 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v8.3.0 — Eliminate False v7 `delivery_failure` Storms & Harden Telemetry Timeouts
+
+- **Eliminate False `ALERT_TELEGRAM_DELIVERY_FAILED` Storms (`app/worker/notifications.py`, `app/v7/live_bridge.py`, `app/worker/monitor.py`, `tests/test_v83_delivery_and_telemetry.py`):** Added async-safe `ContextVar` suppression classification (`poor_conditions`, `no_active_channel`, `non_live_stage`) plus a bounded `_suppressed_push_keys` cooldown cache so synthetic v7 web users without an active push channel or under poor-conditions suppression no longer trigger `4,024` false `delivery_failure` diagnostics or 5-second retry loops, while preserving `delivery_failure` for real transport errors (`total_failed > 0`).
+- **Decoupled Notification Telemetry Timeouts (`app/worker/notification_telemetry.py`):** Raised `_WORK_TIMEOUT_S` from `4.0 s` to `10.0 s` and isolated `auxiliary()` (`_photo_snapshot`) behind its own non-fatal `6.0 s` timeout so brief SQLite contention or slow snapshots never drop core notification telemetry writes. Details: `docs/releases/v8.3.0.md`.
+
 ## v8.2.0 — Complete Jules & Gemini CLI Obsidian UI Rebuild, Animated CLI Hero & Setup Guide Replay
 
 - **Complete UI Rebuild & Animations (`frontend/src/pages/landing-page.tsx`, `frontend/src/styles/app.css`, `frontend/src/pages/dashboard-page.tsx`, `frontend/src/pages/auth-page.tsx`):** Rebuilt the Landing Page and unified the Dashboard/Auth surfaces in the precision Google Jules & Gemini CLI obsidian/violet/cyan aesthetic (human-authored `@untitledui/icons` + `react-aria-components`), adding an animated live CLI terminal hero, gradient headline, scanning radar glow, copyable Public API v1 `curl` block (with HTTP fallback), and smooth GPU-composited horizontal ScrollCraft panning.

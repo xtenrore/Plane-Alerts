@@ -4,11 +4,17 @@ Plane Alerts is an aircraft spotting alert platform you can use via **either the
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v8.2.0**
+**Current code version: Plane Alerts v8.3.0**
 
 **Current prediction version: `7.0`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Telegram Bot: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v8.3.0 — Eliminate False v7 `delivery_failure` Storms & Harden Telemetry Timeouts
+
+- **Eliminates False `ALERT_TELEGRAM_DELIVERY_FAILED` Storms (`app/worker/notifications.py`, `app/v7/live_bridge.py`, `app/worker/monitor.py`, `tests/test_v83_delivery_and_telemetry.py`):** Distinguishes intentional v7 suppressions (`poor_conditions`, `no_active_channel`, `non_live_stage`) from real transport failures (`total_failed > 0`), eliminating **`4,024`** false `delivery_failure` records (**30.1%** of Prediction Lab `diagnostic_v6` traffic) and 5-second retry loops for web-only/poor-condition-suppressed users.
+- **Hardens Notification Telemetry Timeouts (`app/worker/notification_telemetry.py`):** Raises `_WORK_TIMEOUT_S` to `10.0 s` and decouples auxiliary `_photo_snapshot` work into a non-fatal `6.0 s` timeout.
+- See [release notes](docs/releases/v8.3.0.md).
 
 ## v8.2.0 — Complete Jules & Gemini CLI Obsidian UI Rebuild, Animated CLI Hero & Setup Guide Replay
 
