@@ -24,7 +24,8 @@ from app.notification_volume_v563 import (
 logger = logging.getLogger(__name__)
 
 _QUEUE_LIMIT = 256
-_WORK_TIMEOUT_S = 4.0
+_WORK_TIMEOUT_S = 10.0
+_AUX_TIMEOUT_S = 6.0
 _queue: asyncio.Queue | None = None
 _worker: asyncio.Task | None = None
 _dropped = 0
@@ -150,9 +151,14 @@ async def _run_item(
     auxiliary: Callable[[], Awaitable[None]] | None,
 ) -> None:
     if payload is not None:
-        await _persist_event(payload)
+        await asyncio.wait_for(_persist_event(payload), timeout=_WORK_TIMEOUT_S)
     if auxiliary is not None:
-        await auxiliary()
+        try:
+            await asyncio.wait_for(auxiliary(), timeout=_AUX_TIMEOUT_S)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("notification_auxiliary_work_failed", exc_info=True)
 
 
 async def _worker_loop(queue: asyncio.Queue) -> None:
@@ -160,7 +166,7 @@ async def _worker_loop(queue: asyncio.Queue) -> None:
     while True:
         payload, auxiliary, label = await queue.get()
         try:
-            await asyncio.wait_for(_run_item(payload, auxiliary), timeout=_WORK_TIMEOUT_S)
+            await _run_item(payload, auxiliary)
         except asyncio.CancelledError:
             raise
         except Exception:

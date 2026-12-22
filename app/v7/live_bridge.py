@@ -31,6 +31,7 @@ _synthetic_to_v7: dict[int, dict[str, Any]] = {}
 _recorded_pass_keys: set[tuple[str, str]] = set()
 _dispatched_push_keys: dict[tuple[str, str], float] = {}
 _dispatched_icao_cooldown: dict[tuple[str, str], float] = {}
+_suppressed_push_keys: dict[tuple[str, str], tuple[float, str]] = {}
 _MAX_RECORDED_KEYS = 4096
 _PER_AIRCRAFT_PUSH_COOLDOWN_S = 600.0
 _LIVE_ALERT_STAGES = frozenset({"prepare", "camera_ready", "photo_now"})
@@ -367,6 +368,12 @@ async def dispatch_v7_approach_notification(
             cloud_threshold_pct=float(binding.get("poor_cloud_threshold_pct") or 80.0),
         )
         if cond_assessment.conditions_poor and binding.get("poor_conditions_mode") == "suppress":
+            from app.worker.notifications import set_last_delivery_suppressed_reason
+
+            set_last_delivery_suppressed_reason("poor_conditions")
+            if len(_suppressed_push_keys) >= _MAX_RECORDED_KEYS:
+                _suppressed_push_keys.clear()
+            _suppressed_push_keys[(v7_user_id, notification_id or f"{icao_hex}:{stage}")] = (time.monotonic(), "poor_conditions")
             logger.info(
                 "v7_alert_suppressed_poor_conditions user=%s callsign=%s reasons=%s",
                 v7_user_id,
@@ -436,10 +443,19 @@ async def dispatch_v7_approach_notification(
     if message_id is not None:
         return int(message_id)
     if stage not in _LIVE_ALERT_STAGES:
+        from app.worker.notifications import set_last_delivery_suppressed_reason
+
+        set_last_delivery_suppressed_reason("non_live_stage")
         return None
 
     now_mono = time.monotonic()
     push_key = (v7_user_id, notification_id or f"{icao_hex}:{stage}")
+    suppressed_entry = _suppressed_push_keys.get(push_key)
+    if suppressed_entry is not None and (now_mono - suppressed_entry[0]) < _PER_AIRCRAFT_PUSH_COOLDOWN_S:
+        from app.worker.notifications import set_last_delivery_suppressed_reason
+
+        set_last_delivery_suppressed_reason(suppressed_entry[1])
+        return None
     if push_key in _dispatched_push_keys and (now_mono - _dispatched_push_keys[push_key]) < _PER_AIRCRAFT_PUSH_COOLDOWN_S:
         return abs(hash(notification_id or icao_hex)) % 2_000_000_000 + 1
     if icao_hex:
@@ -510,10 +526,15 @@ async def dispatch_v7_approach_notification(
     )
     try:
         res = await notification_dispatcher.dispatch_to_user(v7_user_id, payload)
-        delivered = int(res.get("total_delivered") or 0) > 0 or bool(res.get("ok"))
+        total_delivered = int(res.get("total_delivered") or 0)
+        total_failed = int(res.get("total_failed") or 0)
+        total_expired = int(res.get("total_expired") or 0)
+        delivered = total_delivered > 0 or bool(res.get("ok"))
+        no_active_channel = (not delivered) and total_failed == 0 and total_expired == 0
     except Exception:
         logger.debug("v7_push_dispatch_failed user=%s", v7_user_id, exc_info=True)
         delivered = False
+        no_active_channel = False
 
     if delivered:
         if len(_dispatched_push_keys) >= _MAX_RECORDED_KEYS:
@@ -524,6 +545,13 @@ async def dispatch_v7_approach_notification(
         if icao_hex:
             _dispatched_icao_cooldown[(v7_user_id, icao_hex)] = now_mono
         return abs(hash(notification_id or icao_hex)) % 2_000_000_000 + 1
+    if no_active_channel:
+        from app.worker.notifications import set_last_delivery_suppressed_reason
+
+        set_last_delivery_suppressed_reason("no_active_channel")
+        if len(_suppressed_push_keys) >= _MAX_RECORDED_KEYS:
+            _suppressed_push_keys.clear()
+        _suppressed_push_keys[push_key] = (now_mono, "no_active_channel")
     return None
 
 

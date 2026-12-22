@@ -1,6 +1,6 @@
 # Self-hosting Plane Alerts
 
-Plane Alerts v8.2.0 supports guided and manual self-hosting on Linux x86-64, Linux ARM64, Raspberry Pi 4/5 with a 64-bit OS, Windows x64 and Windows ARM64. The alert-critical prediction path remains the same deterministic/statistical code used in production.
+Plane Alerts v8.3.0 supports guided and manual self-hosting on Linux x86-64, Linux ARM64, Raspberry Pi 4/5 with a 64-bit OS, Windows x64 and Windows ARM64. The alert-critical prediction path remains the same deterministic/statistical code used in production.
 
 You can use Plane Alerts via **either the Web App (native Android, iPhone, and Desktop Web Push) or Telegram (`@PlaneSpotterXYZBot`)**. By default, v7 binds to `0.0.0.0:8000` so headless Raspberry Pis and home servers are immediately reachable from any device on your LAN (`http://<LAN_IP>:8000` — reserve a **Static DHCP IP** in your router so the address never changes). You can complete setup either via the interactive SSH terminal (`--terminal`) or in the browser (`--browser-setup` → `/setup`), choose **LAN Only** or **LAN + Connected to `planealerts.xtenrore.com`** (zero port forwarding via outbound WebSocket relay with 6-digit pairing).
 

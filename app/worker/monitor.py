@@ -67,7 +67,19 @@ from app.worker.diagnostics_runtime_v6 import (
     record_missing_coverage_diagnostic,
 )
 from app.worker.geo import bounding_box, haversine, km_to_nautical_miles, merge_bounding_boxes
-from app.worker.notifications import send_or_update_approach
+from app.worker.notifications import get_last_delivery_suppressed_reason, send_or_update_approach
+
+
+def _classify_missing_delivery(default_reason: str) -> tuple[str, str]:
+    """Distinguish intentional v7 delivery suppressions from real transport failures."""
+    reason = get_last_delivery_suppressed_reason()
+    if reason == "poor_conditions":
+        return "suppress", "SUPPRESSED_POOR_CONDITIONS"
+    if reason == "no_active_channel":
+        return "suppress", "SUPPRESSED_NO_DELIVERY_CHANNEL"
+    if reason == "non_live_stage":
+        return "suppress", "SUPPRESSED_STAGE_NOT_PUSH_ELIGIBLE"
+    return "delivery_failure", default_reason
 from app.worker.optional_work import enrichment, terrain_dem_cache
 from app.worker.timing import phase
 from app.photography.models import WeatherContext
@@ -932,10 +944,11 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                 prediction_changed=changed,
             )
             if not delivered:
+                dec, rc = _classify_missing_delivery("PASS_FINALIZATION_DELIVERY_FAILED")
                 finalize_phase1_decision(
                     diag_ctx,
-                    final_decision="delivery_failure",
-                    stable_reason_code="PASS_FINALIZATION_DELIVERY_FAILED",
+                    final_decision=dec,
+                    stable_reason_code=rc,
                     notification_id=old.get("notification_id"),
                 )
                 continue
@@ -1006,10 +1019,11 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                     prediction_changed=True,
                 )
                 if not delivered:
+                    dec, rc = _classify_missing_delivery("CANCELLATION_DELIVERY_FAILED")
                     finalize_phase1_decision(
                         diag_ctx,
-                        final_decision="delivery_failure",
-                        stable_reason_code="CANCELLATION_DELIVERY_FAILED",
+                        final_decision=dec,
+                        stable_reason_code=rc,
                         notification_id=old.get("notification_id"),
                     )
                     continue
@@ -1428,10 +1442,11 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                     notification_id=nid,
                 )
             else:
+                dec, rc = _classify_missing_delivery("ALERT_TELEGRAM_DELIVERY_FAILED")
                 finalize_phase1_decision(
                     diag_ctx,
-                    final_decision="delivery_failure",
-                    stable_reason_code="ALERT_TELEGRAM_DELIVERY_FAILED",
+                    final_decision=dec,
+                    stable_reason_code=rc,
                     notification_id=nid,
                 )
         elif not prior_msgid and initial_allowed and not initial_ready:
