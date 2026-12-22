@@ -3,15 +3,18 @@ import { Link, useLocation } from "react-router-dom";
 import {
   ArrowRight,
   BellRinging01,
+  Check,
   ChevronLeft,
   ChevronRight,
   Compass03,
+  Copy01,
   FilterLines,
   Mail01,
   Plane,
   Server01,
   ShieldTick,
   Stars02,
+  TerminalSquare,
   Trophy01,
 } from "@untitledui/icons";
 import { apiGet } from "@/utils/api-client";
@@ -64,41 +67,51 @@ declare global {
 const CAPABILITY_CARDS = [
   {
     icon: BellRinging01,
-    tag: "Native Web Push",
+    tag: "Web Push + Telegram",
     title: "Direct to iPhone & Android Lock Screens",
-    body: "Standard RFC 8291/8292 VAPID push directly through Apple & Google push servers with an interactive browser setup guide.",
-  },
-  {
-    icon: FilterLines,
-    tag: "Custom Alert Filters",
-    title: "Choose Exactly Which Planes Alert You",
-    body: "Pick Military, Heavy Airliners, Cargo, Business Jets, Helicopters, Government, or custom ICAO types and altitude bounds per profile.",
+    body: "Use either the Web App (RFC 8291/8292 VAPID push) or Telegram (@PlaneSpotterXYZBot) with an animated device-detected install guide.",
   },
   {
     icon: Stars02,
-    tag: "AI Daily Summary",
-    title: "Your Rarest Planes at 08:00 Local Time",
-    body: "Set your own rarity presets, pinned ICAO types, and timezone. Get an AI-written spotting recap by push and email.",
+    tag: "AI Profile Builder",
+    title: "Describe Rules in Plain English",
+    body: "Type rules like \"no B737s younger than 5y\" or mute Turkish Airlines on B738 only. Custom predicates appear cleanly as Custom Profiles.",
+  },
+  {
+    icon: Compass03,
+    tag: "Smart r = 15 km",
+    title: "Corridor-Aware Live Location",
+    body: "Watches a 15 km radius circle around you and only pulls GPS when a profile-matching aircraft is projected toward your zone.",
+  },
+  {
+    icon: FilterLines,
+    tag: "Solar & Cloud Gate",
+    title: "Know Before You Look Up",
+    body: "Built-in NOAA solar elevation & cloud checks let you suppress alerts after sunset/in overcast skies — or warn with a poor-conditions badge.",
   },
   {
     icon: Server01,
     tag: "Zero Port Forwarding",
     title: "LAN 0.0.0.0 + Outbound Cloud Relay",
-    body: "Run on a Raspberry Pi on your LAN and pair with a 6-digit code to manage remotely and fire HTTPS mobile push anywhere.",
+    body: "Run on a Raspberry Pi or home server and pair with a 6-digit code to manage remotely with zero router changes.",
   },
   {
     icon: Mail01,
-    tag: "Expandable Email Pool",
-    title: "Provided Free Mail or Your Own SMTP",
-    body: "Use our subdomain Resend relay or plug in Custom SMTP (587/465/2525) & Brevo with AES-256-GCM encrypted SQL secrets.",
-  },
-  {
-    icon: Compass03,
-    tag: "Deterministic 3D CPA",
-    title: "Route Oracle & Terrain Line-of-Sight",
-    body: "Every alert is qualified by deterministic 3D trajectory physics, historical route branching, and 90m DEM horizon clearance — never AI guesswork.",
+    tag: "AI Daily Summary",
+    title: "Your Rarest Passes at 08:00 Local",
+    body: "Custom rarity presets, pinned ICAO types, and morning summaries delivered by Web Push and email.",
   },
 ];
+
+const CLI_LINES = [
+  { prompt: "$", text: "plane-alerts watch --radius 15km --mode smart" },
+  { prompt: "→", text: "Deterministic 3D CPA engine online · DEM LOS clear", accent: "text-emerald-300" },
+  { prompt: "→", text: "Rule active: mute THY on B738 · skip B737 < 5y", accent: "text-[#c7bfff]" },
+  { prompt: "✈", text: "ADB345F (A124) · CPA 1.2 km · ETA 02:14 · Rarity 96", accent: "text-[#38bdf8]" },
+  { prompt: "✓", text: "Push delivered to iPhone PWA + @PlaneSpotterXYZBot", accent: "text-emerald-300" },
+];
+
+const API_CURL_EXAMPLE = `curl -s https://planealerts.xtenrore.com/api/v1/health`;
 
 export function LandingPage() {
   const { user, config } = useAuth();
@@ -127,8 +140,21 @@ export function LandingPage() {
   const [leaders, setLeaders] = useState<LeaderboardRow[]>([]);
   const [loadingLb, setLoadingLb] = useState(true);
   const [motionPaused, setMotionPaused] = useState(false);
+  const [cliStep, setCliStep] = useState(1);
+  const [copiedCurl, setCopiedCurl] = useState(false);
 
-  // Mount official ScrollCraft runtime & drive hero radar via direct DOM refs (ZERO full-page React re-renders!)
+  // Subtle animated CLI playback in Hero (respects reduced motion)
+  useEffect(() => {
+    if (window.ScrollCraft?.reduce || motionPaused) {
+      setCliStep(CLI_LINES.length);
+      return;
+    }
+    if (cliStep >= CLI_LINES.length) return;
+    const timer = window.setTimeout(() => setCliStep((n) => n + 1), 650);
+    return () => window.clearTimeout(timer);
+  }, [cliStep, motionPaused]);
+
+  // Mount ScrollCraft runtime & drive hero radar via direct DOM refs (zero full-page React re-renders)
   useEffect(() => {
     const el = rootRef.current;
     if (!el) return;
@@ -164,13 +190,10 @@ export function LandingPage() {
         const isDesktopPinned = window.innerWidth >= 1024 && window.innerHeight >= 680;
         let next = lastProgressRef.current;
         if (isDesktopPinned) {
-          // Only update while hero act is still in/near viewport (skip work when scrolled into Act 2/3)
           if (window.scrollY < window.innerHeight * 2.2) {
             const rawStr = heroActRef.current.style.getPropertyValue("--sc-p");
             const parsed = parseFloat(rawStr);
-            if (!Number.isNaN(parsed)) {
-              next = Math.max(0, Math.min(1, parsed));
-            }
+            if (!Number.isNaN(parsed)) next = Math.max(0, Math.min(1, parsed));
           }
         } else if (!window.ScrollCraft?.reduce && window.scrollY < window.innerHeight * 1.4) {
           next = (lastProgressRef.current + dt * 0.11) % 1;
@@ -191,22 +214,15 @@ export function LandingPage() {
     };
   }, [motionPaused]);
 
-  // Recalculate ScrollCraft act coordinates whenever async leaderboard height changes
   useEffect(() => {
-    if (!loadingLb) {
-      scRef.current?.layout();
-    }
+    if (!loadingLb) scRef.current?.layout();
   }, [loadingLb, leaders.length]);
 
-  // Smoothly jump to hash targets (e.g. /#leaderboard) after SPA route navigation
   useEffect(() => {
     if (!location.hash) return;
     const id = location.hash.replace(/^#/, "");
     const timer = window.setTimeout(() => {
-      const target = document.getElementById(id);
-      if (target) {
-        target.scrollIntoView({ behavior: "smooth", block: "start" });
-      }
+      document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
     }, 80);
     return () => window.clearTimeout(timer);
   }, [location.hash]);
@@ -232,12 +248,40 @@ export function LandingPage() {
   }, [sort]);
 
   const scrollPanViewport = (dir: -1 | 1) => {
-    const vp = panViewportRef.current;
-    if (!vp) return;
-    vp.scrollBy({ left: dir * 340, behavior: "smooth" });
+    panViewportRef.current?.scrollBy({ left: dir * 340, behavior: "smooth" });
   };
 
-  // Initial static telemetry values (subsequent scroll frames update via direct DOM refs)
+  const handleCopyCurl = () => {
+    const fallbackCopy = () => {
+      const ta = document.createElement("textarea");
+      ta.value = API_CURL_EXAMPLE;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        setCopiedCurl(true);
+        window.setTimeout(() => setCopiedCurl(false), 1800);
+      } catch {
+        // ignore if blocked
+      } finally {
+        document.body.removeChild(ta);
+      }
+    };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard
+        .writeText(API_CURL_EXAMPLE)
+        .then(() => {
+          setCopiedCurl(true);
+          window.setTimeout(() => setCopiedCurl(false), 1800);
+        })
+        .catch(() => fallbackCopy());
+    } else {
+      fallbackCopy();
+    }
+  };
+
   const p = 0.18;
   const planeX = 48 + p * 264;
   const planeY = 236 - Math.sin(p * Math.PI) * 92 - p * 98;
@@ -247,32 +291,31 @@ export function LandingPage() {
   const elevDeg = Math.round(14 + Math.sin(p * Math.PI) * 58);
 
   return (
-    <div ref={rootRef} className="min-h-screen bg-[#080d18] text-[#eef4fb]">
-      {/* ScrollCraft top scroll progress indicator */}
+    <div ref={rootRef} className="min-h-screen bg-[#09090b] text-[#f4f4f8]">
       <div data-sc-progress aria-hidden="true" />
 
-      {/* Compact Sticky Top Navigation (64px) */}
-      <header className="sticky top-0 z-40 h-16 border-b border-[#1b2940]/80 bg-[#080d18]/90 backdrop-blur-md">
+      {/* Sticky Top Navigation — Obsidian Glass (Jules / Gemini CLI style) */}
+      <header className="sticky top-0 z-40 h-16 border-b border-[#232736]/85 bg-[#09090b]/85 backdrop-blur-xl">
         <div className="mx-auto flex h-full max-w-7xl items-center justify-between px-5 sm:px-8">
-          <Link to="/" className="flex items-center gap-2.5 text-[#eef4fb] no-underline">
-            <span className="flex size-8 items-center justify-center rounded-lg border border-[#243c5e] bg-[#0f1c31]">
-              <Plane className="size-4 text-[#38bdf8]" aria-hidden="true" />
+          <Link to="/" className="flex items-center gap-2.5 text-[#f4f4f8] no-underline">
+            <span className="flex size-8 items-center justify-center rounded-lg border border-[#7c6cff]/45 bg-gradient-to-br from-[#7c6cff]/25 to-[#38bdf8]/20 shadow-[0_0_20px_-6px_rgba(124,108,255,0.65)]">
+              <Plane className="size-4 text-[#c7bfff]" aria-hidden="true" />
             </span>
             <span className="font-display text-base font-bold tracking-tight">Plane Alerts</span>
-            <Badge tone="brand" className="hidden sm:inline-flex">
-              v{config?.version || "7.2"}
+            <Badge tone="brand" className="hidden sm:inline-flex font-mono">
+              v{config?.version || "8.2"}
             </Badge>
           </Link>
 
-          <nav className="hidden items-center gap-6 text-sm text-[#9cb3cc] md:flex">
-            <a href="#telemetry-rail" className="hover:text-[#eef4fb] transition-colors">
+          <nav className="hidden items-center gap-6 text-sm text-[#9aa3b8] md:flex">
+            <a href="#telemetry-rail" className="transition-colors hover:text-[#f4f4f8]">
               Capabilities
             </a>
-            <a href="#leaderboard" className="hover:text-[#eef4fb] transition-colors">
-              Local Hosters Leaderboard
+            <a href="#leaderboard" className="transition-colors hover:text-[#f4f4f8]">
+              Leaderboard
             </a>
-            <a href="#self-host" className="hover:text-[#eef4fb] transition-colors">
-              Self-Host (0.0.0.0)
+            <a href="#self-host" className="transition-colors hover:text-[#f4f4f8]">
+              API &amp; Self-Host
             </a>
           </nav>
 
@@ -313,96 +356,134 @@ export function LandingPage() {
         </div>
       </header>
 
-      {/* ACT 1 — ScrollCraft Pinned Hero + Scroll-Scrubbed Radar Approach Corridor */}
+      {/* ACT 1 — Jules / Gemini CLI Inspired Obsidian Hero with Animated CLI + Scroll-Synced Scope */}
       <section
         ref={heroActRef}
         data-sc-act="pin"
-        data-sc-span="1.6"
-        data-sc-drift="#080d18"
-        className="pa-sc-hero-grid relative border-b border-[#17243a]"
+        data-sc-span="1.55"
+        data-sc-drift="#09090b"
+        className="pa-sc-hero-grid relative overflow-x-clip border-b border-[#1d202c]"
       >
         <div
           data-sc-stage
           className="pa-sc-stage mx-auto flex max-w-7xl flex-col justify-center px-5 py-10 sm:px-8 lg:grid lg:grid-cols-12 lg:items-center lg:gap-10 lg:py-8"
         >
-          <div className="lg:col-span-6">
+          <div className="pa-fade-up min-w-0 lg:col-span-6">
             <div className="mb-4 flex flex-wrap items-center gap-2">
-              <Badge tone="brand">
-                <BellRinging01 className="size-3.5" aria-hidden="true" />
-                Native Android &amp; iPhone Push
+              <Badge tone="brand" className="font-mono">
+                <TerminalSquare className="size-3.5" aria-hidden="true" />
+                Web App · Telegram · Public API v1
               </Badge>
               <Badge tone={summary.online_nodes > 0 ? "success" : "neutral"}>
                 <span className="pa-pulse-dot size-1.5 rounded-full bg-emerald-400" />
-                {summary.online_nodes} Local Node{summary.online_nodes === 1 ? "" : "s"} Online
+                {summary.total_rare_passes.toLocaleString()} Rare Catches Tracked
               </Badge>
             </div>
 
-            <h1 className="font-display text-3xl font-extrabold leading-[1.06] tracking-[-0.03em] text-[#eef4fb] sm:text-5xl lg:text-[3.35rem]">
-              Know what crosses your sky before it hits the horizon.
+            <h1 className="pa-gradient-text font-display text-3xl font-extrabold leading-[1.05] tracking-[-0.035em] sm:text-5xl lg:text-[3.5rem]">
+              Precision overhead plane alerts, engineered like a CLI.
             </h1>
 
-            <p className="mt-4 max-w-[54ch] text-base leading-relaxed text-[#a8bdd5]">
-              Deterministic 3D ADS-B trajectory &amp; Route Oracle prediction, delivered straight to your
-              iPhone or Android lock screen via native Web Push — plus custom per-profile plane filters
-              and an AI-written daily briefing of the rarest aircraft that passed overhead.
+            <p className="mt-4 max-w-[54ch] text-base leading-relaxed text-[#9aa3b8]">
+              Deterministic 3D ADS-B trajectory &amp; Route Oracle alerts delivered straight to your
+              iPhone, Android, desktop, or <span className="text-[#c7bfff]">@PlaneSpotterXYZBot</span> — with
+              plain-English AI profiles, Smart <span className="font-mono text-[#f4f4f8]">r = 15 km</span> location,
+              and solar/cloud sky checks.
             </p>
+
+            {/* Animated Gemini CLI / Jules style live terminal block */}
+            <div className="pa-terminal-card mt-5 w-full min-w-0 overflow-hidden rounded-xl p-3.5 font-mono text-[11px] leading-relaxed sm:text-xs">
+              <div className="mb-2 flex items-center justify-between border-b border-[#232736] pb-2 text-[10px] text-[#7a8499]">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="size-2 shrink-0 rounded-full bg-rose-500/70" />
+                  <span className="size-2 shrink-0 rounded-full bg-amber-400/70" />
+                  <span className="size-2 shrink-0 rounded-full bg-emerald-400/70" />
+                  <span className="ml-2 truncate">plane-alerts · deterministic-cpa</span>
+                </div>
+                <span className="shrink-0 text-[#8b7cff]">LIVE</span>
+              </div>
+              <div className="space-y-1 overflow-x-auto">
+                {CLI_LINES.slice(0, cliStep).map((ln, i) => (
+                  <div key={ln.text} className="pa-fade-up flex min-w-0 gap-2">
+                    <span className="shrink-0 select-none text-[#7c6cff]">{ln.prompt}</span>
+                    <span className={`min-w-0 break-words ${ln.accent || "text-[#e4e7f2]"}`}>
+                      {ln.text}
+                      {i === cliStep - 1 && cliStep < CLI_LINES.length ? (
+                        <span className="pa-cursor" aria-hidden="true" />
+                      ) : null}
+                    </span>
+                  </div>
+                ))}
+                {cliStep >= CLI_LINES.length ? (
+                  <div className="flex gap-2 pt-0.5 text-[#7a8499]">
+                    <span className="text-[#7c6cff]">$</span>
+                    <span>
+                      listening for next overhead pass
+                      <span className="pa-cursor" aria-hidden="true" />
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+            </div>
 
             <div className="mt-6 flex flex-wrap items-center gap-3">
               <Link to={user ? "/app" : "/auth?mode=register"}>
                 <Button size="lg">
-                  {user ? "Launch Flight Dashboard" : config?.needs_initial_owner_setup ? "Complete Owner Setup" : "Create Free Account"}
+                  {user ? "Launch Flight Dashboard" : config?.needs_initial_owner_setup ? "Complete Owner Setup" : "Start Free Setup"}
                   <ArrowRight className="size-4" aria-hidden="true" />
                 </Button>
               </Link>
               <a href="#leaderboard">
                 <Button variant="secondary" size="lg">
-                  <Trophy01 className="size-4 text-[#38bdf8]" aria-hidden="true" />
-                  Top Local Hosters
+                  <Trophy01 className="size-4 text-[#8b7cff]" aria-hidden="true" />
+                  Live Network
                 </Button>
               </a>
             </div>
 
-            {/* Real live stats bar */}
-            <div className="mt-8 grid max-w-lg grid-cols-3 gap-5 border-t border-[#1c2b43] pt-5">
+            {/* Live Server + Community Stats Strip */}
+            <div className="mt-7 grid max-w-lg grid-cols-3 gap-5 border-t border-[#232736] pt-5">
               <div>
-                <div className="font-mono text-2xl font-semibold text-[#eef4fb]">
-                  {summary.total_hosters.toLocaleString()}
+                <div className="font-mono text-2xl font-bold text-[#f4f4f8]">
+                  {summary.total_aircraft_tracked.toLocaleString()}
                 </div>
-                <div className="mt-0.5 text-xs text-[#8ea7c4]">Community Stations</div>
+                <div className="mt-0.5 text-xs text-[#9aa3b8]">Aircraft Tracked</div>
               </div>
               <div>
-                <div className="font-mono text-2xl font-semibold text-[#eef4fb]">
+                <div className="font-mono text-2xl font-bold text-[#f4f4f8]">
                   {summary.total_passes_detected.toLocaleString()}
                 </div>
-                <div className="mt-0.5 text-xs text-[#8ea7c4]">Verified Passes</div>
+                <div className="mt-0.5 text-xs text-[#9aa3b8]">Verified Passes</div>
               </div>
               <div>
-                <div className="font-mono text-2xl font-semibold text-[#38bdf8]">
+                <div className="pa-gradient-text font-mono text-2xl font-bold">
                   {summary.total_rare_passes.toLocaleString()}
                 </div>
-                <div className="mt-0.5 text-xs text-[#8ea7c4]">Rare Catches</div>
+                <div className="mt-0.5 text-xs text-[#9aa3b8]">Rare Catches</div>
               </div>
             </div>
           </div>
 
-          {/* SIGNATURE MOVE: Scroll-Scrubbed Overhead CPA & Route Branching Telemetry Scope */}
-          <div className="mt-8 lg:col-span-6 lg:mt-0">
+          {/* Right Column: Scroll-Synced Obsidian CPA Approach Corridor Scope */}
+          <div className="mt-8 min-w-0 lg:col-span-6 lg:mt-0">
             <div
               data-sc-tilt="4"
               data-sc-spotlight
-              className="relative overflow-hidden rounded-2xl border border-[#223654] bg-[#0b1324] p-4 shadow-2xl sm:p-5"
+              className="pa-terminal-card relative overflow-hidden rounded-2xl p-4 sm:p-5"
             >
-              <div className="flex items-center justify-between gap-3 border-b border-[#1b2c46] pb-3">
+              <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-[#7c6cff]/10 to-transparent pa-scan-glow" aria-hidden="true" />
+
+              <div className="flex items-center justify-between gap-3 border-b border-[#232736] pb-3">
                 <div className="flex items-center gap-2">
-                  <Compass03 className="size-4 text-[#38bdf8]" aria-hidden="true" />
-                  <span className="font-mono text-xs font-semibold uppercase tracking-wider text-[#cfe1f5]">
+                  <Compass03 className="size-4 text-[#8b7cff]" aria-hidden="true" />
+                  <span className="font-mono text-xs font-semibold uppercase tracking-wider text-[#d4d8e6]">
                     CPA Approach Corridor · Scroll-Synced
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setMotionPaused((v) => !v)}
-                  className="rounded-md border border-[#243958] bg-[#101c33] px-2.5 py-1 font-mono text-[11px] text-[#9cb3cc] hover:text-[#eef4fb] cursor-pointer"
+                  className="rounded-md border border-[#2b3146] bg-[#141722] px-2.5 py-1 font-mono text-[11px] text-[#9aa3b8] hover:border-[#8b7cff]/60 hover:text-[#f4f4f8] cursor-pointer"
                 >
                   {motionPaused ? "Resume" : "Pause"}
                 </button>
@@ -412,17 +493,17 @@ export function LandingPage() {
                 <div className="sm:col-span-7">
                   <svg
                     viewBox="0 0 360 280"
-                    className="w-full rounded-xl border border-[#192942] bg-[#070d1a]"
+                    className="w-full rounded-xl border border-[#232736] bg-[#07070a]"
                     role="img"
                     aria-label="Live overhead radar approach trajectory diagram"
                   >
-                    <circle cx="180" cy="140" r="112" fill="none" stroke="#182a45" strokeWidth="1" />
-                    <circle cx="180" cy="140" r="74" fill="none" stroke="#1d3557" strokeWidth="1" strokeDasharray="4 4" />
-                    <circle cx="180" cy="140" r="36" fill="none" stroke="#38bdf8" strokeOpacity="0.45" strokeWidth="1.2" />
-                    <line x1="180" y1="18" x2="180" y2="262" stroke="#16253d" strokeWidth="1" />
-                    <line x1="40" y1="140" x2="320" y2="140" stroke="#16253d" strokeWidth="1" />
+                    <circle cx="180" cy="140" r="112" fill="none" stroke="#232736" strokeWidth="1" />
+                    <circle cx="180" cy="140" r="74" fill="none" stroke="#31364f" strokeWidth="1" strokeDasharray="4 4" />
+                    <circle cx="180" cy="140" r="36" fill="none" stroke="#7c6cff" strokeOpacity="0.55" strokeWidth="1.2" />
+                    <line x1="180" y1="18" x2="180" y2="262" stroke="#1e2230" strokeWidth="1" />
+                    <line x1="40" y1="140" x2="320" y2="140" stroke="#1e2230" strokeWidth="1" />
                     <g ref={sweepRef} transform={`rotate(${sweepDeg} 180 140)`}>
-                      <line x1="180" y1="140" x2="180" y2="28" stroke="#38bdf8" strokeOpacity="0.5" strokeWidth="1.5" />
+                      <line x1="180" y1="140" x2="180" y2="28" stroke="#8b7cff" strokeOpacity="0.65" strokeWidth="1.6" />
                     </g>
                     <path
                       d="M 48 236 Q 170 72 312 138"
@@ -430,55 +511,55 @@ export function LandingPage() {
                       stroke="#38bdf8"
                       strokeWidth="2"
                       strokeDasharray="5 4"
-                      strokeOpacity="0.7"
+                      strokeOpacity="0.8"
                     />
-                    <circle cx="180" cy="140" r="4.5" fill="#eef4fb" />
+                    <circle cx="180" cy="140" r="4.5" fill="#f4f4f8" />
                     <g ref={planeDotRef} transform={`translate(${planeX} ${planeY})`}>
-                      <circle r="10" fill="#38bdf8" fillOpacity="0.18" />
+                      <circle r="11" fill="#8b7cff" fillOpacity="0.22" />
                       <circle r="4.5" fill="#38bdf8" />
                     </g>
-                    <text x="14" y="24" fill="#7d98b6" fontSize="10" fontFamily="JetBrains Mono, monospace">
+                    <text x="14" y="24" fill="#9aa3b8" fontSize="10" fontFamily="JetBrains Mono, monospace">
                       15 KM RADIUS · TERRAIN LOS CLEAR
                     </text>
-                    <text ref={progressTextRef} x="14" y="266" fill="#38bdf8" fontSize="10" fontFamily="JetBrains Mono, monospace">
+                    <text ref={progressTextRef} x="14" y="266" fill="#c7bfff" fontSize="10" fontFamily="JetBrains Mono, monospace">
                       {`CORRIDOR PROGRESS ${Math.round(p * 100)}%`}
                     </text>
                   </svg>
                 </div>
 
                 <div className="space-y-2.5 sm:col-span-5">
-                  <div className="rounded-xl border border-[#1d2f4b] bg-[#0e1a2f] p-3">
+                  <div className="rounded-xl border border-[#272c3d] bg-[#131620] p-3">
                     <div className="flex items-center justify-between">
-                      <span className="font-mono text-xs text-[#8ea7c4]">SAMPLE CATCH</span>
+                      <span className="font-mono text-[10px] text-[#9aa3b8]">SAMPLE CATCH</span>
                       <Badge tone="brand">96 / 100</Badge>
                     </div>
-                    <div className="mt-1 font-display text-lg font-bold text-[#eef4fb]">ADB345F · A124</div>
-                    <div className="text-xs text-[#9cb3cc]">Antonov An-124 · Rare Heavy</div>
+                    <div className="mt-1 font-display text-lg font-bold text-[#f4f4f8]">ADB345F · A124</div>
+                    <div className="text-xs text-[#9aa3b8]">Antonov An-124 · Rare Heavy</div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5">
-                    <div className="rounded-xl border border-[#1c2d48] bg-[#0d172a] p-2.5">
-                      <div className="font-mono text-[10px] uppercase text-[#8ea7c4]">ETA</div>
-                      <div ref={etaTextRef} className="mt-0.5 font-mono text-base font-semibold text-[#eef4fb]">
+                    <div className="rounded-xl border border-[#232736] bg-[#0e1017] p-2.5">
+                      <div className="font-mono text-[10px] uppercase text-[#9aa3b8]">ETA</div>
+                      <div ref={etaTextRef} className="mt-0.5 font-mono text-base font-semibold text-[#f4f4f8]">
                         {Math.floor(etaSeconds / 60)}:{String(etaSeconds % 60).padStart(2, "0")}
                       </div>
                     </div>
-                    <div className="rounded-xl border border-[#1c2d48] bg-[#0d172a] p-2.5">
-                      <div className="font-mono text-[10px] uppercase text-[#8ea7c4]">CPA</div>
+                    <div className="rounded-xl border border-[#232736] bg-[#0e1017] p-2.5">
+                      <div className="font-mono text-[10px] uppercase text-[#9aa3b8]">CPA</div>
                       <div ref={cpaTextRef} className="mt-0.5 font-mono text-base font-semibold text-[#38bdf8]">
                         {cpaKm} km
                       </div>
                     </div>
                   </div>
 
-                  <div className="rounded-xl border border-[#1c2d48] bg-[#0d172a] p-2.5">
+                  <div className="rounded-xl border border-[#232736] bg-[#0e1017] p-2.5">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="text-[#8ea7c4]">Max Elevation</span>
-                      <span ref={elevTextRef} className="font-mono font-semibold text-[#eef4fb]">{elevDeg}°</span>
+                      <span className="text-[#9aa3b8]">Max Elevation</span>
+                      <span ref={elevTextRef} className="font-mono font-semibold text-[#f4f4f8]">{elevDeg}°</span>
                     </div>
                     <div className="mt-1.5 flex items-center justify-between text-xs">
-                      <span className="text-[#8ea7c4]">Push Channel</span>
-                      <span className="font-mono text-emerald-300">iOS PWA · Android</span>
+                      <span className="text-[#9aa3b8]">Sky Check</span>
+                      <span className="font-mono text-emerald-300">Clear · Daylight</span>
                     </div>
                   </div>
                 </div>
@@ -488,13 +569,13 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* ACT 2 — Full-Bleed ScrollCraft Horizontal Pan Rail (scroll-driven on desktop, swipeable on mobile) */}
+      {/* ACT 2 — Silky GPU-Composited Horizontal ScrollCraft Pan Rail */}
       <section
         id="telemetry-rail"
         data-sc-act="pan"
         data-sc-span="2.0"
-        data-sc-drift="#0a1120"
-        className="border-b border-[#17243a]"
+        data-sc-drift="#0b0c12"
+        className="border-b border-[#1d202c]"
       >
         <div
           data-sc-stage
@@ -502,21 +583,20 @@ export function LandingPage() {
         >
           <div className="mx-auto mb-7 flex w-full max-w-7xl items-end justify-between gap-4 px-5 sm:px-8">
             <div className="max-w-2xl">
-              <div className="font-mono text-xs font-semibold uppercase tracking-widest text-[#38bdf8]">
+              <div className="font-mono text-xs font-semibold uppercase tracking-widest text-[#8b7cff]">
                 Built for Real Spotters
               </div>
-              <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-[#eef4fb] sm:text-4xl">
+              <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-[#f4f4f8] sm:text-4xl">
                 Zero Telegram required. Zero router port forwarding.
               </h2>
             </div>
 
-            {/* Mobile / swipe helper controls (hidden on desktop where vertical scroll pans the rail) */}
             <div className="flex items-center gap-2 lg:hidden">
               <button
                 type="button"
                 aria-label="Scroll capabilities left"
                 onClick={() => scrollPanViewport(-1)}
-                className="flex size-9 items-center justify-center rounded-lg border border-[#243958] bg-[#101c33] text-[#cfe1f5] hover:border-[#38bdf8] cursor-pointer"
+                className="flex size-9 items-center justify-center rounded-lg border border-[#272c3d] bg-[#141722] text-[#d4d8e6] hover:border-[#8b7cff] cursor-pointer"
               >
                 <ChevronLeft className="size-4" aria-hidden="true" />
               </button>
@@ -524,7 +604,7 @@ export function LandingPage() {
                 type="button"
                 aria-label="Scroll capabilities right"
                 onClick={() => scrollPanViewport(1)}
-                className="flex size-9 items-center justify-center rounded-lg border border-[#243958] bg-[#101c33] text-[#cfe1f5] hover:border-[#38bdf8] cursor-pointer"
+                className="flex size-9 items-center justify-center rounded-lg border border-[#272c3d] bg-[#141722] text-[#d4d8e6] hover:border-[#8b7cff] cursor-pointer"
               >
                 <ChevronRight className="size-4" aria-hidden="true" />
               </button>
@@ -538,16 +618,16 @@ export function LandingPage() {
                 return (
                   <article
                     key={item.title}
-                    className="w-[300px] shrink-0 rounded-2xl border border-[#1e2f4a] bg-[#0e182b] p-6 sm:w-[360px] [contain:layout_style_paint]"
+                    className="group w-[300px] shrink-0 rounded-2xl border border-[#232736] bg-[#11131a] p-6 transition-colors duration-200 hover:border-[#7c6cff]/60 sm:w-[360px] [contain:layout_style_paint]"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="flex size-10 items-center justify-center rounded-xl border border-[#253b5e] bg-[#13223b]">
-                        <Icon className="size-5 text-[#38bdf8]" aria-hidden="true" />
+                      <span className="flex size-10 items-center justify-center rounded-xl border border-[#7c6cff]/35 bg-[#7c6cff]/12 transition-transform duration-200 group-hover:scale-105">
+                        <Icon className="size-5 text-[#c7bfff]" aria-hidden="true" />
                       </span>
                       <Badge tone="neutral">{item.tag}</Badge>
                     </div>
-                    <h3 className="mt-5 font-display text-xl font-bold text-[#eef4fb]">{item.title}</h3>
-                    <p className="mt-2 text-sm leading-relaxed text-[#9cb3cc]">{item.body}</p>
+                    <h3 className="mt-5 font-display text-xl font-bold text-[#f4f4f8]">{item.title}</h3>
+                    <p className="mt-2 text-sm leading-relaxed text-[#9aa3b8]">{item.body}</p>
                   </article>
                 );
               })}
@@ -556,25 +636,24 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* ACT 3 — ENGINEERED PEAK: Live Top Local Hosters Leaderboard */}
+      {/* ACT 3 — Live Community Leaderboard & Server Rare Catches */}
       <section
         id="leaderboard"
         data-sc-act="flow"
-        data-sc-drift="#0b1324"
+        data-sc-drift="#09090b"
         className="mx-auto max-w-7xl px-5 py-20 sm:px-8"
       >
-        <div className="flex flex-col justify-between gap-6 border-b border-[#1c2c46] pb-8 md:flex-row md:items-end">
+        <div className="flex flex-col justify-between gap-6 border-b border-[#232736] pb-8 md:flex-row md:items-end">
           <div>
-            <div className="inline-flex items-center gap-2 font-mono text-xs font-semibold uppercase tracking-widest text-[#38bdf8]">
+            <div className="inline-flex items-center gap-2 font-mono text-xs font-semibold uppercase tracking-widest text-[#8b7cff]">
               <Trophy01 className="size-4" aria-hidden="true" />
               Live Community Network
             </div>
-            <h2 className="mt-2 font-display text-3xl font-extrabold tracking-tight text-[#eef4fb] sm:text-4xl">
+            <h2 className="mt-2 font-display text-3xl font-extrabold tracking-tight text-[#f4f4f8] sm:text-4xl">
               Top Local Hosters Leaderboard
             </h2>
-            <p className="mt-2 max-w-[60ch] text-sm text-[#9cb3cc]">
-              Opt-in rankings of self-hosted Plane Alerts nodes running on Raspberry Pis and home
-              servers. Station coordinates and emails are never exposed.
+            <p className="mt-2 max-w-[60ch] text-sm text-[#9aa3b8]">
+              Opt-in rankings of self-hosted Plane Alerts nodes combined with live main-server rare catches. Coordinates and emails are never exposed.
             </p>
           </div>
 
@@ -593,8 +672,8 @@ export function LandingPage() {
                 onClick={() => setSort(key)}
                 className={`rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
                   sort === key
-                    ? "border-[#38bdf8] bg-[#38bdf8]/15 text-[#eef4fb]"
-                    : "border-[#1f314d] bg-[#0f182a] text-[#9cb3cc] hover:text-[#eef4fb]"
+                    ? "border-[#8b7cff] bg-[#7c6cff]/18 text-[#f4f4f8]"
+                    : "border-[#232736] bg-[#11131a] text-[#9aa3b8] hover:text-[#f4f4f8]"
                 }`}
               >
                 {label}
@@ -603,34 +682,31 @@ export function LandingPage() {
           </div>
         </div>
 
-        {/* Network summary strip */}
         <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
           {[
             { label: "Active Online Nodes", value: summary.online_nodes.toLocaleString() },
             { label: "Opted-In Hosters", value: summary.total_hosters.toLocaleString() },
             { label: "Aircraft Tracked", value: summary.total_aircraft_tracked.toLocaleString() },
-            { label: "Combined Uptime (hrs)", value: summary.total_uptime_hours.toLocaleString() },
+            { label: "Rare Catches (All)", value: summary.total_rare_passes.toLocaleString() },
           ].map((stat) => (
-            <div key={stat.label} className="rounded-xl border border-[#1b2b44] bg-[#0e172a] px-4 py-3.5">
-              <div className="font-mono text-xl font-bold text-[#eef4fb]">{stat.value}</div>
-              <div className="mt-0.5 text-xs text-[#8ea7c4]">{stat.label}</div>
+            <div key={stat.label} className="rounded-xl border border-[#232736] bg-[#11131a] px-4 py-3.5">
+              <div className="font-mono text-xl font-bold text-[#f4f4f8]">{stat.value}</div>
+              <div className="mt-0.5 text-xs text-[#9aa3b8]">{stat.label}</div>
             </div>
           ))}
         </div>
 
-        {/* Ranked Leaderboard Table */}
-        <div className="mt-6 overflow-hidden rounded-2xl border border-[#1e2f4a] bg-[#0d1628]">
+        <div className="mt-6 overflow-hidden rounded-2xl border border-[#232736] bg-[#11131a]">
           {loadingLb ? (
-            <div className="p-10 text-center text-sm text-[#9cb3cc]">Loading live hoster rankings...</div>
+            <div className="p-10 text-center text-sm text-[#9aa3b8]">Loading live hoster rankings...</div>
           ) : leaders.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-              <Server01 className="size-10 text-[#38bdf8]" aria-hidden="true" />
-              <h3 className="mt-4 font-display text-xl font-bold text-[#eef4fb]">
-                Claim Rank #1 on the v7 Network
+              <Server01 className="size-10 text-[#8b7cff]" aria-hidden="true" />
+              <h3 className="mt-4 font-display text-xl font-bold text-[#f4f4f8]">
+                Claim Rank #1 on the Plane Alerts Network
               </h3>
-              <p className="mt-2 max-w-md text-sm text-[#9cb3cc]">
-                Install Plane Alerts v7 on a Raspberry Pi or home server, pair it with your 6-digit
-                code, and your station appears here automatically in real time.
+              <p className="mt-2 max-w-md text-sm text-[#9aa3b8]">
+                Install Plane Alerts on a Raspberry Pi or home server, pair it with your 6-digit code, and your station appears here automatically in real time.
               </p>
               <Link to={user ? "/app?tab=nodes" : "/auth?mode=register"} className="mt-6">
                 <Button>
@@ -643,7 +719,7 @@ export function LandingPage() {
             <div className="pa-scroll-x overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead>
-                  <tr className="border-b border-[#1c2d48] bg-[#101c33] font-mono text-[11px] uppercase tracking-wider text-[#8ea7c4]">
+                  <tr className="border-b border-[#232736] bg-[#141722] font-mono text-[11px] uppercase tracking-wider text-[#9aa3b8]">
                     <th className="px-4 py-3">Rank</th>
                     <th className="px-4 py-3">Station</th>
                     <th className="px-4 py-3">Region &amp; Receiver</th>
@@ -653,37 +729,31 @@ export function LandingPage() {
                     <th className="px-4 py-3 text-right">Score</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#18263d]">
+                <tbody className="divide-y divide-[#1e2230]">
                   {leaders.map((row) => (
-                    <tr key={row.node_id} className="hover:bg-[#132038]/60 transition-colors">
-                      <td className="px-4 py-3.5 font-mono font-bold text-[#38bdf8]">#{row.rank}</td>
+                    <tr key={row.node_id} className="transition-colors hover:bg-[#171a26]">
+                      <td className="px-4 py-3.5 font-mono font-bold text-[#8b7cff]">#{row.rank}</td>
                       <td className="px-4 py-3.5">
                         <div className="flex items-center gap-2">
-                          <span
-                            className={`size-2 rounded-full ${
-                              row.is_online ? "bg-emerald-400" : "bg-slate-600"
-                            }`}
-                          />
-                          <span className="font-semibold text-[#eef4fb]">{row.display_handle}</span>
+                          <span className={`size-2 rounded-full ${row.is_online ? "bg-emerald-400" : "bg-zinc-600"}`} />
+                          <span className="font-semibold text-[#f4f4f8]">{row.display_handle}</span>
                         </div>
-                        <div className="mt-0.5 text-xs text-[#8ea7c4]">{row.station_name}</div>
+                        <div className="mt-0.5 text-xs text-[#9aa3b8]">{row.station_name}</div>
                       </td>
                       <td className="px-4 py-3.5">
-                        <div className="text-xs text-[#c7d7ea]">{row.region_label}</div>
-                        <Badge tone="neutral" className="mt-1">
-                          {row.receiver_type}
-                        </Badge>
+                        <div className="text-xs text-[#d4d8e6]">{row.region_label}</div>
+                        <Badge tone="neutral" className="mt-1">{row.receiver_type}</Badge>
                       </td>
                       <td className="px-4 py-3.5 text-right font-mono font-semibold text-amber-300">
                         {row.total_rare_passes.toLocaleString()}
                       </td>
-                      <td className="px-4 py-3.5 text-right font-mono text-[#c7d7ea]">
+                      <td className="px-4 py-3.5 text-right font-mono text-[#d4d8e6]">
                         {row.total_passes_detected.toLocaleString()}
                       </td>
-                      <td className="px-4 py-3.5 text-right font-mono text-[#9cb3cc]">
+                      <td className="px-4 py-3.5 text-right font-mono text-[#9aa3b8]">
                         {row.uptime_hours}h · {row.current_streak_days}d
                       </td>
-                      <td className="px-4 py-3.5 text-right font-mono text-base font-bold text-[#eef4fb]">
+                      <td className="px-4 py-3.5 text-right font-mono text-base font-bold text-[#f4f4f8]">
                         {row.score.toLocaleString()}
                       </td>
                     </tr>
@@ -695,37 +765,46 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* ACT 4 — Split Close: Hosted vs Self-Host Community Installer */}
-      <section id="self-host" className="border-t border-[#17243a] bg-[#0a101d] py-16">
+      {/* ACT 4 — Public API v1 & Self-Host Split Close */}
+      <section id="self-host" className="border-t border-[#1d202c] bg-[#0b0c12] py-16">
         <div className="mx-auto grid max-w-7xl gap-6 px-5 sm:px-8 md:grid-cols-2">
-          <div className="rounded-2xl border border-[#203351] bg-[#0f192d] p-7">
-            <Badge tone="brand">Hosted Free · Cloudflare</Badge>
-            <h3 className="mt-3 font-display text-2xl font-bold text-[#eef4fb]">
-              Use Plane Alerts Cloud
+          <div className="pa-terminal-card min-w-0 overflow-hidden rounded-2xl p-6 sm:p-7">
+            <Badge tone="brand" className="font-mono">No Account · 120 req/min · 5,000 req/day</Badge>
+            <h3 className="mt-3 font-display text-2xl font-bold text-[#f4f4f8]">
+              Open Public Aviation API v1
             </h3>
-            <p className="mt-2 text-sm leading-relaxed text-[#9cb3cc]">
-              Sign up in seconds with 6-digit email verification, enable native iOS or Android Web
-              Push with our step-by-step browser guide, pick which aircraft categories or ICAO types
-              alert you, and receive daily rare-plane summaries at your chosen local time.
+            <p className="mt-2 text-sm leading-relaxed text-[#9aa3b8]">
+              Query live overhead aircraft, Next 60 forecasts, NOAA solar/cloud visibility, airframe metadata, and community stats with generous per-IP rate limits — zero signup required.
             </p>
-            <Link to={user ? "/app" : "/auth?mode=register"} className="mt-6 inline-block">
-              <Button>
-                {user ? "Go to My Dashboard" : "Create Free Account"}
-                <ArrowRight className="size-4" aria-hidden="true" />
-              </Button>
-            </Link>
+            <div className="mt-4 flex min-w-0 items-center justify-between gap-2 overflow-hidden rounded-lg border border-[#272c3d] bg-[#09090b] px-3 py-2 font-mono text-xs text-[#c7bfff]">
+              <span className="min-w-0 flex-1 truncate">{API_CURL_EXAMPLE}</span>
+              <button
+                type="button"
+                onClick={handleCopyCurl}
+                aria-label="Copy curl command"
+                className="shrink-0 rounded-md p-1 text-[#9aa3b8] hover:bg-[#171a24] hover:text-[#f4f4f8] cursor-pointer"
+              >
+                {copiedCurl ? <Check className="size-4 text-emerald-400" aria-hidden="true" /> : <Copy01 className="size-4" aria-hidden="true" />}
+              </button>
+            </div>
+            <div className="mt-5 flex flex-wrap gap-3">
+              <a href="/api/v1/docs">
+                <Button>
+                  Explore API Docs
+                  <ArrowRight className="size-4" aria-hidden="true" />
+                </Button>
+              </a>
+            </div>
           </div>
 
-          <div className="rounded-2xl border border-[#1d2e49] bg-[#0d1526] p-7">
+          <div className="rounded-2xl border border-[#232736] bg-[#11131a] p-7">
             <Badge tone="neutral">Community Self-Hoster · 0.0.0.0</Badge>
-            <h3 className="mt-3 font-display text-2xl font-bold text-[#eef4fb]">
+            <h3 className="mt-3 font-display text-2xl font-bold text-[#f4f4f8]">
               Host on Raspberry Pi or Linux
             </h3>
-            <p className="mt-2 text-sm leading-relaxed text-[#9cb3cc]">
-              Binds automatically to <code className="font-mono text-[#38bdf8]">0.0.0.0:8000</code>{" "}
-              with both terminal and browser setup. Keep it strictly LAN-only, or pair to{" "}
-              <code className="font-mono text-[#eef4fb]">planealerts.xtenrore.com</code> over an
-              outbound WebSocket relay with zero port forwarding.
+            <p className="mt-2 text-sm leading-relaxed text-[#9aa3b8]">
+              Use either the Web App or Telegram (<span className="text-[#f4f4f8]">@PlaneSpotterXYZBot</span>). Self-hosted nodes bind to{" "}
+              <code className="font-mono text-[#38bdf8]">0.0.0.0:8000</code> and pair over an outbound relay with zero port forwarding.
             </p>
             <div className="mt-6 flex flex-wrap gap-3">
               <Link to={user ? "/app?tab=nodes" : "/auth"}>
@@ -742,9 +821,9 @@ export function LandingPage() {
           </div>
         </div>
 
-        <footer className="mx-auto mt-12 flex max-w-7xl flex-wrap items-center justify-between gap-4 border-t border-[#18253a] px-5 pt-6 text-xs text-[#7d95b2] sm:px-8">
-          <div>Plane Alerts v{config?.version || "7.2"} · Deterministic ADS-B Spotting Intelligence</div>
-          <div>Legacy Telegram Bot: @PlaneSpotterXYZBot (Opt-in)</div>
+        <footer className="mx-auto mt-12 flex max-w-7xl flex-wrap items-center justify-between gap-4 border-t border-[#1d202c] px-5 pt-6 text-xs text-[#7a8499] sm:px-8">
+          <div>Plane Alerts v{config?.version || "8.2"} · Deterministic ADS-B Spotting Intelligence</div>
+          <div>Web App &amp; Telegram Bot: @PlaneSpotterXYZBot</div>
         </footer>
       </section>
     </div>

@@ -196,12 +196,12 @@ export function AuthPage() {
   };
 
   const inputCls =
-    "mt-1.5 w-full rounded-xl border border-[#243754] bg-[#091121] px-3.5 py-2.5 text-sm text-[#eef4fb] placeholder-[#607a99] focus:border-[#38bdf8] focus:outline-none";
+    "mt-1.5 w-full rounded-xl border border-[#272c3d] bg-[#09090b] px-3.5 py-2.5 text-sm text-[#f4f4f8] placeholder-[#607a99] focus:border-[#38bdf8] focus:outline-none";
 
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-[#080d18] px-4 py-12">
-      <Link to="/" className="mb-6 flex items-center gap-2.5 text-[#eef4fb] no-underline">
-        <span className="flex size-9 items-center justify-center rounded-xl border border-[#243c5e] bg-[#0f1c31]">
+    <div className="flex min-h-screen flex-col items-center justify-center bg-[#09090b] px-4 py-12">
+      <Link to="/" className="mb-6 flex items-center gap-2.5 text-[#f4f4f8] no-underline">
+        <span className="flex size-9 items-center justify-center rounded-xl border border-[#7c6cff] bg-[#151824]">
           <Plane className="size-4 text-[#38bdf8]" aria-hidden="true" />
         </span>
         <span className="font-display text-lg font-bold">Plane Alerts</span>
@@ -234,8 +234,8 @@ export function AuthPage() {
               <ShieldTick className="size-5" aria-hidden="true" />
               <span className="font-mono text-xs font-semibold uppercase tracking-wider">First-Run Setup</span>
             </div>
-            <h1 className="font-display text-2xl font-bold text-[#eef4fb]">Create Owner Account</h1>
-            <p className="text-xs text-[#9cb3cc]">
+            <h1 className="font-display text-2xl font-bold text-[#f4f4f8]">Create Owner Account</h1>
+            <p className="text-xs text-[#9aa3b8]">
               Passwords are Argon2id-hashed in local SQLite and sessions live strictly in HttpOnly cookies.
             </p>
             <div>
@@ -259,8 +259,8 @@ export function AuthPage() {
 
         {mode === "login" ? (
           <form onSubmit={handleLogin} className="space-y-4">
-            <h1 className="font-display text-2xl font-bold text-[#eef4fb]">Sign in to Plane Alerts</h1>
-            <p className="text-xs text-[#9cb3cc]">
+            <h1 className="font-display text-2xl font-bold text-[#f4f4f8]">Sign in to Plane Alerts</h1>
+            <p className="text-xs text-[#9aa3b8]">
               Secured with Argon2id + HttpOnly SQL sessions. Never stored in browser storage.
             </p>
             <div>
@@ -299,7 +299,7 @@ export function AuthPage() {
               {busy ? "Signing in..." : "Sign in"}
             </Button>
             {config?.public_signups_enabled || config?.invite_only_mode ? (
-              <p className="text-center text-xs text-[#9cb3cc]">
+              <p className="text-center text-xs text-[#9aa3b8]">
                 New spotter?{" "}
                 <button
                   type="button"
@@ -315,8 +315,8 @@ export function AuthPage() {
 
         {mode === "register" ? (
           <form onSubmit={handleRegister} className="space-y-4">
-            <h1 className="font-display text-2xl font-bold text-[#eef4fb]">Create your account</h1>
-            <p className="text-xs text-[#9cb3cc]">
+            <h1 className="font-display text-2xl font-bold text-[#f4f4f8]">Create your account</h1>
+            <p className="text-xs text-[#9aa3b8]">
               {config?.require_email_verification
                 ? "We'll email a 6-digit verification code to confirm your address."
                 : "Instant access to native mobile push & daily rare-plane summaries."}
@@ -350,7 +350,7 @@ export function AuthPage() {
               {busy ? "Creating account..." : "Create Account"}
               <ArrowRight className="size-4" aria-hidden="true" />
             </Button>
-            <p className="text-center text-xs text-[#9cb3cc]">
+            <p className="text-center text-xs text-[#9aa3b8]">
               Already registered?{" "}
               <button type="button" onClick={() => { setMode("login"); setError(""); }} className="font-semibold text-[#38bdf8] hover:underline cursor-pointer">
                 Sign in
@@ -365,8 +365,8 @@ export function AuthPage() {
               <Mail01 className="size-5" aria-hidden="true" />
               <span className="font-mono text-xs font-semibold uppercase tracking-wider">6-Digit Verification</span>
             </div>
-            <h1 className="font-display text-2xl font-bold text-[#eef4fb]">Verify your email</h1>
-            <p className="text-xs text-[#9cb3cc]">Enter the 6-digit code sent to <strong className="text-[#eef4fb]">{email}</strong>.</p>
+            <h1 className="font-display text-2xl font-bold text-[#f4f4f8]">Verify your email</h1>
+            <p className="text-xs text-[#9aa3b8]">Enter the 6-digit code sent to <strong className="text-[#f4f4f8]">{email}</strong>.</p>
             <div>
               <label className="text-xs font-medium text-[#b9cde3]">Email</label>
               <input className={inputCls} type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -390,7 +390,7 @@ export function AuthPage() {
               <button type="button" onClick={() => void handleResend()} disabled={busy} className="text-[#38bdf8] hover:underline cursor-pointer">
                 Resend code
               </button>
-              <button type="button" onClick={() => setMode("login")} className="text-[#9cb3cc] hover:text-[#eef4fb] cursor-pointer">
+              <button type="button" onClick={() => setMode("login")} className="text-[#9aa3b8] hover:text-[#f4f4f8] cursor-pointer">
                 Back to sign in
               </button>
             </div>
@@ -399,8 +399,8 @@ export function AuthPage() {
 
         {mode === "forgot" ? (
           <form onSubmit={handleForgot} className="space-y-4">
-            <h1 className="font-display text-2xl font-bold text-[#eef4fb]">Reset password</h1>
-            <p className="text-xs text-[#9cb3cc]">We'll email a 6-digit password reset code and revoke prior sessions once updated.</p>
+            <h1 className="font-display text-2xl font-bold text-[#f4f4f8]">Reset password</h1>
+            <p className="text-xs text-[#9aa3b8]">We'll email a 6-digit password reset code and revoke prior sessions once updated.</p>
             <div>
               <label className="text-xs font-medium text-[#b9cde3]">Account Email</label>
               <input className={inputCls} type="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -408,7 +408,7 @@ export function AuthPage() {
             <Button type="submit" disabled={busy} className="w-full" size="lg">
               {busy ? "Sending..." : "Send 6-Digit Reset Code"}
             </Button>
-            <button type="button" onClick={() => setMode("login")} className="block w-full text-center text-xs text-[#9cb3cc] hover:text-[#eef4fb] cursor-pointer">
+            <button type="button" onClick={() => setMode("login")} className="block w-full text-center text-xs text-[#9aa3b8] hover:text-[#f4f4f8] cursor-pointer">
               Back to sign in
             </button>
           </form>
@@ -416,7 +416,7 @@ export function AuthPage() {
 
         {mode === "reset" ? (
           <form onSubmit={handleReset} className="space-y-4">
-            <h1 className="font-display text-2xl font-bold text-[#eef4fb]">Enter reset code</h1>
+            <h1 className="font-display text-2xl font-bold text-[#f4f4f8]">Enter reset code</h1>
             <div>
               <label className="text-xs font-medium text-[#b9cde3]">6-Digit Code</label>
               <input

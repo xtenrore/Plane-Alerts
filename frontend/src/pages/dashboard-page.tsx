@@ -1063,12 +1063,12 @@ export function DashboardPage() {
   };
 
   if (loading || !user) {
-    return <div className="flex min-h-screen items-center justify-center bg-[#080d18] text-sm text-[#9cb3cc]">Loading flight deck...</div>;
+    return <div className="flex min-h-screen items-center justify-center bg-[#09090b] text-sm text-[#9aa3b8]">Loading flight deck...</div>;
   }
 
   const activeSubsCount = subs.filter((s) => Boolean(s.is_active)).length;
   const inputCls =
-    "mt-1.5 w-full rounded-xl border border-[#243754] bg-[#091121] px-3 py-2 text-sm text-[#eef4fb] placeholder-[#607a99] focus:border-[#38bdf8] focus:outline-none";
+    "mt-1.5 w-full rounded-xl border border-[#272c3d] bg-[#09090b] px-3 py-2 text-sm text-[#f4f4f8] placeholder-[#607a99] focus:border-[#38bdf8] focus:outline-none";
 
   const navItems: { id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: "overview", label: "Flight Feed", icon: Compass03 },
@@ -1080,13 +1080,13 @@ export function DashboardPage() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#080d18] text-[#eef4fb]">
+    <div className="min-h-screen bg-[#09090b] text-[#f4f4f8]">
       {/* Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-[#1b2940] bg-[#080d18]/90 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-[#232736] bg-[#09090b]/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-5 py-3.5 sm:px-8">
           <div className="flex min-w-0 items-center gap-2.5">
-            <Link to="/" className="flex shrink-0 items-center gap-2 text-[#eef4fb] no-underline">
-              <span className="flex size-8 items-center justify-center rounded-lg border border-[#243c5e] bg-[#0f1c31]">
+            <Link to="/" className="flex shrink-0 items-center gap-2 text-[#f4f4f8] no-underline">
+              <span className="flex size-8 items-center justify-center rounded-lg border border-[#7c6cff] bg-[#151824]">
                 <Plane className="size-4 text-[#38bdf8]" aria-hidden="true" />
               </span>
               <span className="whitespace-nowrap font-display text-base font-bold">Plane Alerts</span>
@@ -1095,6 +1095,18 @@ export function DashboardPage() {
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              aria-label="Replay Setup Guide"
+              onClick={() => {
+                setOnboardingState({ step: "intro" });
+                setOnboardingNeeded(true);
+              }}
+            >
+              <Stars02 className="size-4 shrink-0 text-[#8b7cff]" aria-hidden="true" />
+              <span className="hidden sm:inline">Setup Guide</span>
+            </Button>
             <Button variant="secondary" size="sm" aria-label="Guide me through" onClick={() => setGuideOpen(true)}>
               <HelpCircle className="size-4 shrink-0 text-[#38bdf8]" aria-hidden="true" />
               <span className="hidden sm:inline">Guide me through</span>
@@ -1132,8 +1144,8 @@ export function DashboardPage() {
                   onClick={() => switchTab(item.id)}
                   className={`flex shrink-0 items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors cursor-pointer ${
                     active
-                      ? "bg-[#38bdf8]/15 text-[#eef4fb] border border-[#38bdf8]/40"
-                      : "text-[#9cb3cc] border border-transparent hover:bg-[#101a2d] hover:text-[#eef4fb]"
+                      ? "bg-[#38bdf8]/15 text-[#f4f4f8] border border-[#38bdf8]/40"
+                      : "text-[#9aa3b8] border border-transparent hover:bg-[#101a2d] hover:text-[#f4f4f8]"
                   }`}
                 >
                   <Icon className={`size-4 ${active ? "text-[#38bdf8]" : ""}`} />
@@ -1144,12 +1156,12 @@ export function DashboardPage() {
           </nav>
 
           {/* Always-accessible Push Help Card */}
-          <Card className="mt-5 hidden border-[#203351] bg-[#0c1527] lg:block">
-            <div className="flex items-center gap-2 text-sm font-semibold text-[#eef4fb]">
+          <Card className="mt-5 hidden border-[#203351] bg-[#11131a] lg:block">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[#f4f4f8]">
               <BellRinging01 className="size-4 text-[#38bdf8]" aria-hidden="true" />
               Native Mobile Push
             </div>
-            <p className="mt-1.5 text-xs leading-relaxed text-[#9cb3cc]">
+            <p className="mt-1.5 text-xs leading-relaxed text-[#9aa3b8]">
               {activeSubsCount > 0
                 ? `${activeSubsCount} device(s) connected for direct lock-screen alerts.`
                 : "Connect your iPhone or Android in 30 seconds — no Telegram app needed."}
@@ -1166,20 +1178,20 @@ export function DashboardPage() {
             <>
               <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-4">
                 <Card className="p-4">
-                  <div className="text-xs text-[#8ea7c4]">Connected Push Devices</div>
+                  <div className="text-xs text-[#8f98ad]">Connected Push Devices</div>
                   <div className="mt-1 font-mono text-2xl font-bold text-[#38bdf8]">{activeSubsCount}</div>
                 </Card>
                 <Card className="p-4">
-                  <div className="text-xs text-[#8ea7c4]">Active Profiles</div>
-                  <div className="mt-1 font-mono text-2xl font-bold text-[#eef4fb]">{profiles.length}</div>
+                  <div className="text-xs text-[#8f98ad]">Active Profiles</div>
+                  <div className="mt-1 font-mono text-2xl font-bold text-[#f4f4f8]">{profiles.length}</div>
                 </Card>
                 <Card className="p-4">
-                  <div className="text-xs text-[#8ea7c4]">Paired LAN Nodes</div>
-                  <div className="mt-1 font-mono text-2xl font-bold text-[#eef4fb]">{nodes.length}</div>
+                  <div className="text-xs text-[#8f98ad]">Paired LAN Nodes</div>
+                  <div className="mt-1 font-mono text-2xl font-bold text-[#f4f4f8]">{nodes.length}</div>
                 </Card>
                 <Card className="p-4">
-                  <div className="text-xs text-[#8ea7c4]">Daily Summary</div>
-                  <div className="mt-1 font-mono text-lg font-bold text-[#eef4fb]">
+                  <div className="text-xs text-[#8f98ad]">Daily Summary</div>
+                  <div className="mt-1 font-mono text-lg font-bold text-[#f4f4f8]">
                     {summaryCfg?.enabled ? `${summaryCfg.send_local_time} Local` : "Off"}
                   </div>
                 </Card>
@@ -1196,7 +1208,7 @@ export function DashboardPage() {
                         <Badge tone="neutral">{next60.profile.name} · {next60.profile.radius_km} km</Badge>
                       ) : null}
                     </div>
-                    <p className="mt-0.5 text-xs text-[#9cb3cc]">
+                    <p className="mt-0.5 text-xs text-[#9aa3b8]">
                       Live approaches, departures, inbound corridors, and learned route patterns expected to pass your horizon.
                     </p>
                   </div>
@@ -1228,8 +1240,8 @@ export function DashboardPage() {
                         onClick={() => setNext60Bucket(b.id)}
                         className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer ${
                           active
-                            ? "border-[#38bdf8]/50 bg-[#38bdf8]/15 text-[#eef4fb]"
-                            : "border-[#223452] bg-[#0c1527] text-[#9cb3cc] hover:border-[#38bdf8]/30 hover:text-[#eef4fb]"
+                            ? "border-[#38bdf8]/50 bg-[#38bdf8]/15 text-[#f4f4f8]"
+                            : "border-[#272c3d] bg-[#11131a] text-[#9aa3b8] hover:border-[#38bdf8]/30 hover:text-[#f4f4f8]"
                         }`}
                       >
                         <span>{b.label}</span>
@@ -1240,11 +1252,11 @@ export function DashboardPage() {
                 </div>
 
                 {!next60?.profile ? (
-                  <div className="mt-4 rounded-xl border border-dashed border-[#243754] p-6 text-center text-sm text-[#9cb3cc]">
+                  <div className="mt-4 rounded-xl border border-dashed border-[#272c3d] p-6 text-center text-sm text-[#9aa3b8]">
                     Set a spotting location under <strong>Locations &amp; Profiles</strong> to see planes expected in the next 60 minutes.
                   </div>
                 ) : (next60.rows || []).filter((r) => next60Bucket === "all" || r.bucket === next60Bucket).length === 0 ? (
-                  <div className="mt-4 rounded-xl border border-dashed border-[#243754] p-6 text-center text-sm text-[#9cb3cc]">
+                  <div className="mt-4 rounded-xl border border-dashed border-[#272c3d] p-6 text-center text-sm text-[#9aa3b8]">
                     No planes projected in this window right now. Live approaches and regional inbound flights appear automatically as they enter your corridor.
                   </div>
                 ) : (
@@ -1262,16 +1274,16 @@ export function DashboardPage() {
                           <div
                             key={r.id}
                             data-pa-next60-row={r.callsign}
-                            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1d2e4a] bg-[#0b1426] px-3.5 py-3 transition-colors hover:border-[#2e4870]"
+                            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#232736] bg-[#0e1017] px-3.5 py-3 transition-colors hover:border-[#2e4870]"
                           >
                             <div className="flex min-w-0 items-center gap-3">
                               <div className="flex w-14 shrink-0 flex-col items-center justify-center rounded-lg border border-[#1f3354] bg-[#0f1d35] py-1.5 text-center">
                                 <span className="font-mono text-sm font-bold text-[#38bdf8]">{r.minutes}m</span>
-                                <span className="text-[10px] text-[#8ea7c4] uppercase">{r.minutes > 30 ? "win" : "ETA"}</span>
+                                <span className="text-[10px] text-[#8f98ad] uppercase">{r.minutes > 30 ? "win" : "ETA"}</span>
                               </div>
                               <div className="min-w-0">
                                 <div className="flex flex-wrap items-center gap-2">
-                                  <span className="font-mono font-semibold text-[#eef4fb]">{r.callsign}</span>
+                                  <span className="font-mono font-semibold text-[#f4f4f8]">{r.callsign}</span>
                                   {r.aircraft_type && r.aircraft_type !== "Aircraft" ? (
                                     <Badge tone="neutral">{r.aircraft_type}</Badge>
                                   ) : null}
@@ -1279,7 +1291,7 @@ export function DashboardPage() {
                                     {r.confidence}
                                   </Badge>
                                 </div>
-                                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#8ea7c4]">
+                                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#8f98ad]">
                                   <span className="inline-flex items-center gap-1.5">
                                     <span className={`size-2 rounded-full ${dotCls}`} aria-hidden="true" />
                                     {isLive ? r.stage || "Live trajectory" : r.source_detail || r.source.replace(/_/g, " ")}
@@ -1335,7 +1347,7 @@ export function DashboardPage() {
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="font-display text-lg font-bold">Recent Spotted Passes &amp; Rarity</h2>
-                    <p className="text-xs text-[#9cb3cc]">Overhead passes scored against your personal rarity rules.</p>
+                    <p className="text-xs text-[#9aa3b8]">Overhead passes scored against your personal rarity rules.</p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
@@ -1353,7 +1365,7 @@ export function DashboardPage() {
                 </div>
 
                 {passes.length === 0 ? (
-                  <div className="mt-6 rounded-xl border border-dashed border-[#243754] p-8 text-center text-sm text-[#9cb3cc]">
+                  <div className="mt-6 rounded-xl border border-dashed border-[#272c3d] p-8 text-center text-sm text-[#9aa3b8]">
                     No passes recorded yet. Add your location under <strong>Locations &amp; Profiles</strong> or pair your local ADS-B node to start tracking overhead aircraft.
                   </div>
                 ) : (
@@ -1362,22 +1374,22 @@ export function DashboardPage() {
                       <div
                         key={p.id}
                         data-pa-pass-row={p.callsign || p.icao_hex}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1a2940] bg-[#0b1426]/80 px-3.5 py-3 transition-colors hover:border-[#2c456b]"
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1a2940] bg-[#0e1017]/80 px-3.5 py-3 transition-colors hover:border-[#2c456b]"
                       >
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono font-semibold text-[#eef4fb]">{p.callsign || p.icao_hex}</span>
+                            <span className="font-mono font-semibold text-[#f4f4f8]">{p.callsign || p.icao_hex}</span>
                             <Badge tone="neutral">{p.aircraft_type || "UNK"}</Badge>
                             <Badge tone={p.rarity_score >= 75 ? "warning" : p.rarity_score >= 55 ? "brand" : "neutral"}>
                               Rarity {p.rarity_score}/100
                             </Badge>
                           </div>
-                          <div className="mt-1 text-xs text-[#8ea7c4]">
+                          <div className="mt-1 text-xs text-[#8f98ad]">
                             {(p.rarity_reasons || []).join(" · ") || p.category}
                           </div>
                         </div>
                         <div className="flex items-center gap-3">
-                          <div className="text-right font-mono text-xs text-[#9cb3cc]">
+                          <div className="text-right font-mono text-xs text-[#9aa3b8]">
                             {p.cpa_km !== null ? `${p.cpa_km.toFixed(1)} km CPA` : "—"}
                             {p.min_alt_ft !== null ? ` · ${p.min_alt_ft.toLocaleString()} ft` : ""}
                           </div>
@@ -1424,7 +1436,7 @@ export function DashboardPage() {
               <div className="grid gap-6 md:grid-cols-2">
                 <Card>
                   <h2 className="font-display text-lg font-bold">Add Spotting Location Profile</h2>
-                  <p className="mt-1 text-xs text-[#9cb3cc]">Create multiple locations (Home, Airport, Vacation) and switch anytime.</p>
+                  <p className="mt-1 text-xs text-[#9aa3b8]">Create multiple locations (Home, Airport, Vacation) and switch anytime.</p>
                   <form onSubmit={handleCreateProfile} className="mt-4 space-y-3.5">
                     <div>
                       <label className="text-xs text-[#b9cde3]">Profile Name</label>
@@ -1489,7 +1501,7 @@ export function DashboardPage() {
                             { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
                           );
                         }}
-                        className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-[#263a57] bg-[#142034] px-4 text-sm font-medium text-[#eef4fb] transition-colors hover:bg-[#1b2b45] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                        className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-[#263a57] bg-[#142034] px-4 text-sm font-medium text-[#f4f4f8] transition-colors hover:bg-[#1b2b45] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
                       >
                         {locatingGps ? "Locating GPS..." : "Use My GPS"}
                       </button>
@@ -1499,10 +1511,10 @@ export function DashboardPage() {
 
                 <Card>
                   <h2 className="font-display text-lg font-bold">Saved Profiles</h2>
-                  <p className="mt-1 text-xs text-[#9cb3cc]">Select a profile to customize which planes trigger alerts below.</p>
+                  <p className="mt-1 text-xs text-[#9aa3b8]">Select a profile to customize which planes trigger alerts below.</p>
                   <div className="mt-4 space-y-3">
                     {profiles.length === 0 ? (
-                      <p className="text-sm text-[#9cb3cc]">No profiles saved yet. Add your location on the left and configure your planes below.</p>
+                      <p className="text-sm text-[#9aa3b8]">No profiles saved yet. Add your location on the left and configure your planes below.</p>
                     ) : (
                       profiles.map((p) => {
                         const cats = p.filter?.selected_categories || [];
@@ -1522,22 +1534,22 @@ export function DashboardPage() {
                             key={p.id}
                             className={`rounded-xl border p-3.5 transition-colors ${
                               isSelected
-                                ? "border-[#38bdf8]/70 bg-[#0d1b32]"
-                                : "border-[#1e2f4a] bg-[#0a1222]"
+                                ? "border-[#38bdf8]/70 bg-[#161826]"
+                                : "border-[#272c3d] bg-[#0d0f16]"
                             }`}
                           >
                             <div className="flex flex-wrap items-start justify-between gap-2">
                               <div>
                                 <div className="flex flex-wrap items-center gap-2">
-                                  <span className="font-semibold text-[#eef4fb]">{p.name}</span>
+                                  <span className="font-semibold text-[#f4f4f8]">{p.name}</span>
                                   {p.is_active ? <Badge tone="success">Active</Badge> : null}
                                   {p.rules?.is_custom_profile ? <Badge tone="brand">Custom Profile</Badge> : null}
                                   {!p.notifications_enabled ? <Badge tone="warning">Muted</Badge> : null}
                                 </div>
-                                <div className="mt-0.5 font-mono text-xs text-[#8ea7c4]">
+                                <div className="mt-0.5 font-mono text-xs text-[#8f98ad]">
                                   {p.latitude?.toFixed(4)}, {p.longitude?.toFixed(4)} · {p.radius_km} km
                                 </div>
-                                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#9cb3cc]">
+                                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#9aa3b8]">
                                   <Plane className="size-3.5 text-[#38bdf8]" aria-hidden="true" />
                                   <span>{summaryLabel}</span>
                                   {p.min_alt_ft || p.max_alt_ft ? (
@@ -1578,7 +1590,7 @@ export function DashboardPage() {
                                         setActivatingProfileId(null);
                                       }
                                     }}
-                                    className="inline-flex h-8 items-center justify-center rounded-lg border border-[#263a57] bg-[#142034] px-3 text-xs font-medium text-[#eef4fb] transition-colors hover:bg-[#1b2b45] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                                    className="inline-flex h-8 items-center justify-center rounded-lg border border-[#263a57] bg-[#142034] px-3 text-xs font-medium text-[#f4f4f8] transition-colors hover:bg-[#1b2b45] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
                                   >
                                     {activatingProfileId === p.id ? "Activating..." : "Activate"}
                                   </button>
@@ -1616,7 +1628,7 @@ export function DashboardPage() {
                                           e.stopPropagation();
                                           setConfirmDeleteProfileId(null);
                                         }}
-                                        className="inline-flex h-8 items-center justify-center rounded-lg border border-[#263a57] bg-[#101a2d] px-2 text-xs text-[#9cb3cc] hover:text-[#eef4fb] cursor-pointer"
+                                        className="inline-flex h-8 items-center justify-center rounded-lg border border-[#263a57] bg-[#101a2d] px-2 text-xs text-[#9aa3b8] hover:text-[#f4f4f8] cursor-pointer"
                                       >
                                         Cancel
                                       </button>
@@ -1649,7 +1661,7 @@ export function DashboardPage() {
               {/* Row 2: Aircraft Alert Selection directly below Location Selection */}
               <div ref={planeFilterSectionRef} id="profile-plane-alerts">
                 <Card className="border-[#243958]">
-                  <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#1c2d48] pb-4">
+                  <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#232736] pb-4">
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
                         <FilterLines className="size-5 text-[#38bdf8]" aria-hidden="true" />
@@ -1664,21 +1676,21 @@ export function DashboardPage() {
                           <Badge tone="neutral">Applies to New Profile</Badge>
                         )}
                       </div>
-                      <p className="mt-1 text-xs text-[#9cb3cc]">
+                      <p className="mt-1 text-xs text-[#9aa3b8]">
                         Choose aircraft categories, specific ICAO type codes (like A388, B77W, A124, C17), excluded types, and altitude limits for this location profile.
                       </p>
                     </div>
 
                     {profiles.length > 1 ? (
                       <div className="min-w-[200px]">
-                        <label className="text-[11px] font-medium text-[#8ea7c4]">Editing Profile</label>
+                        <label className="text-[11px] font-medium text-[#8f98ad]">Editing Profile</label>
                         <select
                           value={selectedProfileId || ""}
                           onChange={(e) => {
                             const found = profiles.find((p) => p.id === e.target.value) || null;
                             hydrateProfileFilter(found);
                           }}
-                          className="mt-1 w-full rounded-xl border border-[#243754] bg-[#091121] px-3 py-1.5 text-xs text-[#eef4fb] focus:border-[#38bdf8] focus:outline-none"
+                          className="mt-1 w-full rounded-xl border border-[#272c3d] bg-[#09090b] px-3 py-1.5 text-xs text-[#f4f4f8] focus:border-[#38bdf8] focus:outline-none"
                         >
                           {profiles.map((p) => (
                             <option key={p.id} value={p.id}>
@@ -1705,8 +1717,8 @@ export function DashboardPage() {
                             onClick={() => setFilterCategories(preset.categories)}
                             className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                               isMatch
-                                ? "border-[#38bdf8] bg-[#38bdf8]/15 text-[#eef4fb]"
-                                : "border-[#223450] bg-[#0a1222] text-[#9cb3cc] hover:border-[#38bdf8]/50 hover:text-[#eef4fb]"
+                                ? "border-[#38bdf8] bg-[#38bdf8]/15 text-[#f4f4f8]"
+                                : "border-[#223450] bg-[#0d0f16] text-[#9aa3b8] hover:border-[#38bdf8]/50 hover:text-[#f4f4f8]"
                             }`}
                           >
                             {preset.label}
@@ -1737,11 +1749,11 @@ export function DashboardPage() {
                             className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-colors cursor-pointer ${
                               checked
                                 ? "border-[#38bdf8] bg-[#38bdf8]/12"
-                                : "border-[#1d2e4a] bg-[#091121] hover:border-[#2e486e]"
+                                : "border-[#232736] bg-[#09090b] hover:border-[#2e486e]"
                             }`}
                           >
                             <div className="flex w-full items-center justify-between gap-2">
-                              <span className="text-sm font-semibold text-[#eef4fb]">{cat.name}</span>
+                              <span className="text-sm font-semibold text-[#f4f4f8]">{cat.name}</span>
                               <span
                                 className={`flex size-5 shrink-0 items-center justify-center rounded-md border ${
                                   checked
@@ -1753,7 +1765,7 @@ export function DashboardPage() {
                               </span>
                             </div>
                             {cat.description ? (
-                              <p className="mt-1 text-[11px] leading-relaxed text-[#8ea7c4]">
+                              <p className="mt-1 text-[11px] leading-relaxed text-[#8f98ad]">
                                 {cat.description}
                               </p>
                             ) : null}
@@ -1762,7 +1774,7 @@ export function DashboardPage() {
                                 {cat.sample_codes.map((code) => (
                                   <span
                                     key={code}
-                                    className="rounded bg-[#111f36] px-1.5 py-0.5 font-mono text-[10px] text-[#9cb3cc]"
+                                    className="rounded bg-[#111f36] px-1.5 py-0.5 font-mono text-[10px] text-[#9aa3b8]"
                                   >
                                     {code}
                                   </span>
@@ -1782,9 +1794,9 @@ export function DashboardPage() {
 
                   {/* Custom Aircraft ICAO Codes + Excluded Aircraft Types */}
                   <div className="mt-6 grid gap-5 md:grid-cols-2">
-                    <div className="rounded-xl border border-[#1d2e4a] bg-[#091121] p-4">
-                      <div className="text-xs font-semibold text-[#eef4fb]">Custom Aircraft Types (ICAO Codes)</div>
-                      <p className="mt-0.5 text-[11px] text-[#8ea7c4]">
+                    <div className="rounded-xl border border-[#232736] bg-[#09090b] p-4">
+                      <div className="text-xs font-semibold text-[#f4f4f8]">Custom Aircraft Types (ICAO Codes)</div>
+                      <p className="mt-0.5 text-[11px] text-[#8f98ad]">
                         Always alert on specific aircraft models (families expand automatically, e.g. B744 catches 747s).
                       </p>
                       <div className="mt-2.5 flex gap-2">
@@ -1798,7 +1810,7 @@ export function DashboardPage() {
                             }
                           }}
                           placeholder="e.g. A388, B77W, A124, C17"
-                          className="w-full rounded-xl border border-[#243754] bg-[#0d172a] px-3 py-1.5 font-mono text-xs text-[#eef4fb] placeholder-[#607a99] focus:border-[#38bdf8] focus:outline-none"
+                          className="w-full rounded-xl border border-[#272c3d] bg-[#0d172a] px-3 py-1.5 font-mono text-xs text-[#f4f4f8] placeholder-[#607a99] focus:border-[#38bdf8] focus:outline-none"
                         />
                         <Button size="sm" variant="secondary" onClick={() => addCustomIcaos(customIcaoDraft)}>
                           Add
@@ -1810,7 +1822,7 @@ export function DashboardPage() {
                             key={code}
                             type="button"
                             onClick={() => addCustomIcaos(code)}
-                            className="rounded-md border border-[#223450] bg-[#0e1a2f] px-2 py-0.5 font-mono text-[11px] text-[#9cb3cc] hover:border-[#38bdf8] hover:text-[#eef4fb] cursor-pointer"
+                            className="rounded-md border border-[#223450] bg-[#0e1a2f] px-2 py-0.5 font-mono text-[11px] text-[#9aa3b8] hover:border-[#38bdf8] hover:text-[#f4f4f8] cursor-pointer"
                           >
                             + {code}
                           </button>
@@ -1838,9 +1850,9 @@ export function DashboardPage() {
                       ) : null}
                     </div>
 
-                    <div className="rounded-xl border border-[#1d2e4a] bg-[#091121] p-4">
-                      <div className="text-xs font-semibold text-[#eef4fb]">Excluded / Muted Aircraft Types</div>
-                      <p className="mt-0.5 text-[11px] text-[#8ea7c4]">
+                    <div className="rounded-xl border border-[#232736] bg-[#09090b] p-4">
+                      <div className="text-xs font-semibold text-[#f4f4f8]">Excluded / Muted Aircraft Types</div>
+                      <p className="mt-0.5 text-[11px] text-[#8f98ad]">
                         Never alert on these ICAO codes even if All Aircraft or their category is selected.
                       </p>
                       <div className="mt-2.5 flex gap-2">
@@ -1854,7 +1866,7 @@ export function DashboardPage() {
                             }
                           }}
                           placeholder="e.g. B738, A320, C172"
-                          className="w-full rounded-xl border border-[#243754] bg-[#0d172a] px-3 py-1.5 font-mono text-xs text-[#eef4fb] placeholder-[#607a99] focus:border-[#38bdf8] focus:outline-none"
+                          className="w-full rounded-xl border border-[#272c3d] bg-[#0d172a] px-3 py-1.5 font-mono text-xs text-[#f4f4f8] placeholder-[#607a99] focus:border-[#38bdf8] focus:outline-none"
                         />
                         <Button size="sm" variant="secondary" onClick={() => addDisabledIcaos(disabledIcaoDraft)}>
                           Mute
@@ -1866,7 +1878,7 @@ export function DashboardPage() {
                             key={code}
                             type="button"
                             onClick={() => addDisabledIcaos(code)}
-                            className="rounded-md border border-[#223450] bg-[#0e1a2f] px-2 py-0.5 font-mono text-[11px] text-[#9cb3cc] hover:border-rose-400/60 hover:text-rose-200 cursor-pointer"
+                            className="rounded-md border border-[#223450] bg-[#0e1a2f] px-2 py-0.5 font-mono text-[11px] text-[#9aa3b8] hover:border-rose-400/60 hover:text-rose-200 cursor-pointer"
                           >
                             - {code}
                           </button>
@@ -1946,7 +1958,7 @@ export function DashboardPage() {
                     onChangePoorConditionsMode={setFilterPoorConditionsMode}
                   />
 
-                  <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-[#1c2d48] pt-4">
+                  <div className="mt-5 flex flex-wrap items-center justify-between gap-4 border-t border-[#232736] pt-4">
                     <ToggleSwitch
                       checked={filterAlertsEnabled}
                       label="Live Alerts Enabled for This Profile"
@@ -1994,7 +2006,7 @@ export function DashboardPage() {
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div>
                     <h2 className="font-display text-lg font-bold">Native Push Notifications (iPhone, Android &amp; Desktop)</h2>
-                    <p className="mt-1 text-xs text-[#9cb3cc]">
+                    <p className="mt-1 text-xs text-[#9aa3b8]">
                       Direct RFC 8291/8292 encrypted push straight to your devices with zero Telegram dependency.
                     </p>
                   </div>
@@ -2016,19 +2028,19 @@ export function DashboardPage() {
 
                 <div className="mt-5 space-y-2.5">
                   {subs.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-[#243754] p-6 text-center text-sm text-[#9cb3cc]">
+                    <div className="rounded-xl border border-dashed border-[#272c3d] p-6 text-center text-sm text-[#9aa3b8]">
                       No devices connected yet. Click <strong>Help — how do I do this?</strong> to pick Safari, Chrome, Google, or Desktop and connect in 30 seconds.
                     </div>
                   ) : (
                     subs.map((s) => (
-                      <div key={s.id} className="flex items-center justify-between gap-3 rounded-xl border border-[#1e2f4a] bg-[#0a1222] px-4 py-3">
+                      <div key={s.id} className="flex items-center justify-between gap-3 rounded-xl border border-[#272c3d] bg-[#0d0f16] px-4 py-3">
                         <div>
                           <div className="flex items-center gap-2">
-                            <span className="text-sm font-semibold text-[#eef4fb]">{s.device_label}</span>
+                            <span className="text-sm font-semibold text-[#f4f4f8]">{s.device_label}</span>
                             <Badge tone={s.is_active ? "success" : "danger"}>{s.is_active ? "Connected" : "Expired"}</Badge>
                             <Badge tone="neutral">{s.platform}</Badge>
                           </div>
-                          <div className="mt-0.5 text-xs text-[#8ea7c4]">
+                          <div className="mt-0.5 text-xs text-[#8f98ad]">
                             {s.browser} {s.last_push_at ? `· Last push: ${s.last_push_at}` : "· Ready for first alert"}
                           </div>
                         </div>
@@ -2065,7 +2077,7 @@ export function DashboardPage() {
                       <h3 className="font-display text-base font-bold">Legacy Channel — Telegram Bot</h3>
                       <Badge tone="neutral">Legacy · Opt-In</Badge>
                     </div>
-                    <p className="mt-1 text-xs text-[#9cb3cc]">
+                    <p className="mt-1 text-xs text-[#9aa3b8]">
                       Off by default in v7.0. If your account is linked to @PlaneSpotterXYZBot, you can optionally mirror alerts there.
                     </p>
                   </div>
@@ -2087,7 +2099,7 @@ export function DashboardPage() {
                       }}
                     />
                   ) : (
-                    <div className="rounded-xl border border-[#1d2d47] bg-[#0a1222] px-4 py-3 text-xs text-[#9cb3cc]">
+                    <div className="rounded-xl border border-[#1d2d47] bg-[#0d0f16] px-4 py-3 text-xs text-[#9aa3b8]">
                       No Legacy Telegram account linked. An admin can link an existing Telegram user ID to import your v6 profiles anytime.
                     </div>
                   )}
@@ -2104,7 +2116,7 @@ export function DashboardPage() {
                     <h2 className="font-display text-lg font-bold">
                       {dataLoading ? "Loading Rarity & Daily AI Summary..." : "Could not load summary settings"}
                     </h2>
-                    <p className="mt-1 text-xs text-[#9cb3cc]">
+                    <p className="mt-1 text-xs text-[#9aa3b8]">
                       {dataError || "Fetching your personal rarity thresholds and daily briefing schedule."}
                     </p>
                   </div>
@@ -2217,7 +2229,7 @@ export function DashboardPage() {
                     </div>
                   </div>
                 ) : (
-                  <p className="mt-3 text-xs text-[#8ea7c4]">
+                  <p className="mt-3 text-xs text-[#8f98ad]">
                     Toggle this switch on to configure your local send time, timezone, and push/email channels.
                   </p>
                 )}
@@ -2227,14 +2239,14 @@ export function DashboardPage() {
                     <div className="font-mono text-xs uppercase text-[#38bdf8]">
                       Live Preview ({previewResult.local_date} · {previewResult.plane_count} rare plane(s))
                     </div>
-                    <p className="mt-1.5 text-sm leading-relaxed text-[#eef4fb]">{previewResult.narrative}</p>
+                    <p className="mt-1.5 text-sm leading-relaxed text-[#f4f4f8]">{previewResult.narrative}</p>
                   </div>
                 ) : null}
               </Card>
 
               <Card>
                 <h2 className="font-display text-lg font-bold">Per-User Rarity Rules</h2>
-                <p className="mt-1 text-xs text-[#9cb3cc]">Decide exactly which aircraft count as rare for your daily summary.</p>
+                <p className="mt-1 text-xs text-[#9aa3b8]">Decide exactly which aircraft count as rare for your daily summary.</p>
                 <div className="mt-4 grid gap-4 sm:grid-cols-2">
                   <div>
                     <label className="text-xs font-medium text-[#b9cde3]">Rarity Preset</label>
@@ -2312,8 +2324,8 @@ export function DashboardPage() {
                             }
                             className={`rounded-full border px-3 py-1 text-xs font-medium cursor-pointer ${
                               selected
-                                ? "border-[#38bdf8] bg-[#38bdf8]/15 text-[#eef4fb]"
-                                : "border-[#233654] bg-[#0b1324] text-[#9cb3cc]"
+                                ? "border-[#38bdf8] bg-[#38bdf8]/15 text-[#f4f4f8]"
+                                : "border-[#233654] bg-[#0b1324] text-[#9aa3b8]"
                             }`}
                           >
                             {cat}
@@ -2341,10 +2353,10 @@ export function DashboardPage() {
                 <h3 className="font-display text-base font-bold">Past Daily Summaries</h3>
                 <div className="mt-3 space-y-3">
                   {summaryHistory.length === 0 ? (
-                    <p className="text-xs text-[#9cb3cc]">No daily summaries generated yet.</p>
+                    <p className="text-xs text-[#9aa3b8]">No daily summaries generated yet.</p>
                   ) : (
                     summaryHistory.map((item) => (
-                      <div key={item.id} className="rounded-xl border border-[#1d2d47] bg-[#0a1222] p-4">
+                      <div key={item.id} className="rounded-xl border border-[#1d2d47] bg-[#0d0f16] p-4">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-mono text-sm font-semibold text-[#38bdf8]">{item.local_date}</span>
                           <div className="flex gap-1.5">
@@ -2367,7 +2379,7 @@ export function DashboardPage() {
             <div className="space-y-6">
               <Card>
                 <h2 className="font-display text-lg font-bold">Pair a Local Raspberry Pi / LAN Node (Zero Port Forwarding)</h2>
-                <p className="mt-1 text-xs text-[#9cb3cc]">
+                <p className="mt-1 text-xs text-[#9aa3b8]">
                   Enter the 6-digit pairing code shown on your local Plane Alerts v7 installer. Your home node opens an encrypted outbound WebSocket — zero router ports required.
                 </p>
                 <form onSubmit={handlePairNode} className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -2412,20 +2424,20 @@ export function DashboardPage() {
                 </div>
                 <div className="mt-4 space-y-3">
                   {nodes.length === 0 ? (
-                    <p className="text-sm text-[#9cb3cc]">No paired nodes yet.</p>
+                    <p className="text-sm text-[#9aa3b8]">No paired nodes yet.</p>
                   ) : (
                     nodes.map((n) => (
-                      <div key={n.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1d2e49] bg-[#0a1222] p-4">
+                      <div key={n.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#1d2e49] bg-[#0d0f16] p-4">
                         <div>
                           <div className="flex items-center gap-2">
                             <span className={`size-2 rounded-full ${n.is_online ? "bg-emerald-400" : "bg-slate-600"}`} />
-                            <span className="font-semibold text-[#eef4fb]">{n.node_name}</span>
+                            <span className="font-semibold text-[#f4f4f8]">{n.node_name}</span>
                             <Badge tone="brand">Score {n.score}</Badge>
                             <Badge tone={n.public_opt_in ? "success" : "neutral"}>
                               {n.public_opt_in ? "Leaderboard ON" : "Private"}
                             </Badge>
                           </div>
-                          <div className="mt-1 text-xs text-[#8ea7c4]">
+                          <div className="mt-1 text-xs text-[#8f98ad]">
                             {n.display_handle} · {n.region_label || "Global"} · {n.total_passes_detected} passes ({n.total_rare_passes} rare)
                           </div>
                         </div>
@@ -2484,7 +2496,7 @@ export function DashboardPage() {
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="font-display text-lg font-bold">Email &amp; SMTP Delivery Mode</h2>
-                    <p className="mt-1 text-xs text-[#9cb3cc]">
+                    <p className="mt-1 text-xs text-[#9aa3b8]">
                       Default hosted delivery uses <code className="font-mono text-[#38bdf8]">{hostedFrom}</code> for free. Self-hosters or power users can plug in their own SMTP (587/465/2525) or Resend/Brevo key below.
                     </p>
                   </div>
@@ -2566,13 +2578,13 @@ export function DashboardPage() {
                 {emailProvs.length > 0 ? (
                   <div className="mt-5 space-y-2 border-t border-[#1d2d47] pt-4">
                     {emailProvs.map((p) => (
-                      <div key={p.id} className="flex items-center justify-between gap-2 rounded-xl border border-[#1d2d47] bg-[#0a1222] px-4 py-2.5">
+                      <div key={p.id} className="flex items-center justify-between gap-2 rounded-xl border border-[#1d2d47] bg-[#0d0f16] px-4 py-2.5">
                         <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[#eef4fb]">
+                          <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[#f4f4f8]">
                             <span>{p.name}</span>
                             <Badge tone="brand">{p.provider_type}</Badge>
                           </div>
-                          <div className="truncate text-xs text-[#8ea7c4]">From: {p.from_email} · Encrypted secret stored: {p.has_secrets ? "Yes" : "No"}</div>
+                          <div className="truncate text-xs text-[#8f98ad]">From: {p.from_email} · Encrypted secret stored: {p.has_secrets ? "Yes" : "No"}</div>
                         </div>
                         <Button
                           size="sm"
