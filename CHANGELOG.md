@@ -2,6 +2,11 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v8.2.0 — Complete Jules & Gemini CLI Obsidian UI Rebuild, Animated CLI Hero & Setup Guide Replay
+
+- **Complete UI Rebuild & Animations (`frontend/src/pages/landing-page.tsx`, `frontend/src/styles/app.css`, `frontend/src/pages/dashboard-page.tsx`, `frontend/src/pages/auth-page.tsx`):** Rebuilt the Landing Page and unified the Dashboard/Auth surfaces in the precision Google Jules & Gemini CLI obsidian/violet/cyan aesthetic (human-authored `@untitledui/icons` + `react-aria-components`), adding an animated live CLI terminal hero, gradient headline, scanning radar glow, copyable Public API v1 `curl` block (with HTTP fallback), and smooth GPU-composited horizontal ScrollCraft panning.
+- **Setup Guide Replay:** Added a visible **Setup Guide** button in the Dashboard header so any user can launch the animated word-by-word Onboarding Wizard anytime. Details: `docs/releases/v8.2.0.md`.
+
 ## v8.1.0 — Turn-Stability & Terminal Commitment-Horizon Gating (80-Airport Turning-Alert Fix)
 
 - **Eliminate Premature Turning-Alert Cancellations (`app/intelligence/lifecycle.py`, `app/worker/monitor.py`, `tests/test_turning_arrival_v81_fixes.py`):** Added an active-turn stability gate (`|turn_rate_deg_s| >= 0.45°/s` outside `alert_radius_km`) and terminal commitment-horizon gates (`ETA <= 150 s` for descending arrivals `vr <= -2.0 m/s`; `ETA <= 120 s` for climbing departures `vr >= +2.5 m/s`) in `resolve_initial_alert_confirmation()`. Verified across 80+ randomized real commercial airports (reducing false cancellations from **54/80 → 0/80**, while keeping **20/20** genuine straight-in passes alerting with ~137 s lead time and immediate in-radius bypass).

@@ -4,11 +4,17 @@ Plane Alerts is an aircraft spotting alert platform you can use via **either the
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v8.1.0**
+**Current code version: Plane Alerts v8.2.0**
 
 **Current prediction version: `7.0`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Telegram Bot: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v8.2.0 — Complete Jules & Gemini CLI Obsidian UI Rebuild, Animated CLI Hero & Setup Guide Replay
+
+- **Full Visual Rebuild (`frontend/src/pages/landing-page.tsx`, `frontend/src/styles/app.css`, `frontend/src/pages/dashboard-page.tsx`, `frontend/src/pages/auth-page.tsx`):** Rebuilt the entire Landing Page and unified the Dashboard/Auth surfaces in the precision **Google Jules & Gemini CLI** obsidian/violet/cyan theme (strictly human-authored `@untitledui/icons` + `react-aria-components`), featuring an animated live CLI terminal hero showcase, scanning glow accents, copyable Public API `curl` card (with non-HTTPS clipboard fallback), and smooth GPU-composited ScrollCraft panning.
+- **Replayable Setup Guide & Research Agent Instant Email Loop:** Added a **Setup Guide** button in the Dashboard header so any user can replay the animated word-by-word Onboarding Wizard anytime, and fixed the Research Agent daemon to immediately acknowledge and answer `[PA-RESEARCH]` owner emails within seconds.
+- See [release notes](docs/releases/v8.2.0.md).
 
 ## v8.1.0 — Turn-Stability & Terminal Commitment-Horizon Gating (80-Airport Turning-Alert Fix)
 
