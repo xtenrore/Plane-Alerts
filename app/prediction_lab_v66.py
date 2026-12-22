@@ -134,9 +134,15 @@ def attribute_pre_change_mistake(
         else None
     )
 
-    # Determine root cause of the pre-change forecast mistake in priority order
-    if route_suppressed or "landing" in route_reason.lower() or "arrival" in route_reason.lower():
-        cause = "arrival_turn_late_detection"
+    # Determine root cause of the pre-change forecast mistake in priority order.
+    # Avoid substring false-positives when route_suppressed=False (e.g.
+    # "compatible with a genuine observer pass before landing" or
+    # "not yet strong terminal-arrival evidence" on a climbing departure).
+    reason_lower = route_reason.lower()
+    is_climbing_departure = vr_f is not None and vr_f >= 2.0
+    is_descending_arrival = vr_f is not None and vr_f <= -0.5
+    if route_suppressed:
+        cause = "route_veto_late_arrival"
         expl = f"Pre-change forecast missed airport arrival/route constraint ({route_reason or 'route veto'})."
     elif provider_switched:
         cause = "provider_switch_jump"
@@ -147,6 +153,25 @@ def attribute_pre_change_mistake(
     elif bool(getattr(new_prediction, "altitude_relevance_applied", False)):
         cause = "predictor_3d_vr_overshoot"
         expl = "3D altitude/vertical-rate change moved the aircraft outside the 3D proximity envelope."
+    elif is_climbing_departure and (
+        abs(turn_rate) >= 0.35 or (hdg_delta is not None and hdg_delta >= 15.0)
+    ):
+        cause = "departure_turn_during_climb"
+        expl = (
+            f"Climbing departure turned/vectored out of initial projection "
+            f"(vr={vr_f:+.1f} m/s, turn_rate={turn_rate:+.2f} deg/s, dHdg={hdg_delta}°)."
+        )
+    elif is_descending_arrival and (
+        "verified arrival" in reason_lower
+        or "before observer pass" in reason_lower
+        or abs(turn_rate) >= 0.35
+        or (hdg_delta is not None and hdg_delta >= 15.0)
+    ):
+        cause = "star_arrival_turn_before_radius"
+        expl = (
+            f"Descending arrival turned before entering alert radius "
+            f"(vr={vr_f:+.1f} m/s, turn_rate={turn_rate:+.2f} deg/s, dHdg={hdg_delta}°)."
+        )
     elif hdg_delta is not None and hdg_delta >= 22.0 and abs(turn_rate) < 0.25:
         cause = "predictor_heading_lag"
         expl = f"Aircraft heading shifted {hdg_delta:.1f}° before the pre-change estimator converged."

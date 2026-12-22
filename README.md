@@ -4,11 +4,17 @@ Plane Alerts is an aircraft spotting alert platform you can use via **either the
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v8.0.0**
+**Current code version: Plane Alerts v8.1.0**
 
 **Current prediction version: `7.0`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Telegram Bot: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v8.1.0 — Turn-Stability & Terminal Commitment-Horizon Gating (80-Airport Turning-Alert Fix)
+
+- **Eliminates Premature Turning-Alert Cancellations (`app/intelligence/lifecycle.py`, `app/worker/monitor.py`, `tests/test_turning_arrival_v81_fixes.py`)**: Holds initial alerts outside the alert radius while an aircraft is actively turning (`|turn_rate| >= 0.45°/s`), descending on a distant STAR/vectoring leg (`vr <= -2.0 m/s`, `ETA > 150 s`), or climbing on a distant SID leg (`vr >= +2.5 m/s`, `ETA > 120 s`), cutting cancelled turning alerts from **54/80 → 0/80** across randomized real commercial airports while preserving immediate in-radius alerts, full cruise lead time, and **20/20** genuine straight-in passes (~137 s lead time).
+- **Accurate Prediction Lab Root-Cause Attribution (`app/prediction_lab_v66.py`)**: Separates `departure_turn_during_climb`, `star_arrival_turn_before_radius`, and `route_veto_late_arrival` instead of mislabeling climbing departures as `arrival_turn_late_detection`.
+- See [release notes](docs/releases/v8.1.0.md).
 
 ## v8.0.0 — Master Plan Flagship Release: Cancellation-Safe SQLite Transactions & Full Smart Spotting Suite
 

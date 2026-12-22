@@ -6,6 +6,11 @@ from dataclasses import dataclass
 CANCELLATION_CONFIRMATIONS_REQUIRED = 3
 INITIAL_ALERT_CONFIRMATIONS_REQUIRED = 3
 INITIAL_ALERT_MAX_OBSERVATION_GAP_S = 18.0
+INITIAL_ALERT_ACTIVE_TURN_RATE_DPS = 0.45
+INITIAL_ALERT_DESCENDING_VR_MPS = -2.0
+INITIAL_ALERT_DESCENDING_COMMIT_ETA_S = 150.0
+INITIAL_ALERT_CLIMBING_VR_MPS = 2.5
+INITIAL_ALERT_CLIMBING_COMMIT_ETA_S = 120.0
 PHOTO_NOW_EXIT_HYSTERESIS_S = 30.0
 
 
@@ -101,6 +106,7 @@ def resolve_initial_alert_confirmation(
     alert_radius_km: float,
     observation_gap_s: float | None = None,
     required: int = INITIAL_ALERT_CONFIRMATIONS_REQUIRED,
+    vertical_rate_mps: float | None = None,
 ) -> tuple[bool, int, float | None, float | None]:
     """Require a short run of stable fresh CPA evidence before the first alert.
 
@@ -145,6 +151,31 @@ def resolve_initial_alert_confirmation(
 
     if not fresh_observation:
         return False, count, previous_cpa_km, previous_time_to_cpa_s
+
+    # Outside the alert radius, never start or advance confirmation on an aircraft
+    # that is actively turning or still far out on a climbing/descending terminal leg
+    # (STAR/SID/ATC vectoring). Straight-and-level cruise passes and in-radius passes
+    # keep full lead time.
+    raw_turn_rate = getattr(prediction, "turn_rate_deg_s", None)
+    try:
+        turn_rate_dps = abs(float(raw_turn_rate)) if raw_turn_rate is not None else 0.0
+    except (TypeError, ValueError):
+        turn_rate_dps = 0.0
+    if turn_rate_dps >= INITIAL_ALERT_ACTIVE_TURN_RATE_DPS:
+        return False, 0, None, None
+
+    eff_vr = vertical_rate_mps
+    if eff_vr is None:
+        eff_vr = getattr(prediction, "vertical_rate_mps", None)
+    if new_eta is not None and eff_vr is not None:
+        try:
+            vr_f = float(eff_vr)
+        except (TypeError, ValueError):
+            vr_f = 0.0
+        if vr_f <= INITIAL_ALERT_DESCENDING_VR_MPS and new_eta > INITIAL_ALERT_DESCENDING_COMMIT_ETA_S:
+            return False, 0, None, None
+        if vr_f >= INITIAL_ALERT_CLIMBING_VR_MPS and new_eta > INITIAL_ALERT_CLIMBING_COMMIT_ETA_S:
+            return False, 0, None, None
 
     if observation_gap_s is not None:
         try:
