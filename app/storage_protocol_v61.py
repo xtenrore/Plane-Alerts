@@ -39,6 +39,8 @@ STANDARD_NOTIFICATION_RETENTION_DAYS = max(7, int(os.getenv("PLANE_NOTIFICATION_
 SOFT_FREE_WATERMARK_BYTES = int(os.getenv("PLANE_STORAGE_SOFT_FREE_MB", "160") or "160") * 1024 * 1024
 LOW_FREE_WATERMARK_BYTES = int(os.getenv("PLANE_STORAGE_LOW_FREE_MB", "96") or "96") * 1024 * 1024
 CRITICAL_FREE_WATERMARK_BYTES = int(os.getenv("PLANE_STORAGE_CRITICAL_FREE_MB", "48") or "48") * 1024 * 1024
+# Above this much free space the volume itself is under no pressure at all
+AMPLE_FREE_BYTES = 8 * SOFT_FREE_WATERMARK_BYTES
 EMERGENCY_FREE_WATERMARK_BYTES = int(os.getenv("PLANE_STORAGE_EMERGENCY_FREE_MB", "24") or "24") * 1024 * 1024
 
 # Bounded per-DB byte budget so plane tracks stay compact even on large disks
@@ -193,6 +195,20 @@ def reclaim_sqlite_pages(path: Path, *, full_vacuum: bool = False) -> int:
     return max(0, before - after)
 
 
+def _decode_document(payload: str) -> dict[str, Any]:
+    """Decode a ``plane_documents`` payload, including its tagged datetimes."""
+    from app.local_database_v55 import _loads
+
+    return _loads(payload)
+
+
+def _as_iso_utc(value: Any) -> str:
+    if isinstance(value, datetime):
+        aware = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return aware.astimezone(timezone.utc).isoformat()
+    return str(value or "")
+
+
 def classify_storage_tier(free_bytes: int | None, *, route_db_bytes: int = 0) -> str:
     """Classify current Railway volume pressure into deterministic protocol tiers."""
     if free_bytes is not None and free_bytes >= 0:
@@ -203,6 +219,10 @@ def classify_storage_tier(free_bytes: int | None, *, route_db_bytes: int = 0) ->
         if free_bytes < SOFT_FREE_WATERMARK_BYTES:
             return "soft_pressure"
     if route_db_bytes > MAX_ROUTE_DB_BYTES:
+        # The byte budget exists for small hosted volumes. A disk with plenty of room is
+        # not "low" because one database is large; treating it so deleted lab evidence.
+        if free_bytes is not None and free_bytes >= AMPLE_FREE_BYTES:
+            return "soft_pressure"
         return "low_storage"
     if route_db_bytes > int(MAX_ROUTE_DB_BYTES * 0.80):
         return "soft_pressure"
@@ -222,13 +242,13 @@ def _load_protected_plane_keys(notification_db: Path) -> tuple[set[str], set[str
                 str(r[0])
                 for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             }
-            if "documents" in tables:
+            if "plane_documents" in tables:
                 rows = conn.execute(
-                    "SELECT doc_id, doc_json FROM documents WHERE collection='notification_history'"
+                    "SELECT doc_key, payload FROM plane_documents WHERE collection='notification_history'"
                 ).fetchall()
                 for doc_id, raw_json in rows:
                     try:
-                        doc = json.loads(str(raw_json or "{}"))
+                        doc = _decode_document(str(raw_json or "{}"))
                     except (ValueError, TypeError):
                         continue
                     cs = str(doc.get("callsign") or "").strip().upper()
@@ -398,10 +418,10 @@ def _prune_notification_db(
                 str(r[0])
                 for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             }
-            if "documents" not in tables:
+            if "plane_documents" not in tables:
                 return 0
             rows = conn.execute(
-                "SELECT doc_id, doc_json FROM documents WHERE collection='notification_history'"
+                "SELECT doc_key, payload FROM plane_documents WHERE collection='notification_history'"
             ).fetchall()
             to_delete: list[tuple[str,]] = []
             for doc_id, raw_json in rows:
@@ -409,17 +429,17 @@ def _prune_notification_db(
                 if sid in feedback_notif_ids:
                     continue
                 try:
-                    doc = json.loads(str(raw_json or "{}"))
+                    doc = _decode_document(str(raw_json or "{}"))
                 except (ValueError, TypeError):
                     continue
                 if doc.get("feedback") or doc.get("feedback_reason") or doc.get("user_note"):
                     continue
-                last_evt = str(doc.get("last_event_at") or doc.get("first_notified_at") or "")
+                last_evt = _as_iso_utc(doc.get("last_event_at") or doc.get("first_notified_at"))
                 if last_evt and last_evt < cutoff_iso:
                     to_delete.append((sid,))
             if to_delete:
                 conn.executemany(
-                    "DELETE FROM documents WHERE collection='notification_history' AND doc_id=?",
+                    "DELETE FROM plane_documents WHERE collection='notification_history' AND doc_key=?",
                     to_delete,
                 )
                 conn.commit()

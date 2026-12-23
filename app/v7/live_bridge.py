@@ -22,7 +22,8 @@ from app.intelligence.solar_conditions import cached_cloud_cover_pct, evaluate_s
 from app.v7.channels.base import FlightAlertPayload
 from app.v7.channels.dispatcher import notification_dispatcher
 from app.v7.db import V7Database, utc_now_iso, v7_db
-from app.v7.rarity import record_spotted_pass
+from app.v7.profile_rules import coerce_profile_rules
+from app.v7.rarity import infer_category, record_spotted_pass
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +157,111 @@ def normalize_profile_filter(raw: dict[str, Any] | None, *, default_all: bool = 
     }
 
 
+def _monitor_user_from_row(row: dict[str, Any]) -> dict[str, Any] | None:
+    """Turn one stored profile into the worker's user record, or None when it has no channel."""
+    has_channel = (
+        int(row.get("active_push_count") or 0) > 0
+        or int(row.get("active_tg_count") or 0) > 0
+        or int(row.get("summary_enabled") or 0) > 0
+    )
+    if not has_channel:
+        return None
+    try:
+        raw_filter = json.loads(row.get("filter_json") or "{}")
+    except Exception:
+        raw_filter = {}
+    # A profile saved with nothing selected means "nothing". Only a profile that never
+    # stored a selection falls back to every aircraft.
+    chose = isinstance(raw_filter, dict) and "selected_categories" in raw_filter
+    flt = normalize_profile_filter(raw_filter, default_all=not chose)
+    if not flt["selected_categories"] and not flt["custom_aircraft"]:
+        return None
+
+    try:
+        raw_rules = coerce_profile_rules(json.loads(row.get("rules_json") or "{}"))
+    except ValueError:
+        raw_rules = coerce_profile_rules({})
+    poor_mode = raw_rules["poor_conditions_mode"]
+    poor_cloud_pct = float(raw_rules.get("poor_cloud_threshold_pct", 80.0))
+
+    v7_uid = str(row["user_id"])
+    synth_uid = v7_synthetic_user_id(v7_uid)
+    _synthetic_to_v7[synth_uid] = {
+        "v7_user_id": v7_uid,
+        "profile_id": str(row["profile_id"]),
+        "profile_name": str(row["profile_name"] or "Default"),
+        "latitude": float(row["latitude"]),
+        "longitude": float(row["longitude"]),
+        "min_alt_ft": row.get("min_alt_ft"),
+        "max_alt_ft": row.get("max_alt_ft"),
+        "min_elevation_deg": row.get("min_elevation_deg"),
+        "poor_conditions_mode": poor_mode,
+        "poor_cloud_threshold_pct": poor_cloud_pct,
+    }
+
+    rev = str(row.get("updated_at") or "v7")
+    is_all = "All Aircraft" in flt["selected_categories"]
+    disabled_set = {c.upper() for c in flt["disabled_types"]}
+    expanded_selected_types: set[str] = set()
+    if not is_all:
+        for code in flt["custom_aircraft"]:
+            expanded_selected_types.add(code.upper())
+        for cat_name in flt["selected_categories"]:
+            for code in AIRCRAFT_CATEGORIES.get(cat_name, []):
+                expanded_selected_types.add(str(code).upper())
+        expanded_selected_types -= disabled_set
+    explicit_filter = {
+        "mode": "all" if is_all else "selected",
+        "selected_categories": [],
+        "selected_types": sorted(expanded_selected_types),
+        "excluded_types": sorted(disabled_set),
+    }
+    filter_rules: dict[str, Any] = {
+        "profile": {
+            "min_altitude_ft": row.get("min_alt_ft"),
+            "max_altitude_ft": row.get("max_alt_ft"),
+        },
+        "categories": {},
+        "aircraft": {},
+        "excluded_airlines": list(raw_rules.get("excluded_airlines") or []),
+        "excluded_airlines_by_type": dict(raw_rules.get("excluded_airlines_by_type") or {}),
+        "custom_predicates": list(raw_rules.get("custom_predicates") or []),
+    }
+    loc_payload: dict[str, Any] = {
+        "user_id": synth_uid,
+        "latitude": float(row["latitude"]),
+        "longitude": float(row["longitude"]),
+        "radius_km": float(row.get("radius_km") or 15.0),
+        "config_revision": rev,
+    }
+    if row.get("elevation_m") is not None:
+        try:
+            loc_payload["elevation_m"] = float(row["elevation_m"])
+        except (TypeError, ValueError):
+            pass
+    return (
+        {
+            "user_id": synth_uid,
+            "v7_user_id": v7_uid,
+            "location": loc_payload,
+            "preferences": {
+                "user_id": synth_uid,
+                "active_profile_id": str(row["profile_id"]),
+                "selected_categories": flt["selected_categories"],
+                "custom_aircraft": flt["custom_aircraft"],
+                "disabled_types": flt["disabled_types"],
+                "aircraft_filter": explicit_filter,
+                "filter_rules": filter_rules,
+                "min_alt_ft": row.get("min_alt_ft"),
+                "max_alt_ft": row.get("max_alt_ft"),
+                "min_elevation_deg": row.get("min_elevation_deg"),
+                "config_revision": rev,
+            },
+            "admin_control": {},
+        }
+    )
+
+
 def load_active_v7_monitor_users(db: V7Database = v7_db) -> list[dict[str, Any]]:
     """Return active v7 profiles formatted for the deterministic monitor worker."""
     try:
@@ -181,116 +287,21 @@ def load_active_v7_monitor_users(db: V7Database = v7_db) -> list[dict[str, Any]]
             """
         )
     except Exception:
-        logger.debug("v7_live_bridge_load_skipped", exc_info=True)
-        return []
+        logger.exception("v7_live_bridge_load_failed action=keep_previous_users")
+        raise
 
     out: list[dict[str, Any]] = []
     active_uids: set[int] = set()
     for row in rows:
-        has_channel = (
-            int(row.get("active_push_count") or 0) > 0
-            or int(row.get("active_tg_count") or 0) > 0
-            or int(row.get("summary_enabled") or 0) > 0
-        )
-        if not has_channel:
-            continue
+        # One unreadable profile must never silence everybody else's alerts.
         try:
-            raw_filter = json.loads(row.get("filter_json") or "{}")
+            user = _monitor_user_from_row(row)
         except Exception:
-            raw_filter = {}
-        flt = normalize_profile_filter(raw_filter, default_all=True)
-        if not flt["selected_categories"] and not flt["custom_aircraft"]:
+            logger.exception("v7_live_bridge_profile_skipped profile=%s", row.get("profile_id"))
             continue
-
-        try:
-            raw_rules = json.loads(row.get("rules_json") or "{}")
-            if not isinstance(raw_rules, dict):
-                raw_rules = {}
-        except Exception:
-            raw_rules = {}
-
-        poor_mode = str(raw_rules.get("poor_conditions_mode") or "alert_with_warning").strip().lower()
-        if poor_mode not in {"suppress", "alert_with_warning"}:
-            poor_mode = "alert_with_warning"
-        poor_cloud_pct = float(raw_rules.get("poor_cloud_threshold_pct") or 80.0)
-
-        v7_uid = str(row["user_id"])
-        synth_uid = v7_synthetic_user_id(v7_uid)
-        active_uids.add(synth_uid)
-        _synthetic_to_v7[synth_uid] = {
-            "v7_user_id": v7_uid,
-            "profile_id": str(row["profile_id"]),
-            "profile_name": str(row["profile_name"] or "Default"),
-            "latitude": float(row["latitude"]),
-            "longitude": float(row["longitude"]),
-            "min_alt_ft": row.get("min_alt_ft"),
-            "max_alt_ft": row.get("max_alt_ft"),
-            "min_elevation_deg": row.get("min_elevation_deg"),
-            "poor_conditions_mode": poor_mode,
-            "poor_cloud_threshold_pct": poor_cloud_pct,
-        }
-
-        rev = str(row.get("updated_at") or "v7")
-        is_all = "All Aircraft" in flt["selected_categories"]
-        disabled_set = {c.upper() for c in flt["disabled_types"]}
-        expanded_selected_types: set[str] = set()
-        if not is_all:
-            for code in flt["custom_aircraft"]:
-                expanded_selected_types.add(code.upper())
-            for cat_name in flt["selected_categories"]:
-                for code in AIRCRAFT_CATEGORIES.get(cat_name, []):
-                    expanded_selected_types.add(str(code).upper())
-            expanded_selected_types -= disabled_set
-        explicit_filter = {
-            "mode": "all" if is_all else "selected",
-            "selected_categories": [],
-            "selected_types": sorted(expanded_selected_types),
-            "excluded_types": sorted(disabled_set),
-        }
-        filter_rules: dict[str, Any] = {
-            "profile": {
-                "min_altitude_ft": row.get("min_alt_ft"),
-                "max_altitude_ft": row.get("max_alt_ft"),
-            },
-            "categories": {},
-            "aircraft": {},
-            "excluded_airlines": list(raw_rules.get("excluded_airlines") or []),
-            "excluded_airlines_by_type": dict(raw_rules.get("excluded_airlines_by_type") or {}),
-            "custom_predicates": list(raw_rules.get("custom_predicates") or []),
-        }
-        loc_payload: dict[str, Any] = {
-            "user_id": synth_uid,
-            "latitude": float(row["latitude"]),
-            "longitude": float(row["longitude"]),
-            "radius_km": float(row.get("radius_km") or 15.0),
-            "config_revision": rev,
-        }
-        if row.get("elevation_m") is not None:
-            try:
-                loc_payload["elevation_m"] = float(row["elevation_m"])
-            except (TypeError, ValueError):
-                pass
-        out.append(
-            {
-                "user_id": synth_uid,
-                "v7_user_id": v7_uid,
-                "location": loc_payload,
-                "preferences": {
-                    "user_id": synth_uid,
-                    "active_profile_id": str(row["profile_id"]),
-                    "selected_categories": flt["selected_categories"],
-                    "custom_aircraft": flt["custom_aircraft"],
-                    "disabled_types": flt["disabled_types"],
-                    "aircraft_filter": explicit_filter,
-                    "filter_rules": filter_rules,
-                    "min_alt_ft": row.get("min_alt_ft"),
-                    "max_alt_ft": row.get("max_alt_ft"),
-                    "min_elevation_deg": row.get("min_elevation_deg"),
-                    "config_revision": rev,
-                },
-                "admin_control": {},
-            }
-        )
+        if user is not None:
+            active_uids.add(user["user_id"])
+            out.append(user)
 
     # Prune bindings for removed/deactivated v7 profiles
     for existing_uid in list(_synthetic_to_v7):
@@ -319,15 +330,9 @@ def _stage_title(stage: str, callsign: str, ac_type: str) -> str:
 
 
 def _infer_category(aircraft_type: str) -> str:
-    code = (aircraft_type or "").upper().strip()
-    if not code:
-        return ""
-    for cat, codes in AIRCRAFT_CATEGORIES.items():
-        if cat == "All Aircraft":
-            continue
-        if any(code.startswith(c) for c in codes):
-            return cat
-    return ""
+    """Category label for a type, or an empty string for an ordinary airliner."""
+    category = infer_category(aircraft_type) if aircraft_type else ""
+    return "" if category == "Commercial" else category
 
 
 async def dispatch_v7_approach_notification(
@@ -428,6 +433,8 @@ async def dispatch_v7_approach_notification(
                 min_alt_ft=alt_ft,
                 max_elevation_deg=max_elev,
                 profile_id=binding.get("profile_id"),
+                notification_id=notification_id,
+                same_pass_window_s=_PER_AIRCRAFT_PUSH_COOLDOWN_S,
                 db=db,
             )
             if isinstance(rec, dict):

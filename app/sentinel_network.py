@@ -171,9 +171,9 @@ def _select_region_rows(
 def _live_sticky_public_providers() -> set[str]:
     """Return public providers currently pinned as sticky by live v35 user regions."""
     try:
-        from app.worker.v35 import shared_poller
+        from app.worker.v35 import _shared_poller
 
-        cursors = getattr(shared_poller, "_provider_cursor", None)
+        cursors = getattr(_shared_poller, "_provider_cursor", None)
         if not isinstance(cursors, dict) or not cursors:
             return set()
         return {

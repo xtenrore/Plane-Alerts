@@ -66,12 +66,10 @@ AIRCRAFT_CATEGORIES: dict[str, list[str]] = {
         "B744",  # Boeing 747-400F
         "MD11",  # MD-11F
         "A332",  # Airbus A330-200F
-        "A338",  # Airbus A330-800F (BelugaXL related)
         "AN24",  # Antonov An-124
         "A124",  # Antonov An-124 (ICAO)
         "A225",  # Antonov An-225 Mriya
         "A306",  # Airbus A300-600F (UPS/FedEx)
-        "BCS3",  # Beluga (related)
     ],
     "Business Jets": [
         "GLEX",  # Bombardier Global Express

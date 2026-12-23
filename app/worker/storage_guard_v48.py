@@ -156,7 +156,11 @@ async def _load_active_users_coherent(db: Any) -> dict[int, dict[str, Any]]:
             v7_user.setdefault("admin_control", {})
             out[v7_uid] = v7_user
     except Exception:
-        logger.debug("storage_v48_coherent_v7_users_merge_skipped", exc_info=True)
+        # Keep the web users that were being watched until the database answers again.
+        logger.exception("storage_v48_coherent_v7_users_unavailable action=preserve_lkg")
+        for uid, previous in storage_runtime._users.items():  # noqa: SLF001 - same-runtime safety guard
+            if int(uid) < 0:
+                out.setdefault(int(uid), previous)
     return out
 
 

@@ -464,9 +464,9 @@ def test_railway_storage_optimization_and_low_storage_eviction_protocol(
     rconn.close()
 
     nconn = sqlite3.connect(notif_db)
-    nconn.execute("CREATE TABLE documents (collection TEXT NOT NULL, doc_id TEXT NOT NULL, doc_json TEXT NOT NULL, PRIMARY KEY(collection, doc_id))")
+    nconn.execute("CREATE TABLE plane_documents (collection TEXT NOT NULL, doc_key TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(collection, doc_key))")
     nconn.execute(
-        "INSERT INTO documents VALUES (?, ?, ?)",
+        "INSERT INTO plane_documents VALUES (?, ?, ?)",
         (
             "notification_history",
             "n-protected",
@@ -474,7 +474,7 @@ def test_railway_storage_optimization_and_low_storage_eviction_protocol(
         ),
     )
     nconn.execute(
-        "INSERT INTO documents VALUES (?, ?, ?)",
+        "INSERT INTO plane_documents VALUES (?, ?, ?)",
         (
             "notification_history",
             "n-stale",
@@ -502,7 +502,7 @@ def test_railway_storage_optimization_and_low_storage_eviction_protocol(
     assert surviving_planes == ["ALERTED1"]
 
     nconn2 = sqlite3.connect(notif_db)
-    surviving_notifs = [r[0] for r in nconn2.execute("SELECT doc_id FROM documents").fetchall()]
+    surviving_notifs = [r[0] for r in nconn2.execute("SELECT doc_key FROM plane_documents").fetchall()]
     nconn2.close()
     assert surviving_notifs == ["n-protected"]
 

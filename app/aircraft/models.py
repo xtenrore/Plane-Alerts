@@ -27,6 +27,8 @@ class NormalizedAircraft(BaseModel):
     source_freshness_s: float | None = None
     data_quality: str = "unknown"
     aircraft_type: str = "UNKNOWN"
+    registration: str = ""
+    operator: str = ""
     observed_at: float | None = None
     received_at: float | None = None
     source: str = ""

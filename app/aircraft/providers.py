@@ -441,7 +441,9 @@ class ProviderManager:
         except asyncio.TimeoutError:
             provider.record_failure(f"Timeout (>{max_timeout:.1f}s)", timeout=True); return []
         except ProviderRateLimited as exc:
-            provider.record_failure("Rate limited", rate_limited=True, retry_after_s=exc.retry_after_s); return []
+            provider.record_failure("Rate limited", rate_limited=True, retry_after_s=exc.retry_after_s)
+            logger.warning("Provider %s rate limited: retry_after_s=%s cooldown_s=%.1f", provider.name, exc.retry_after_s, provider.cooldown_remaining_s)
+            return []
         except MalformedProviderResponse as exc:
             provider.record_failure(str(exc), malformed=True); return []
         except httpx.HTTPStatusError as exc:
@@ -523,7 +525,7 @@ class ProviderManager:
                     if primary.observed_at is not None and candidate.observed_at is not None and abs(primary.observed_at - candidate.observed_at) > _DYNAMIC_FIELD_SKEW_S:
                         continue
                     updates[field_name] = value; provenance[field_name] = candidate.source; break
-            for field_name in ("callsign", "origin_country", "aircraft_type"):
+            for field_name in ("callsign", "origin_country", "aircraft_type", "registration", "operator"):
                 if getattr(primary, field_name) not in (None, "", "UNKNOWN"):
                     continue
                 for candidate in sorted_records:
@@ -591,8 +593,8 @@ def _parse_readsb_records(records: list[Any], *, reference_time: float, received
                 on_ground = None
             vertical_fpm = raw.get("baro_rate") if raw.get("baro_rate") is not None else raw.get("geom_rate")
             aircraft_type = str(raw.get("t") or "").strip().upper()
-            values = {"callsign": raw.get("flight"), "latitude": latitude, "longitude": longitude, "altitude": raw_alt_baro, "on_ground": on_ground, "velocity": raw.get("gs"), "heading": raw.get("track"), "vertical_rate_mps": vertical_fpm, "aircraft_type": aircraft_type}
-            out.append(NormalizedAircraft(icao24=str(raw.get("hex") or "").lower().strip(), callsign=str(raw.get("flight") or "").strip(), origin_country="", latitude=latitude, longitude=longitude, altitude=alt_baro_m, on_ground=on_ground, velocity=_knots_to_ms(raw.get("gs")), heading=_number(raw.get("track")), turn_rate=_number(raw.get("track_rate")) or 0.0, vertical_rate_mps=_fpm_to_mps(vertical_fpm), position_age_s=age, source_freshness_s=age, data_quality=_quality(age, raw.get("gs"), raw.get("track")), aircraft_type=aircraft_type, timestamp=observed_at, observed_at=observed_at, received_at=received_at, source=source, field_provenance=_provenance_for_values(source, values), source_candidates=[source]))
+            values = {"callsign": raw.get("flight"), "latitude": latitude, "longitude": longitude, "altitude": raw_alt_baro, "on_ground": on_ground, "velocity": raw.get("gs"), "heading": raw.get("track"), "vertical_rate_mps": vertical_fpm, "aircraft_type": aircraft_type, "registration": raw.get("r"), "operator": raw.get("ownOp")}
+            out.append(NormalizedAircraft(icao24=str(raw.get("hex") or "").lower().strip(), callsign=str(raw.get("flight") or "").strip(), origin_country="", latitude=latitude, longitude=longitude, altitude=alt_baro_m, on_ground=on_ground, velocity=_knots_to_ms(raw.get("gs")), heading=_number(raw.get("track")), turn_rate=_number(raw.get("track_rate")) or 0.0, vertical_rate_mps=_fpm_to_mps(vertical_fpm), position_age_s=age, source_freshness_s=age, data_quality=_quality(age, raw.get("gs"), raw.get("track")), aircraft_type=aircraft_type, registration=str(raw.get("r") or "").strip().upper()[:16], operator=str(raw.get("ownOp") or "").strip()[:80], timestamp=observed_at, observed_at=observed_at, received_at=received_at, source=source, field_provenance=_provenance_for_values(source, values), source_candidates=[source]))
         except Exception:
             logger.debug("Skipping malformed aircraft record: %s", raw)
     return out

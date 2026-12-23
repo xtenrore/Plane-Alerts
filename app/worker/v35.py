@@ -428,6 +428,52 @@ class SharedRegionPoller:
 _shared_poller = SharedRegionPoller()
 
 
+_pass_recording_tasks: set[asyncio.Task] = set()
+
+
+def _schedule_pass_recording(region: Any, aircraft: list[Any], observed_at: float) -> None:
+    """Store who flew near each observer, off the event loop, for the /next60 pattern engine."""
+    from app.intelligence.next60_engine_v61 import record_observed_pass_sync, wind_runway_regime
+    from app.intelligence.weather_visibility_v61 import _CELL_CACHE
+
+    if _pass_recording_tasks:
+        return  # The previous batch is still being written; the next poll covers the same traffic.
+    cell = _CELL_CACHE.get((round(region.latitude, 1), round(region.longitude, 1)))
+    wind = wind_runway_regime(cell[1].wind_direction_deg, cell[1].wind_speed_kmh) if cell and cell[1] else "CALM"
+    observers = {
+        (float(loc["latitude"]), float(loc["longitude"]))
+        for loc in ((u.get("location") or {}) for u in region.users)
+        if loc.get("latitude") is not None and loc.get("longitude") is not None
+    }
+    batch: list[dict[str, Any]] = []
+    for lat, lon in observers:
+        for ac in aircraft:
+            if not getattr(ac, "callsign", None):
+                continue
+            distance_km = haversine(lat, lon, float(ac.latitude), float(ac.longitude))
+            if distance_km <= 35.0:
+                batch.append({
+                    "callsign": str(ac.callsign), "observer_lat": lat, "observer_lon": lon,
+                    "pass_lat": float(ac.latitude), "pass_lon": float(ac.longitude), "closest_km": distance_km,
+                    "observed_at": observed_at, "track_deg": getattr(ac, "heading", None),
+                    "altitude_m": getattr(ac, "altitude", None),
+                    "aircraft_type": str(getattr(ac, "aircraft_type", "") or ""), "wind_regime": wind,
+                })
+    if not batch:
+        return
+
+    def persist() -> None:
+        try:
+            for item in batch:
+                record_observed_pass_sync(**item)
+        except Exception:
+            logger.warning("next60_pass_recording_failed count=%d", len(batch), exc_info=True)
+
+    task = asyncio.create_task(asyncio.to_thread(persist), name="next60-pass-recording")
+    _pass_recording_tasks.add(task)
+    task.add_done_callback(_pass_recording_tasks.discard)
+
+
 async def _process_shared_region(region: SharedPollRegion, *, cycle_number: int, stagger: bool) -> tuple[int, PollResult]:
     poll = await _shared_poller.poll(region, cycle_number=cycle_number, stagger_new_regions=stagger)
     if not poll.aircraft:
@@ -483,30 +529,7 @@ async def _process_shared_region(region: SharedPollRegion, *, cycle_number: int,
                     schedule_horizon_mask_warmup(float(uloc["latitude"]), float(uloc["longitude"]))
         except Exception:
             pass
-        try:
-            from app.intelligence.next60_engine_v61 import record_observed_pass_sync
-            for u in region.users:
-                uloc = u.get("location") or {}
-                ulat = uloc.get("latitude")
-                ulon = uloc.get("longitude")
-                if ulat is None or ulon is None:
-                    continue
-                for ac in accepted_aircraft:
-                    d_km = haversine(float(ulat), float(ulon), float(ac.latitude), float(ac.longitude))
-                    if d_km <= 35.0 and getattr(ac, "callsign", None):
-                        record_observed_pass_sync(
-                            callsign=str(ac.callsign).strip().upper(),
-                            aircraft_type=str(getattr(ac, "aircraft_type", "") or ""),
-                            lat=float(ac.latitude),
-                            lon=float(ac.longitude),
-                            altitude_m=getattr(ac, "altitude_m", None),
-                            speed_kts=getattr(ac, "ground_speed_kts", None),
-                            heading_deg=getattr(ac, "heading", None),
-                            observed_at_epoch=now,
-                            cpa_km=d_km,
-                        )
-        except Exception:
-            pass
+        _schedule_pass_recording(region, accepted_aircraft, now)
 
     # Provider learning is recorded only for real provider polls, never every
     # time a shared cached snapshot is reused by the 5-second monitor loop.

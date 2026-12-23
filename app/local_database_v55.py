@@ -576,29 +576,44 @@ class SQLiteDatabase:
             return row[0] if row else None
         return await self._run(op)
 
-    def _purge_expired_sync(self, collection: str) -> None:
-        indexes = self._connection.execute(
+    def _load_live_sync(self, collection: str, keys: list[str] | None = None) -> list[dict[str, Any]]:
+        """Parse documents once, dropping (and deleting) the expired ones on the way.
+
+        ``keys`` limits the read to those primary keys. Without it every document of
+        the collection is decoded, which for a 20 MB collection takes seconds.
+        """
+        ttl_rules: list[tuple[str, float]] = []
+        for index in self._connection.execute(
             "SELECT fields_json, expire_after FROM plane_indexes WHERE collection=? AND expire_after IS NOT NULL",
             (collection,),
-        ).fetchall()
-        if not indexes:
-            return
+        ).fetchall():
+            fields = json.loads(str(index["fields_json"]))
+            if fields:
+                ttl_rules.append((str(fields[0][0]), float(index["expire_after"] or 0)))
+        if keys is None:
+            rows = self._connection.execute(
+                "SELECT doc_key, payload FROM plane_documents WHERE collection=?", (collection,)
+            ).fetchall()
+        else:
+            rows = []
+            for key in keys:
+                row = self._connection.execute(
+                    "SELECT doc_key, payload FROM plane_documents WHERE collection=? AND doc_key=?", (collection, key)
+                ).fetchone()
+                if row is not None:
+                    rows.append(row)
         now = datetime.now(timezone.utc)
-        rows = self._connection.execute("SELECT doc_key, payload FROM plane_documents WHERE collection=?", (collection,)).fetchall()
+        live: list[dict[str, Any]] = []
         expired: list[str] = []
         for row in rows:
             document = _loads(str(row["payload"]))
-            for index in indexes:
-                fields = json.loads(str(index["fields_json"]))
-                if not fields:
-                    continue
-                value = _get(document, str(fields[0][0]))
-                if not isinstance(value, datetime):
-                    continue
-                deadline = _aware(value) + timedelta(seconds=float(index["expire_after"] or 0))
-                if deadline <= now:
+            for field, seconds in ttl_rules:
+                value = _get(document, field)
+                if isinstance(value, datetime) and _aware(value) + timedelta(seconds=seconds) <= now:
                     expired.append(str(row["doc_key"]))
                     break
+            else:
+                live.append(document)
         if expired:
             in_tx = self._connection.in_transaction
             self._connection.executemany(
@@ -607,27 +622,48 @@ class SQLiteDatabase:
             )
             if not in_tx and self._connection.in_transaction:
                 self._connection.commit()
+        return live
 
     def _all_sync(self, collection: str) -> list[dict[str, Any]]:
-        self._purge_expired_sync(collection)
-        rows = self._connection.execute("SELECT payload FROM plane_documents WHERE collection=?", (collection,)).fetchall()
-        return [_loads(str(row["payload"])) for row in rows]
+        return self._load_live_sync(collection)
+
+    @staticmethod
+    def _primary_keys(query: dict[str, Any] | None) -> list[str] | None:
+        """Return the primary keys a query pins ``_id`` to, or None when it needs a scan."""
+        if not query or "_id" not in query:
+            return None
+        wanted = query["_id"]
+        if isinstance(wanted, (str, int)) and not isinstance(wanted, bool):
+            return [str(wanted)]
+        if isinstance(wanted, dict) and set(wanted) == {"$in"} and isinstance(wanted["$in"], (list, tuple, set)):
+            values = list(wanted["$in"])
+            if all(isinstance(v, (str, int)) and not isinstance(v, bool) for v in values):
+                return list(dict.fromkeys(str(v) for v in values))
+        return None
+
+    def _matching_sync(self, collection: str, query: dict[str, Any] | None) -> list[dict[str, Any]]:
+        documents = self._load_live_sync(collection, self._primary_keys(query))
+        return [doc for doc in documents if _matches(doc, query)]
 
     async def _find_documents(self, collection: str, query: dict[str, Any] | None) -> list[dict[str, Any]]:
         def op() -> list[dict[str, Any]]:
-            return [doc for doc in self._all_sync(collection) if _matches(doc, query)]
+            return self._matching_sync(collection, query)
         return await self._run(op)
 
     def _unique_indexes_sync(self, collection: str) -> list[list[tuple[str, int]]]:
         rows = self._connection.execute(
             "SELECT fields_json FROM plane_indexes WHERE collection=? AND unique_flag=1", (collection,)
         ).fetchall()
-        return [[(str(f), int(d)) for f, d in json.loads(str(row["fields_json"]))] for row in rows]
+        indexes = [[(str(f), int(d)) for f, d in json.loads(str(row["fields_json"]))] for row in rows]
+        # ``_id`` is the table's primary key already; checking it again would decode everything.
+        return [fields for fields in indexes if [name for name, _ in fields] != ["_id"]]
 
     def _assert_unique_sync(self, collection: str, document: dict[str, Any], *, ignore_id: Any = None) -> None:
-        for fields in self._unique_indexes_sync(collection):
+        unique_indexes = self._unique_indexes_sync(collection)
+        existing_documents = self._all_sync(collection) if unique_indexes else []
+        for fields in unique_indexes:
             wanted = tuple(_get(document, field) for field, _ in fields)
-            for existing in self._all_sync(collection):
+            for existing in existing_documents:
                 if ignore_id is not None and existing.get("_id") == ignore_id:
                     continue
                 current = tuple(_get(existing, field) for field, _ in fields)
@@ -650,7 +686,7 @@ class SQLiteDatabase:
         def op() -> None:
             self._begin_immediate_sync()
             try:
-                if any(doc.get("_id") == document.get("_id") for doc in self._all_sync(collection)):
+                if self._load_live_sync(collection, [str(document.get("_id"))]):
                     raise ValueError(f"Duplicate _id in {collection}")
                 self._write_document_sync(collection, document)
                 self._connection.execute("COMMIT")
@@ -674,8 +710,7 @@ class SQLiteDatabase:
         def op() -> Any:
             self._begin_immediate_sync()
             try:
-                documents = self._all_sync(collection)
-                matching = [doc for doc in documents if _matches(doc, query)]
+                matching = self._matching_sync(collection, query)
                 targets = matching if multi else matching[:1]
                 modified = 0
                 for existing in targets:
@@ -702,8 +737,7 @@ class SQLiteDatabase:
         def op() -> Any:
             self._begin_immediate_sync()
             try:
-                documents = self._all_sync(collection)
-                existing = next((doc for doc in documents if _matches(doc, query)), None)
+                existing = next(iter(self._matching_sync(collection, query)), None)
                 upserted_id = None
                 matched = 0
                 modified = 0
@@ -730,7 +764,7 @@ class SQLiteDatabase:
         def op() -> Any:
             self._begin_immediate_sync()
             try:
-                matches = [doc for doc in self._all_sync(collection) if _matches(doc, query)]
+                matches = self._matching_sync(collection, query)
                 targets = matches if multi else matches[:1]
                 if targets:
                     self._connection.executemany(

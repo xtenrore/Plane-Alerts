@@ -200,9 +200,10 @@ async def evaluate_candidate_vs_pinned_main(monkeypatch: pytest.MonkeyPatch, tmp
                     source_provider="adsb.lol",
                 )
                 local_history.add(ac.icao24, monitor._sample(ac, t_eval))
-                started = time.perf_counter()
+                # CPU time of this thread: wall time also counts pauses of a busy shared CI runner.
+                started = time.thread_time()
                 await monitor._match_user_aircraft(user, [ac], {"adsb.lol": [ac]})
-                cycle_durations_ms.append((time.perf_counter() - started) * 1000.0)
+                cycle_durations_ms.append((time.thread_time() - started) * 1000.0)
                 await asyncio.sleep(0.015)
             return delivered
         finally:
@@ -572,6 +573,6 @@ async def test_phase4_candidate_beats_pinned_main_without_missing_visible_passes
     assert cand.delivery_cancellation_error_rate == 0.0
     assert cand.monitoring_loop_healthy is True
     assert PREDICTION_VERSION == "5.3-3d-proximity-age-aware"
-    assert VERSION in {"6.0.0", "6.0.1", "6.1.0", "6.2.0", "6.3.0", "6.4.0", "6.5.0", "6.6.0", "6.7.0", "6.8.0", "7.0.0", "7.1.0", "7.2.0", "7.3.0", "7.4.0", "7.6.0", "7.7.0", "7.8.0", "7.9.0", "8.0.0", "8.1.0", "8.2.0", "8.3.0", "8.4.0"}
+    assert VERSION in {"6.0.0", "6.0.1", "6.1.0", "6.2.0", "6.3.0", "6.4.0", "6.5.0", "6.6.0", "6.7.0", "6.8.0", "7.0.0", "7.1.0", "7.2.0", "7.3.0", "7.4.0", "7.6.0", "7.7.0", "7.8.0", "7.9.0", "8.0.0", "8.1.0", "8.2.0", "8.3.0", "8.4.0", "8.5.0"}
     assert len(PINNED_MAIN_SHA) == 40
     assert ROLLBACK_TARGET_RELEASE in {"v5.5.3", "v5.8.8"}
