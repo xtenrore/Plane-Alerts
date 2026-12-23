@@ -62,7 +62,12 @@ def _icao24(doc: dict[str, Any]) -> str:
 
 
 def _tracker_url(doc: dict[str, Any]) -> str | None:
-    return adsb_fi_url(callsign=str(doc.get("callsign") or ""), icao24=_icao24(doc))
+    icao = _icao24(doc)
+    if icao:
+        return adsb_fi_url(callsign=str(doc.get("callsign") or ""), icao24=icao)
+    if str(doc.get("source") or "") in {"live", "departure", "arrival", "route_oracle"}:
+        return adsb_fi_url(callsign=str(doc.get("callsign") or ""), icao24="")
+    return None
 
 
 def _aircraft_label(doc: dict[str, Any]) -> str:

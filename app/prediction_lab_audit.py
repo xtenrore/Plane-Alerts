@@ -21,7 +21,7 @@ from app.shadow_evaluation_v52 import evaluate_snapshot_outcome, feature_flags
 from app.version import PREDICTION_VERSION, VERSION
 from app.worker.optional_work import OptionalCache
 
-audit_work = OptionalCache(max_entries=4096, max_pending=64, concurrency=2, timeout=3.0)
+audit_work = OptionalCache(max_entries=4096, max_pending=64, concurrency=2, timeout=10.0)
 logger = logging.getLogger(__name__)
 
 _SNAPSHOT_INTERVAL_S = 60.0

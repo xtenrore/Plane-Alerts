@@ -2,6 +2,11 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v8.4.0 — Prediction Lab Fixes: `/next60` Shadow Link Guard, Route-Guard Backoff & Audit Timeout Hardening
+
+- **Prevent Cross-Continent `adsb.fi` Links on Shadow `/next60` Rows (`app/bot/next60.py`, `tests/test_v84_prediction_lab_fixes.py`):** `_tracker_url()` now suppresses `?find_callsign=` links for historical/seasonal/cadence shadow forecasts (`history`, `seasonal_pattern`, `route_oracle_cadence`) that lack a verified 6-hex `icao24`, preventing recycled/colliding callsigns from jumping Turkey observers to active US flights.
+- **Route-Guard Backoff & Audit Timeout Hardening (`app/intelligence/route_guard.py`, `app/prediction_lab_audit.py`):** Raised `adsb.lol` / `adsb.lol-single` default cooldown on `429/503` and `201/204/empty_body` from `180 s` to `600 s`, and raised `audit_work` timeout from `3.0 s` to `10.0 s` to eliminate recurring `optional_enrichment_failed kind=outcome TimeoutError` errors during SQLite flushing. Details: `docs/releases/v8.4.0.md`.
+
 ## v8.3.0 — Eliminate False v7 `delivery_failure` Storms & Harden Telemetry Timeouts
 
 - **Eliminate False `ALERT_TELEGRAM_DELIVERY_FAILED` Storms (`app/worker/notifications.py`, `app/v7/live_bridge.py`, `app/worker/monitor.py`, `tests/test_v83_delivery_and_telemetry.py`):** Added async-safe `ContextVar` suppression classification (`poor_conditions`, `no_active_channel`, `non_live_stage`) plus a bounded `_suppressed_push_keys` cooldown cache so synthetic v7 web users without an active push channel or under poor-conditions suppression no longer trigger `4,024` false `delivery_failure` diagnostics or 5-second retry loops, while preserving `delivery_failure` for real transport errors (`total_failed > 0`).

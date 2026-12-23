@@ -347,7 +347,7 @@ class DestinationResolver:
                     cd = self._trip_source_cooldown(
                         "adsb.lol-single",
                         retry_after=response.headers.get("Retry-After"),
-                        default_s=180.0,
+                        default_s=600.0,
                     )
                     logger.info(
                         "destination_source_cooldown callsign=%s "
@@ -359,7 +359,7 @@ class DestinationResolver:
                 elif response.status_code in (201, 204) or not (response.content or b"").strip():
                     cd = self._trip_source_cooldown(
                         "adsb.lol-single",
-                        default_s=180.0,
+                        default_s=600.0,
                     )
                     logger.info(
                         "destination_source_cooldown callsign=%s "
@@ -412,7 +412,7 @@ class DestinationResolver:
                 cd = self._trip_source_cooldown(
                     "adsb.lol",
                     retry_after=response.headers.get("Retry-After"),
-                    default_s=180.0,
+                    default_s=600.0,
                 )
                 logger.info(
                     "destination_source_cooldown callsign=%s "
@@ -425,7 +425,7 @@ class DestinationResolver:
             if response.status_code in (201, 204) or not (response.content or b"").strip():
                 cd = self._trip_source_cooldown(
                     "adsb.lol",
-                    default_s=180.0,
+                    default_s=600.0,
                 )
                 logger.info(
                     "destination_source_cooldown callsign=%s "
