@@ -399,7 +399,8 @@ async def admin_storage_protocol_status_v61(request: Request) -> dict[str, Any]:
 
 @router.post("/api/v36/storage-protocol/run")
 async def admin_storage_protocol_run_v61(request: Request) -> dict[str, Any]:
-    actor = await require_root(request)
+    actor = await get_admin_actor(request)
+    require_root(actor)
     import asyncio
     from app.storage_protocol_v61 import enforce_storage_protocol
 

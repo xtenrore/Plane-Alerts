@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import math
+import time
 from typing import Any
 
 # Civil twilight threshold: below -6 deg the sky is dark for visual plane spotting.
@@ -166,11 +167,10 @@ def evaluate_spotting_conditions(
 def cached_cloud_cover_pct(latitude: float, longitude: float) -> float | None:
     """Read-only non-blocking lookup of cached Open-Meteo/METAR cloud cover if available."""
     try:
-        from app.intelligence.weather_visibility_v61 import _sky_cache
+        from app.intelligence.weather_visibility_v61 import _CELL_CACHE
 
-        key = (round(float(latitude), 2), round(float(longitude), 2))
-        entry = getattr(_sky_cache, "entries", {}).get(key)
-        if not entry:
+        entry = _CELL_CACHE.get((round(float(latitude), 1), round(float(longitude), 1)))
+        if not entry or entry[0] <= time.monotonic():
             return None
         snap = entry[1]
         if snap is None:

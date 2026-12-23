@@ -9,7 +9,7 @@ from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.aircraft.categories import AIRCRAFT_CATEGORIES, CATEGORY_ORDER
 from app.bot.flight_links import adsb_fi_url, adsb_lol_url, flightradar24_url
@@ -22,6 +22,7 @@ from app.v7.live_bridge import (
     normalize_profile_filter,
     v7_synthetic_user_id,
 )
+from app.v7.profile_rules import validate_profile_rules
 from app.v7.rarity import get_user_rarity_config, infer_category, record_spotted_pass
 from app.v7.security import (
     AuthContext,
@@ -54,6 +55,12 @@ class ProfileCreateRequest(BaseModel):
     notifications_enabled: bool = True
     activate: bool = True
 
+    @field_validator("rules")
+    @classmethod
+    def _check_rules(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return None if value is None else validate_profile_rules(value)
+
+
 
 class ProfilePatchRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=40)
@@ -66,6 +73,12 @@ class ProfilePatchRequest(BaseModel):
     filter: dict[str, Any] | None = None
     rules: dict[str, Any] | None = None
     notifications_enabled: bool | None = None
+
+    @field_validator("rules")
+    @classmethod
+    def _check_rules(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return None if value is None else validate_profile_rules(value)
+
 
 
 class RarityPatchRequest(BaseModel):
@@ -295,11 +308,24 @@ async def delete_my_profile(
     profile_id: str,
     ctx: AuthContext = Depends(require_auth_csrf),
 ) -> dict[str, Any]:
-    removed = await v7_db.aexecute("DELETE FROM user_profiles WHERE id = ? AND user_id = ?", (profile_id, ctx.user_id))
+    with v7_db.connection(write=True) as conn:
+        removed = conn.execute(
+            "DELETE FROM user_profiles WHERE id = ? AND user_id = ?", (profile_id, ctx.user_id)
+        ).rowcount
+        # Without an active profile nothing is watched, so the most recent one takes over.
+        conn.execute(
+            """
+            UPDATE user_profiles SET is_active = 1, updated_at = ?
+            WHERE id = (SELECT id FROM user_profiles WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1)
+              AND NOT EXISTS (SELECT 1 FROM user_profiles WHERE user_id = ? AND is_active = 1)
+            """,
+            (utc_now_iso(), ctx.user_id, ctx.user_id),
+        )
     if removed == 0:
         raise HTTPException(status_code=404, detail="Profile not found.")
     invalidate_live_v7_monitor_cache()
-    return {"ok": True, "deleted_profile_id": profile_id}
+    active = await v7_db.afetch_one("SELECT id FROM user_profiles WHERE user_id = ? AND is_active = 1", (ctx.user_id,))
+    return {"ok": True, "deleted_profile_id": profile_id, "active_profile_id": active["id"] if active else None}
 
 
 # ── Rarity Settings & Spotted Passes ─────────────────────────────────────────
@@ -383,10 +409,10 @@ def _find_cached_live_aircraft(icao_hex: str = "", callsign: str = "") -> dict[s
     if not target_hex and not target_cs:
         return None
     try:
-        from app.intelligence.next60_engine_v61 import _adsb_cache
+        from app.intelligence.next60_engine_v61 import recent_live_aircraft
 
-        for _, aircraft_list in list(_adsb_cache.values()):
-            for ac in aircraft_list or []:
+        for aircraft_list in (recent_live_aircraft(),):
+            for ac in aircraft_list:
                 ac_hex = str(getattr(ac, "icao24", "") or "").strip().lower()
                 ac_cs = str(getattr(ac, "callsign", "") or "").strip().upper()
                 if (target_hex and ac_hex == target_hex) or (target_cs and ac_cs == target_cs):

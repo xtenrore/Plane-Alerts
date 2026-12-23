@@ -4,11 +4,20 @@ Plane Alerts is an aircraft spotting alert platform you can use via **either the
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v8.4.0**
+**Current code version: Plane Alerts v8.5.0**
 
 **Current prediction version: `7.0`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Telegram Bot: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v8.5.0 — Alert Reliability, Account Privacy & Patched Dependencies
+
+- **One Bad Profile No Longer Stops Everyone's Alerts (`app/v7/profile_rules.py`, `app/v7/live_bridge.py`, `app/v7/user_routes.py`):** Malformed profile `rules` are refused with `422`, and a stored bad row skips only that user. A failed database read keeps the last good user list.
+- **Much Less Work Per Alert and Per `/next60` Request (`app/local_database_v55.py`, `app/intelligence/route_point_index.py`, `app/v7/public_api_v1.py`):** Records are found by key instead of decoding the whole collection, stored tracks are kept in a compact in-memory index, and public forecasts for the same place share one result for 30 seconds.
+- **Account and API Hardening (`app/v7/auth_routes.py`, `app/v7/security.py`, `app/v7/node_routes.py`):** Password reset gives the same answer for known and unknown addresses, forwarding headers count only when a proxy sent them, and pairing codes allow 10 tries in 15 minutes.
+- **Correct Summaries, Passes and Labels (`app/v7/daily_summary.py`, `app/v7/rarity.py`, `app/aircraft/categories.py`):** Undelivered daily summaries are retried, a pass is stored once, and ordinary airliners are no longer labelled VIP or Cargo.
+- **Patched Dependencies (`requirements.lock`):** Updates FastAPI, Starlette, Pillow, cryptography, PyMongo and eight other packages with published security advisories.
+- See [release notes](docs/releases/v8.5.0.md).
 
 ## v8.4.0 — Prediction Lab Fixes: `/next60` Shadow Link Guard, Route-Guard Backoff & Audit Timeout Hardening
 

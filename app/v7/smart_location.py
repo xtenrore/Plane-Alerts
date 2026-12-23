@@ -16,6 +16,7 @@ from app.intelligence.solar_conditions import cached_cloud_cover_pct, evaluate_s
 from app.intelligence.trajectory import haversine_km
 from app.v7.ai_profile_builder import build_ai_profile_draft
 from app.v7.db import utc_now_iso, v7_db
+from app.v7.profile_rules import coerce_profile_rules
 from app.v7.live_bridge import invalidate_live_v7_monitor_cache, normalize_profile_filter
 from app.v7.security import AuthContext, require_auth, require_auth_csrf
 
@@ -362,7 +363,7 @@ async def ai_profile_apply(
 
     radius_km = float(draft.get("radius_km") or 15.0)
     flt = normalize_profile_filter(draft.get("filter") if isinstance(draft.get("filter"), dict) else {}, default_all=True)
-    rules = dict(draft.get("rules") or {})
+    rules = coerce_profile_rules(draft.get("rules"))
     if rules.get("custom_predicates") or rules.get("excluded_airlines_by_type") or rules.get("excluded_airlines"):
         rules["is_custom_profile"] = True
 
@@ -541,7 +542,7 @@ async def smart_location_check(
     anchor_lat = float(prof.get("smart_anchor_lat") if prof.get("smart_anchor_lat") is not None else prof["latitude"])
     anchor_lon = float(prof.get("smart_anchor_lon") if prof.get("smart_anchor_lon") is not None else prof["longitude"])
     flt = normalize_profile_filter(json.loads(prof.get("filter_json") or "{}"), default_all=True)
-    rules = json.loads(prof.get("rules_json") or "{}")
+    rules = coerce_profile_rules(json.loads(prof.get("rules_json") or "{}"))
     prefs = {
         "selected_categories": flt["selected_categories"],
         "custom_aircraft": flt["custom_aircraft"],
@@ -556,10 +557,9 @@ async def smart_location_check(
 
     aircraft_list: list[Any] = []
     try:
-        from app.intelligence.next60_engine_v61 import _adsb_cache
+        from app.intelligence.next60_engine_v61 import recent_live_aircraft
 
-        for _, acs in list(_adsb_cache.values()):
-            aircraft_list.extend(acs or [])
+        aircraft_list = recent_live_aircraft()
     except Exception:
         aircraft_list = []
 

@@ -106,7 +106,7 @@ class DelegatedAdminMiddleware(BaseHTTPMiddleware):
     """
 
     async def dispatch(self, request: Request, call_next):  # type: ignore[override]
-        if request.url.path.startswith("/admin"):
+        if str(request.scope.get("path") or "").startswith("/admin"):  # not request.url: that is rebuilt from the Host header
             auth = request.headers.get("authorization", "")
             if auth.lower().startswith("bearer "):
                 token = auth.split(" ", 1)[1].strip()

@@ -390,6 +390,11 @@ class RouteHistoryService:
         docs.sort(key=lambda doc: doc.get("utc_date", ""), reverse=True)
         return [_clean_points(doc.get("points") or []) for doc in docs if doc.get("points")]
 
+    def cached_route(self, callsign: str) -> FlightRouteInfo | None:
+        """Last resolved route for a callsign, without any network call."""
+        cached = self._route_cache.get(normalize_flight_key(callsign))
+        return cached[1] if cached else None
+
     async def resolve_route(self, ac: Any) -> FlightRouteInfo | None:
         key = normalize_flight_key(getattr(ac, "callsign", ""))
         if not key or getattr(ac, "latitude", None) is None or getattr(ac, "longitude", None) is None:

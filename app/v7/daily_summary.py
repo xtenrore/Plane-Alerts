@@ -355,6 +355,8 @@ async def generate_and_deliver_summary_for_user(
         email_status = "sent" if e_res.ok else "failed"
         email_provider_used = e_res.provider_type
 
+    # Every channel failing is not a delivery: leave the day open so the scheduler tries again.
+    delivered = "sent" in {push_status, email_status} or "failed" not in {push_status, email_status}
     summary_id = uuid4().hex
     now_iso = now.isoformat()
     with db.connection(write=True) as conn:
@@ -388,10 +390,11 @@ async def generate_and_deliver_summary_for_user(
                 now_iso,
             ),
         )
-        conn.execute(
-            "UPDATE daily_summary_settings SET last_sent_local_date = ?, updated_at = ? WHERE user_id = ?",
-            (local_date, now_iso, user_id),
-        )
+        if delivered:
+            conn.execute(
+                "UPDATE daily_summary_settings SET last_sent_local_date = ?, updated_at = ? WHERE user_id = ?",
+                (local_date, now_iso, user_id),
+            )
 
     return {
         "id": summary_id,
@@ -405,7 +408,28 @@ async def generate_and_deliver_summary_for_user(
         "push_status": push_status,
         "email_status": email_status,
         "email_provider_used": email_provider_used,
+        "delivered": delivered,
     }
+
+
+_RETRY_DELAYS_S = (900.0, 3600.0)
+_failed_attempts: dict[tuple[str, str], tuple[int, datetime]] = {}
+
+
+def _note_failed_attempt(user_id: str, local_date: str, now: datetime, db: V7Database) -> None:
+    """Plan the next attempt, or close the day once the retries are used up."""
+    key = (user_id, local_date)
+    attempts = _failed_attempts.get(key, (0, now))[0] + 1
+    if attempts <= len(_RETRY_DELAYS_S):
+        _failed_attempts[key] = (attempts, now + timedelta(seconds=_RETRY_DELAYS_S[attempts - 1]))
+        logger.warning("daily_summary_undelivered user=%s attempt=%d action=retry", user_id, attempts)
+        return
+    _failed_attempts.pop(key, None)
+    logger.error("daily_summary_undelivered user=%s attempt=%d action=give_up", user_id, attempts)
+    db.execute(
+        "UPDATE daily_summary_settings SET last_sent_local_date = ?, updated_at = ? WHERE user_id = ?",
+        (local_date, now.isoformat(), user_id),
+    )
 
 
 async def run_due_daily_summaries(
@@ -429,6 +453,7 @@ async def run_due_daily_summaries(
     )
 
     due_user_ids: list[str] = []
+    due_dates: dict[str, str] = {}
     for row in rows:
         tz_name = str(row.get("timezone") or "UTC")
         try:
@@ -444,15 +469,24 @@ async def run_due_daily_summaries(
             hh, mm = [int(p) for p in target_hhmm.split(":", 1)]
         except Exception:
             hh, mm = 8, 0
+        waiting = _failed_attempts.get((str(row["user_id"]), local_date))
+        if waiting and now < waiting[1]:
+            continue
         if (local_dt.hour, local_dt.minute) >= (hh, mm):
             due_user_ids.append(str(row["user_id"]))
+            due_dates[str(row["user_id"])] = local_date
 
     results: list[dict[str, Any]] = []
     for uid in due_user_ids:
         try:
             res = await generate_and_deliver_summary_for_user(uid, now_utc=now, db=db, mailer=mailer)
             results.append(res)
+            if res.get("delivered", True):
+                _failed_attempts.pop((uid, due_dates[uid]), None)
+            else:
+                _note_failed_attempt(uid, due_dates[uid], now, db)
         except Exception as exc:
+            _note_failed_attempt(uid, due_dates[uid], now, db)
             logger.warning("Daily summary failed for user %s: %s", uid, exc)
             results.append({"user_id": uid, "error": str(exc)})
 

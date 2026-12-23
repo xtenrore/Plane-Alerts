@@ -34,11 +34,19 @@ COMMON_TYPES: set[str] = {
     "B39M", "E190", "E195", "E170", "E175", "CRJ9", "CRJ7", "AT76", "AT75", "DH8D",
 }
 
+# Types that exist as VIP jets or freighters but nearly always fly as ordinary airliners.
+# The type code alone cannot tell them apart, so it must not label them.
+_ORDINARY_AIRLINER_TYPES: frozenset[str] = frozenset({
+    "A318", "A319", "A320", "B737", "B738", "B39M", "B762", "B763", "A332", "A338",
+})
+
 _TYPE_TO_CATEGORY: dict[str, str] = {}
 for _cat_name, _codes in AIRCRAFT_CATEGORIES.items():
     if _cat_name == "All Aircraft":
         continue
     for _code in _codes:
+        if _code.upper() in _ORDINARY_AIRLINER_TYPES:
+            continue
         _TYPE_TO_CATEGORY.setdefault(_code.upper(), _cat_name)
 
 
@@ -86,7 +94,7 @@ def get_user_rarity_config(user_id: str, db: V7Database = v7_db) -> dict[str, An
 
     return {
         "preset": str(row.get("preset") or "rare_and_first_time"),
-        "min_rarity_score": int(row.get("min_rarity_score") or 60),
+        "min_rarity_score": int(row["min_rarity_score"]) if row.get("min_rarity_score") is not None else 60,
         "categories": _load_list(row.get("categories_json")),
         "always_rare_types": [x.upper() for x in _load_list(row.get("always_rare_types_json"))],
         "always_rare_prefixes": [x.upper() for x in _load_list(row.get("always_rare_prefixes_json"))],
@@ -219,6 +227,37 @@ def evaluate_pass_rarity(
     )
 
 
+def _find_recorded_pass(
+    db: V7Database, *, user_id: str, icao_hex: str, notification_id: str, window_s: float
+) -> dict[str, Any] | None:
+    columns = "id, rarity_score, rarity_reasons_json, category, spotted_at_utc"
+    row = None
+    if notification_id:
+        row = db.fetch_one(
+            f"SELECT {columns} FROM spotted_passes WHERE user_id = ? AND notification_id = ?",
+            (user_id, str(notification_id)[:128]),
+        )
+    hex_id = str(icao_hex or "").strip().lower()[:16]
+    if row is None and window_s > 0 and hex_id not in {"", "000000"}:
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=window_s)).isoformat()
+        row = db.fetch_one(
+            f"SELECT {columns} FROM spotted_passes WHERE user_id = ? AND icao_hex = ? AND spotted_at_utc >= ? "
+            "ORDER BY spotted_at_utc DESC LIMIT 1",
+            (user_id, hex_id, cutoff),
+        )
+    if not row:
+        return None
+    score = int(row.get("rarity_score") or 0)
+    return {
+        "id": row["id"],
+        "rarity_score": score,
+        "rarity_reasons": json.loads(row.get("rarity_reasons_json") or "[]"),
+        "category": row.get("category") or "",
+        "qualifies": score >= int(get_user_rarity_config(user_id, db=db)["min_rarity_score"]),
+        "spotted_at_utc": row["spotted_at_utc"],
+    }
+
+
 def record_spotted_pass(
     *,
     user_id: str,
@@ -236,9 +275,20 @@ def record_spotted_pass(
     profile_id: str | None = None,
     node_id: str | None = None,
     spotted_at_utc: str | None = None,
+    notification_id: str = "",
+    same_pass_window_s: float = 0.0,
     db: V7Database = v7_db,
 ) -> dict[str, Any]:
-    """Score and persist an overhead pass into ``spotted_passes`` for daily rarity summaries."""
+    """Score and persist an overhead pass into ``spotted_passes`` for daily rarity summaries.
+
+    With ``notification_id`` or ``same_pass_window_s`` the call is idempotent: a restart or a
+    callsign change in the middle of a pass returns the row already stored.
+    """
+    known = _find_recorded_pass(
+        db, user_id=user_id, icao_hex=icao_hex, notification_id=notification_id, window_s=same_pass_window_s
+    )
+    if known is not None:
+        return known
     assessment = evaluate_pass_rarity(
         user_id=user_id,
         icao_hex=icao_hex,
@@ -257,11 +307,12 @@ def record_spotted_pass(
     ts = spotted_at_utc or utc_now_iso()
     db.execute(
         """
-        INSERT INTO spotted_passes (
+        INSERT OR IGNORE INTO spotted_passes (
             id, user_id, profile_id, node_id, icao_hex, callsign, registration,
             aircraft_type, operator, category, is_military, is_gov,
-            cpa_km, min_alt_ft, max_elevation_deg, rarity_score, rarity_reasons_json, spotted_at_utc
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            cpa_km, min_alt_ft, max_elevation_deg, rarity_score, rarity_reasons_json, spotted_at_utc,
+            notification_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             pass_id,
@@ -282,6 +333,7 @@ def record_spotted_pass(
             assessment.score,
             json.dumps(assessment.reasons, separators=(",", ":")),
             ts,
+            str(notification_id or "")[:128],
         ),
     )
     return {

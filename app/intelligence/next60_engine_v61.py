@@ -36,6 +36,7 @@ from app.aircraft.categories import AIRCRAFT_CATEGORIES, resolve_match_prefixes
 from app.config import settings
 from app.database import get_db
 from app.storage_protocol_v61 import STANDARD_PASS_RETENTION_DAYS
+from app.intelligence.route_point_index import route_point_index
 from app.worker.geo import haversine, km_to_nautical_miles
 from .airport_repository import airport_repository
 from .route_history import normalize_flight_key, route_history_service
@@ -305,69 +306,27 @@ def _load_spatial_route_passes_sync(
         except sqlite3.Error:
             pass
 
-    # 2. Also harvest spatially matching passes from `route_history.sqlite3` (ordered by updated_at DESC!)
+    # 2. Also harvest spatially matching passes from `route_history.sqlite3` (kept in memory by RoutePointIndex)
     rdb = route_db_path()
     if rdb.is_file():
-        lat_deg = corridor_km / 110.5
-        lon_deg = corridor_km / max(15.0, 111.32 * math.cos(math.radians(observer_lat)))
-        min_lat, max_lat = observer_lat - lat_deg, observer_lat + lat_deg
-        min_lon, max_lon = observer_lon - lon_deg, observer_lon + lon_deg
         try:
-            conn = sqlite3.connect(rdb, timeout=3.0)
-            try:
-                tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-                if "route_days" in tables:
-                    rows = conn.execute(
-                        """
-                        SELECT callsign, utc_date, aircraft_type, points_json
-                        FROM route_days
-                        WHERE utc_date >= ?
-                        ORDER BY updated_at DESC
-                        LIMIT 15000
-                        """,
-                        (cutoff_date,),
-                    ).fetchall()
-                    for cs, udate, actype, pts_json in rows:
-                        key = (str(cs).upper().strip(), str(udate))
-                        if not key[0] or key in results:
-                            continue
-                        try:
-                            pts = json.loads(str(pts_json or "[]"))
-                        except (ValueError, TypeError):
-                            continue
-                        best_d: float | None = None
-                        best_t: float | None = None
-                        for pt in pts:
-                            if not isinstance(pt, dict):
-                                continue
-                            plat = pt.get("lat")
-                            plon = pt.get("lon")
-                            pt_t = pt.get("t")
-                            if plat is None or plon is None or pt_t is None:
-                                continue
-                            flat, flon = float(plat), float(plon)
-                            if not (min_lat <= flat <= max_lat and min_lon <= flon <= max_lon):
-                                continue
-                            d = haversine(observer_lat, observer_lon, flat, flon)
-                            if d <= corridor_km and (best_d is None or d < best_d):
-                                best_d = d
-                                best_t = float(pt_t)
-                        if best_d is not None and best_t is not None:
-                            dt = datetime.fromtimestamp(best_t, timezone.utc)
-                            results[key] = {
-                                "callsign": key[0],
-                                "utc_date": key[1],
-                                "sod_seconds": dt.hour * 3600.0 + dt.minute * 60.0 + dt.second,
-                                "weekday": int(dt.weekday()),
-                                "iata_season": iata_season(dt),
-                                "wind_regime": "CALM",
-                                "closest_km": round(best_d, 3),
-                                "aircraft_type": str(actype or "").upper().strip(),
-                            }
-            finally:
-                conn.close()
+            for hit in route_point_index.nearest(rdb, observer_lat, observer_lon, corridor_km, cutoff_date):
+                key = (hit.callsign, hit.utc_date)
+                if key in results:
+                    continue
+                dt = datetime.fromtimestamp(hit.observed_at, timezone.utc)
+                results[key] = {
+                    "callsign": hit.callsign,
+                    "utc_date": hit.utc_date,
+                    "sod_seconds": dt.hour * 3600.0 + dt.minute * 60.0 + dt.second,
+                    "weekday": int(dt.weekday()),
+                    "iata_season": iata_season(dt),
+                    "wind_regime": "CALM",
+                    "closest_km": round(hit.distance_km, 3),
+                    "aircraft_type": hit.aircraft_type,
+                }
         except sqlite3.Error:
-            pass
+            logger.warning("next60_route_history_unavailable", exc_info=True)
 
     return list(results.values())
 
@@ -506,6 +465,22 @@ async def _regional_live_aircraft(lat: float, lon: float, radius_km: float) -> l
         while len(_adsb_cache) > 64:
             _adsb_cache.pop(next(iter(_adsb_cache)))
     return list(aircraft)
+
+
+def recent_live_aircraft(max_age_s: float = 120.0) -> list[Any]:
+    """Aircraft from the regional cache no older than ``max_age_s``, newest region first."""
+    oldest_expiry = time.monotonic() + REGIONAL_ADSB_CACHE_TTL_S - max_age_s
+    out: list[Any] = []
+    seen: set[str] = set()
+    for expires_at, aircraft in sorted(_adsb_cache.values(), key=lambda entry: entry[0], reverse=True):
+        if expires_at < oldest_expiry:
+            break
+        for ac in aircraft or []:
+            icao = str(getattr(ac, "icao24", "") or "").strip().lower()
+            if icao and icao not in seen:
+                seen.add(icao)
+                out.append(ac)
+    return out
 
 
 def _matches_user_watch(ac_type: str, watched_prefixes: set[str]) -> bool:

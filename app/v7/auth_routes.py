@@ -1,6 +1,7 @@
 """Plane Alerts v7.0 Authentication, 6-Digit Email Verification & Session Routes."""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import hmac
 import logging
@@ -8,7 +9,7 @@ import os
 from typing import Any
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 
 from app.config import settings
@@ -220,7 +221,7 @@ async def bootstrap_owner(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    pw_hash = hash_password(password)
+    pw_hash = await asyncio.to_thread(hash_password, password)
     user_id = uuid4().hex
     now = utc_now_iso()
     display_name = payload.display_name.strip() or username
@@ -307,7 +308,7 @@ async def register_user(
     if domain in blocked_domains:
         raise HTTPException(status_code=403, detail="Disposable or blocked email domains are not permitted.")
 
-    pw_hash = hash_password(password)
+    pw_hash = await asyncio.to_thread(hash_password, password)
     require_verification = bool(sys_cfg.get("require_email_verification", True))
     max_users_cap = int(sys_cfg.get("max_users_cap") or 0)
     user_id = uuid4().hex
@@ -553,7 +554,7 @@ async def login_user(
         dummy_password_verify(payload.password)
         raise HTTPException(status_code=401, detail="Invalid email/username or password.")
 
-    if not verify_password(payload.password, str(user["password_hash"])):
+    if not await asyncio.to_thread(verify_password, payload.password, str(user["password_hash"])):
         v7_db.write_audit(
             action="login_failed",
             actor_user_id=str(user["id"]),
@@ -646,10 +647,26 @@ async def logout_all_sessions(
     return {"ok": True, "revoked_sessions": revoked}
 
 
+async def _reset_code_is_fresh(user_id: str) -> bool:
+    latest = await v7_db.afetch_one(
+        """
+        SELECT created_at FROM email_verifications
+        WHERE user_id = ? AND purpose = 'password_reset' AND consumed_at IS NULL
+        ORDER BY created_at DESC LIMIT 1
+        """,
+        (user_id,),
+    )
+    if not latest:
+        return False
+    created = datetime.fromisoformat(str(latest["created_at"]).replace("Z", "+00:00"))
+    return (datetime.now(timezone.utc) - created).total_seconds() < _RESEND_COOLDOWN_SECONDS
+
+
 @router.post("/forgot-password")
 async def forgot_password(
     payload: ForgotPasswordRequest,
     request: Request,
+    background: BackgroundTasks,
 ) -> dict[str, Any]:
     ip = client_ip(request)
     auth_rate_limiter.enforce(f"forgot:ip:{ip}", limit=10, window_seconds=300)
@@ -663,13 +680,19 @@ async def forgot_password(
         "status": "ok",
         "message": "If an active account exists for that email, a 6-digit password reset code has been sent.",
     }
-    if user and not bool(user["is_suspended"]):
-        code, delivery = await _issue_verification_code(
-            user_id=str(user["id"]),
-            email=str(user["email"]),
-            username=str(user["username"]),
-            purpose="password_reset",
-        )
+    if user and not bool(user["is_suspended"]) and not await _reset_code_is_fresh(str(user["id"])):
+        issue = {
+            "user_id": str(user["id"]),
+            "email": str(user["email"]),
+            "username": str(user["username"]),
+            "purpose": "password_reset",
+        }
+        if _dev_return_codes_enabled():
+            code, _ = await _issue_verification_code(**issue)
+            resp["dev_reset_code"] = code
+        else:
+            # Sent after the response, so neither its content nor its timing reveals an account.
+            background.add_task(_issue_verification_code, **issue)
         v7_db.write_audit(
             action="password_reset_requested",
             actor_user_id=str(user["id"]),
@@ -678,9 +701,6 @@ async def forgot_password(
             target_id=str(user["id"]),
             ip_address=ip,
         )
-        resp["email_delivery"] = delivery
-        if _dev_return_codes_enabled():
-            resp["dev_reset_code"] = code
     return resp
 
 
@@ -728,7 +748,7 @@ async def reset_password(
         )
         raise HTTPException(status_code=400, detail="Incorrect reset code.")
 
-    new_hash = hash_password(new_pw)
+    new_hash = await asyncio.to_thread(hash_password, new_pw)
     now_iso = now.isoformat()
     with v7_db.connection(write=True) as conn:
         conn.execute("UPDATE email_verifications SET consumed_at = ? WHERE id = ?", (now_iso, record["id"]))
@@ -764,10 +784,10 @@ async def change_password(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     row = await v7_db.afetch_one("SELECT password_hash FROM users WHERE id = ?", (ctx.user_id,))
-    if not row or not verify_password(payload.current_password, str(row["password_hash"])):
+    if not row or not await asyncio.to_thread(verify_password, payload.current_password, str(row["password_hash"])):
         raise HTTPException(status_code=401, detail="Current password is incorrect.")
 
-    new_hash = hash_password(new_pw)
+    new_hash = await asyncio.to_thread(hash_password, new_pw)
     now = utc_now_iso()
     with v7_db.connection(write=True) as conn:
         conn.execute("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?", (new_hash, now, ctx.user_id))

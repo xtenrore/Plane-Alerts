@@ -6,6 +6,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
+import ipaddress
 import hmac
 import json
 import logging
@@ -297,18 +298,44 @@ class SlidingWindowRateLimiter:
 
 
 auth_rate_limiter = SlidingWindowRateLimiter()
+_PROXY_NETWORKS = tuple(
+    ipaddress.ip_network(net)
+    for net in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "::1/128", "fc00::/7", "fe80::/10")
+)
+
+
+def _parse_ip(raw: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(str(raw or "").strip())
+    except ValueError:
+        return None
+
+
+def _is_proxy_address(raw: str) -> bool:
+    """True for loopback and private peers: cloudflared, a container bridge or a LAN proxy."""
+    ip = _parse_ip(raw)
+    if ip is None:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    ip = mapped or ip
+    return any(ip.version == net.version and ip in net for net in _PROXY_NETWORKS)
 
 
 def client_ip(request: Request) -> str:
-    cf_ip = request.headers.get("cf-connecting-ip", "").strip()
-    if cf_ip:
-        return cf_ip[:64]
-    xff = request.headers.get("x-forwarded-for", "").strip()
-    if xff:
-        return xff.split(",")[0].strip()[:64]
-    if request.client and request.client.host:
-        return str(request.client.host)[:64]
-    return "unknown"
+    """Address of the real caller. Forwarding headers count only when a proxy sent them."""
+    peer = str(request.client.host) if request.client and request.client.host else ""
+    if _is_proxy_address(peer):
+        cf_ip = _parse_ip(request.headers.get("cf-connecting-ip", ""))
+        if cf_ip is not None:
+            return str(cf_ip)
+        hops = [ip for ip in (_parse_ip(h) for h in request.headers.get("x-forwarded-for", "").split(",")) if ip is not None]
+        # Each proxy appends the peer it saw, so the last public hop is the one nobody could forge.
+        for ip in reversed(hops):
+            if not _is_proxy_address(str(ip)):
+                return str(ip)
+        if hops:
+            return str(hops[0])
+    return peer[:64] or "unknown"
 
 
 def is_https_request(request: Request) -> bool:

@@ -122,6 +122,9 @@ async def pair_node_to_account(
     if not bool(v7_db.get_setting("community_relay_enabled", True)):
         raise HTTPException(status_code=503, detail="Community node relay is disabled.")
 
+    # A six-digit code lives for 15 minutes, so guessing has to be slow.
+    auth_rate_limiter.enforce(f"node_pair:{ctx.user_id}", limit=10, window_seconds=900)
+
     max_nodes = int(ctx.user.get("max_nodes_override") or v7_db.get_setting("max_nodes_per_user", 5) or 5)
     current_nodes = int(
         await v7_db.afetch_scalar("SELECT COUNT(*) FROM linked_nodes WHERE user_id = ?", (ctx.user_id,), 0) or 0
@@ -370,6 +373,11 @@ async def relay_websocket_endpoint(websocket: WebSocket) -> None:
         logger.debug("Relay websocket closed for node %s: %s", node_id, exc)
     finally:
         await relay_hub.detach(node_id, websocket)
+
+
+def _to_the_hour(value: Any) -> str | None:
+    text = str(value or "")
+    return f"{text[:13]}:00:00Z" if len(text) >= 13 else None
 
 
 @router.get("/leaderboard")

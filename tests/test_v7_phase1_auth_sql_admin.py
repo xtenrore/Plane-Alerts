@@ -612,7 +612,7 @@ def test_rate_limiting_code_lockout_lockdown_and_rbac_boundaries(v7_env):
 def test_main_app_mounts_v7_router(v7_env):
     from app.main import app as main_app
 
-    paths = {getattr(route, "path", "") for route in main_app.routes}
+    paths = set(main_app.openapi()["paths"])
     assert "/api/v7/auth/config" in paths
     assert "/api/v7/auth/register" in paths
     assert "/api/v7/auth/verify-email" in paths

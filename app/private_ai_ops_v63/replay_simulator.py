@@ -22,7 +22,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from app.intelligence.airport_arrival_v6 import evaluate_airport_arrival_v6
-from app.intelligence.airport_terminal_v47 import AirportGeometry, RunwayGeometry
+from app.intelligence.airport_terminal_v47 import AirportGeometry, RunwayEnd, RunwayGeometry
 from app.intelligence.terrain_visibility_v6 import (
     TerrainProfileData,
     TerrainProfilePoint,
@@ -153,7 +153,6 @@ def _evaluate_single_scenario(sc: ReplayScenario) -> dict[str, Any]:
             eta_seconds=90.0,
         )
         airport = AirportGeometry(
-            code="TEST",
             icao="TEST",
             iata="TST",
             name="Parallel Replay Airport",
@@ -162,13 +161,9 @@ def _evaluate_single_scenario(sc: ReplayScenario) -> dict[str, Any]:
             elevation_m=sc.observer_elevation_m,
             runways=(
                 RunwayGeometry(
-                    ident="18",
-                    threshold_lat=thr_lat,
-                    threshold_lon=thr_lon,
-                    end_lat=end_lat,
-                    end_lon=end_lon,
-                    heading_deg=heading_to_obs,
-                    length_m=3000.0,
+                    airport_icao="TEST",
+                    end_a=RunwayEnd("18", thr_lat, thr_lon, heading_to_obs),
+                    end_b=RunwayEnd("36", end_lat, end_lon, sc.approach_bearing_deg % 360.0),
                 ),
             ),
         )
@@ -188,7 +183,7 @@ def _evaluate_single_scenario(sc: ReplayScenario) -> dict[str, Any]:
             "passed": actual_notify == sc.expected_notify,
             "actual_notify": actual_notify,
             "expected_notify": sc.expected_notify,
-            "detail": f"state={res.state} suppress={res.suppress_alert} reason={res.reason}",
+            "detail": f"class={res.classification} suppress={res.suppress_alert} reason={res.reason_code}",
             "altitude_agl_m": alt_agl,
             "ground_speed_kts": spd_kts,
         }

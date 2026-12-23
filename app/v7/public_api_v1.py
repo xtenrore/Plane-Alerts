@@ -6,8 +6,11 @@ burst and daily allowances.
 """
 from __future__ import annotations
 
+import asyncio
 from collections import deque
+from dataclasses import asdict
 from datetime import datetime, timezone
+import logging
 import threading
 import time
 from typing import Any
@@ -22,6 +25,8 @@ from app.v7.db import v7_db
 from app.v7.rarity import infer_category
 from app.v7.security import client_ip
 from app.version import VERSION as APP_VERSION
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1", tags=["public-api-v1"])
 
@@ -44,6 +49,7 @@ class PublicIPRateLimiter:
         self._lock = threading.Lock()
         self._minute_hits: dict[str, deque[float]] = {}
         self._day_hits: dict[str, deque[float]] = {}
+        self._last_sweep = 0.0
 
     def reset(self) -> None:
         with self._lock:
@@ -54,10 +60,12 @@ class PublicIPRateLimiter:
         ts = time.time() if now is None else float(now)
         key = (ip or "unknown").strip()[:64]
         with self._lock:
-            if len(self._minute_hits) > 20_000:
-                self._minute_hits.clear()
-            if len(self._day_hits) > 20_000:
-                self._day_hits.clear()
+            if len(self._day_hits) > 20_000 and ts - self._last_sweep >= 60.0:
+                # Forget only addresses that have been idle; clearing everyone reset all quotas.
+                self._last_sweep = ts
+                for hits, window in ((self._minute_hits, 60.0), (self._day_hits, 86400.0)):
+                    for idle in [k for k, q in hits.items() if not q or q[-1] <= ts - window]:
+                        del hits[idle]
 
             mq = self._minute_hits.setdefault(key, deque())
             dq = self._day_hits.setdefault(key, deque())
@@ -112,7 +120,7 @@ public_rate_limiter = PublicIPRateLimiter()
 
 
 def enforce_public_rate_limit(request: Request, response: Response) -> dict[str, Any]:
-    ip = (request.headers.get("cf-connecting-ip") or "").strip() or client_ip(request)
+    ip = client_ip(request)
     status_info = public_rate_limiter.check_and_consume(ip)
     headers = {
         "X-RateLimit-Limit-Minute": str(status_info["limit_minute"]),
@@ -213,10 +221,10 @@ async def public_api_overhead(
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     try:
-        from app.intelligence.next60_engine_v61 import _adsb_cache
+        from app.intelligence.next60_engine_v61 import recent_live_aircraft
 
-        for _, acs in list(_adsb_cache.values()):
-            for ac in acs or []:
+        for acs in (recent_live_aircraft(),):
+            for ac in acs:
                 icao = str(getattr(ac, "icao24", "") or "").strip().upper()
                 if not icao or icao in seen:
                     continue
@@ -258,6 +266,49 @@ async def public_api_overhead(
     }
 
 
+_FORECAST_TTL_S = 30.0
+_FORECAST_CACHE_MAX = 256
+_forecasts: dict[tuple[float, float, float], tuple[float, asyncio.Task[list[dict[str, Any]]]]] = {}
+_forecast_slots = asyncio.Semaphore(2)
+
+
+async def _compute_forecast(lat: float, lon: float, radius_km: float, now: datetime) -> list[dict[str, Any]]:
+    from app.intelligence.next60_engine_v61 import build_next60_engine_docs_for_location
+
+    async with _forecast_slots:
+        try:
+            return await asyncio.wait_for(
+                build_next60_engine_docs_for_location(
+                    ulat=lat,
+                    ulon=lon,
+                    radius=radius_km,
+                    prefs={"selected_categories": ["All Aircraft"], "custom_aircraft": [], "disabled_types": []},
+                    now=now,
+                ),
+                timeout=20.0,
+            )
+        except Exception:
+            logger.warning("public_next60_failed", exc_info=True)
+            return []
+
+
+async def _shared_forecast(lat: float, lon: float, radius_km: float, now: datetime) -> list[dict[str, Any]]:
+    """One forecast per place for 30 seconds, however many callers ask, and two at a time overall."""
+    key = (round(lat, 3), round(lon, 3), round(radius_km, 1))
+    clock = time.monotonic()
+    loop = asyncio.get_running_loop()
+    entry = _forecasts.get(key)
+    if entry is None or entry[0] <= clock or entry[1].get_loop() is not loop:
+        for stale in [k for k, v in _forecasts.items() if v[0] <= clock and v[1].done()]:
+            del _forecasts[stale]
+        if len(_forecasts) >= _FORECAST_CACHE_MAX:
+            raise HTTPException(status_code=503, detail="Too many forecasts are running. Try again shortly.", headers={"Retry-After": "10"})
+        entry = (clock + _FORECAST_TTL_S, loop.create_task(_compute_forecast(lat, lon, radius_km, now)))
+        _forecasts[key] = entry
+    # A caller that hangs up must not cancel the work the others are waiting for.
+    return await asyncio.shield(entry[1])
+
+
 @router.get("/next60")
 async def public_api_next60(
     lat: float = Query(..., ge=-90.0, le=90.0),
@@ -266,19 +317,7 @@ async def public_api_next60(
     _rl: dict[str, Any] = Depends(enforce_public_rate_limit),
 ) -> dict[str, Any]:
     now = datetime.now(timezone.utc)
-    docs: list[dict[str, Any]] = []
-    try:
-        from app.intelligence.next60_engine_v61 import build_next60_engine_docs_for_location
-
-        docs = await build_next60_engine_docs_for_location(
-            ulat=lat,
-            ulon=lon,
-            radius=radius_km,
-            prefs={"selected_categories": ["All Aircraft"], "custom_aircraft": [], "disabled_types": []},
-            now=now,
-        )
-    except Exception:
-        docs = []
+    docs = await _shared_forecast(lat, lon, radius_km, now)
 
     rows = []
     for doc in docs:
@@ -344,6 +383,24 @@ async def public_api_aircraft(
     }
 
 
+async def _lookup_route(callsign: str) -> dict[str, Any] | None:
+    """Route of a flight that is in the air near a watched place, or one looked up recently."""
+    from app.intelligence.next60_engine_v61 import recent_live_aircraft
+    from app.intelligence.route_history import route_history_service
+
+    live = next(
+        (ac for ac in recent_live_aircraft() if str(getattr(ac, "callsign", "") or "").strip().upper() == callsign), None
+    )
+    info = await route_history_service.resolve_route(live) if live is not None else route_history_service.cached_route(callsign)
+    if info is None or (info.origin is None and info.destination is None):
+        return None
+    return {
+        "origin": asdict(info.origin) if info.origin else None,
+        "destination": asdict(info.destination) if info.destination else None,
+        "plausible": info.plausible,
+    }
+
+
 @router.get("/routes/{callsign}")
 async def public_api_route(
     callsign: str,
@@ -354,11 +411,9 @@ async def public_api_route(
         raise HTTPException(status_code=400, detail="Callsign is required.")
     route_info: dict[str, Any] | None = None
     try:
-        from app.intelligence.route_oracle_client import lookup_route_oracle
-
-        route_info = await lookup_route_oracle(clean)
+        route_info = await asyncio.wait_for(_lookup_route(clean), timeout=6.0)
     except Exception:
-        route_info = None
+        logger.warning("public_route_lookup_failed callsign=%s", clean, exc_info=True)
     return {
         "callsign": clean,
         "found": bool(route_info),

@@ -362,7 +362,7 @@ def test_public_api_v1_generous_rate_limits_and_endpoints(tmp_path: Path, monkey
 
     app = FastAPI()
     app.include_router(public_v1_router)
-    client = TestClient(app)
+    client = TestClient(app, client=("127.0.0.1", 50000))  # the tunnel daemon is the peer
 
     r1 = client.get("/api/v1/health", headers={"CF-Connecting-IP": "203.0.113.10"})
     assert r1.status_code == 200
