@@ -4,11 +4,17 @@ Plane Alerts is an aircraft spotting alert platform you can use via **either the
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v8.3.0**
+**Current code version: Plane Alerts v8.4.0**
 
 **Current prediction version: `7.0`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Telegram Bot: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v8.4.0 — Prediction Lab Fixes: `/next60` Shadow Link Guard, Route-Guard Backoff & Audit Timeout Hardening
+
+- **Fixes Cross-Continent `/next60` `adsb.fi` Links (`app/bot/next60.py`, `tests/test_v84_prediction_lab_fixes.py`):** Suppresses `?find_callsign=` links on shadow/historical `/next60` rows lacking an exact `icao24`, preventing callsign collisions from sending observers to unrelated aircraft in other continents.
+- **Reduces `adsb.lol` Cooldown Churn & Audit Timeouts (`app/intelligence/route_guard.py`, `app/prediction_lab_audit.py`):** Raises `adsb.lol` / `adsb.lol-single` `429`/`201 empty_body` cooldown backoff from `180 s` to `600 s`, and raises `audit_work` timeout from `3.0 s` to `10.0 s` to prevent `kind=outcome TimeoutError` during SQLite flushes.
+- See [release notes](docs/releases/v8.4.0.md).
 
 ## v8.3.0 — Eliminate False v7 `delivery_failure` Storms & Harden Telemetry Timeouts
 

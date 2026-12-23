@@ -13,7 +13,7 @@ from app import prediction_lab_files_v55
 def test_audit_queue_is_bounded_and_optional():
     work = prediction_lab_audit.audit_work
     assert work.max_pending <= 64
-    assert work.timeout <= 3.0
+    assert work.timeout <= 10.0
     assert work.semaphore is not None
 
 

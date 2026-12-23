@@ -49,10 +49,8 @@ def test_history_shadow_without_icao_still_has_adsb_fi_callsign_target():
     assert "THY1VP" in text
     assert markup is not None
     row = markup.inline_keyboard[0]
-    assert len(row) == 2
-    assert row[0].text == "adsb.fi · THY1VP"
-    assert row[0].url == "https://globe.adsb.fi/?find_callsign=THY1VP"
-    assert row[1].text == "More Info · THY1VP"
+    assert len(row) == 1
+    assert row[0].text == "More Info · THY1VP"
 
 
 def test_more_info_contains_deterministic_forecast_fields():

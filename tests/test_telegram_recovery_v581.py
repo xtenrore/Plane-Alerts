@@ -53,7 +53,7 @@ def make_update(doc, query_id="detail-query"):
     "identity, expected_url",
     [
         ({"callsign": "THY123", "aircraft_icao24": "4bb0e6"}, "https://globe.adsb.fi/?icao=4bb0e6"),
-        ({"callsign": "THY123", "source": "history"}, "https://globe.adsb.fi/?find_callsign=THY123"),
+        ({"callsign": "THY123", "source": "history"}, None),
         ({"callsign": "4BB0E6", "aircraft_icao24": "4bb0e6"}, "https://globe.adsb.fi/?icao=4bb0e6"),
         ({"aircraft_icao24": "invalid"}, None),
     ],
