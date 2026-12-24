@@ -19,6 +19,9 @@ logger = logging.getLogger(__name__)
 DEFAULT_FROM_DOMAIN = "mail.xtenrore.com"
 DEFAULT_SUMMARY_FROM = f"planealerts-summary@{DEFAULT_FROM_DOMAIN}"
 DEFAULT_AUTH_FROM = f"noreply@{DEFAULT_FROM_DOMAIN}"
+# Fixed on purpose: a saved sender must never decide where an API key is sent.
+RESEND_ENDPOINT = "https://api.resend.com/emails"
+BREVO_ENDPOINT = "https://api.brevo.com/v3/smtp/email"
 _DEFAULT_RESEND_SECRET_PATHS = (
     Path("/home/Plane Alerts/.secrets/resend_api_key"),
     Path.home() / ".secrets" / "resend_api_key",
@@ -88,7 +91,7 @@ class ResendAPIProvider:
         provider_id: str | None = None,
         provider_name: str = "Resend",
     ) -> EmailSendResult:
-        api_key = str(secrets.get("api_key") or "").strip() or load_fallback_resend_api_key()
+        api_key = str(secrets.get("api_key") or "").strip()
         if not api_key:
             return EmailSendResult(
                 ok=False,
@@ -98,7 +101,6 @@ class ResendAPIProvider:
                 error="Resend API key is not configured.",
             )
 
-        endpoint = str(config.get("endpoint") or "https://api.resend.com/emails").strip()
         from_header = f"{msg.from_name} <{msg.from_email}>" if msg.from_name else msg.from_email
         body: dict[str, Any] = {
             "from": from_header,
@@ -122,7 +124,7 @@ class ResendAPIProvider:
 
         try:
             async with httpx.AsyncClient(**kwargs) as client:
-                resp = await client.post(endpoint, json=body, headers=headers)
+                resp = await client.post(RESEND_ENDPOINT, json=body, headers=headers)
         except Exception as exc:
             return EmailSendResult(
                 ok=False,
@@ -190,7 +192,6 @@ class BrevoAPIProvider:
                 error="Brevo API key is not configured.",
             )
 
-        endpoint = str(config.get("endpoint") or "https://api.brevo.com/v3/smtp/email").strip()
         body: dict[str, Any] = {
             "sender": {"name": msg.from_name or "Plane Alerts", "email": msg.from_email},
             "to": [{"email": msg.to}],
@@ -207,7 +208,7 @@ class BrevoAPIProvider:
         try:
             async with httpx.AsyncClient(**kwargs) as client:
                 resp = await client.post(
-                    endpoint,
+                    BREVO_ENDPOINT,
                     json=body,
                     headers={"api-key": api_key, "Content-Type": "application/json", "Accept": "application/json"},
                 )

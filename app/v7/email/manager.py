@@ -196,6 +196,9 @@ class EmailManager:
             except Exception:
                 cfg = {}
             sec = self._decrypt_provider_secrets(row)
+            if row["provider_type"] == "resend" and not row.get("owner_user_id") and not sec.get("api_key"):
+                # The server's own key is only for the server's own senders, never for one a user added.
+                sec = {**sec, "api_key": load_fallback_resend_api_key()}
 
             # Respect provider's configured sender unless msg explicitly overrides for auth/summary
             effective_from = msg.from_email
