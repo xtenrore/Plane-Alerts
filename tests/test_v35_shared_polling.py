@@ -50,7 +50,7 @@ def test_nearby_users_share_one_region_even_across_legacy_geohashes():
 
 def test_distant_users_are_split_into_safe_provider_regions():
     users = [
-        _user(1, 41.0082, 28.9784),  # Istanbul
+        _user(1, 41.9028, 12.4964),  # Rome
         _user(2, 51.5074, -0.1278),  # London
     ]
 

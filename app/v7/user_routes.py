@@ -542,8 +542,15 @@ async def get_my_next60(
         except Exception:
             return []
 
-    raw_engine, raw_live = await asyncio.gather(_fetch_engine(), _fetch_live(), return_exceptions=True)
-    engine_docs = raw_engine if isinstance(raw_engine, list) else []
+    from app.bot.next60 import flights_not_coming, without_flights_not_coming
+
+    raw_engine, raw_live, raw_not_coming = await asyncio.gather(
+        _fetch_engine(), _fetch_live(), flights_not_coming(synth_uid, now), return_exceptions=True
+    )
+    engine_docs = without_flights_not_coming(
+        raw_engine if isinstance(raw_engine, list) else [],
+        raw_not_coming if isinstance(raw_not_coming, set) else set(),
+    )
     live_docs = raw_live if isinstance(raw_live, list) else []
 
     merged: dict[str, dict[str, Any]] = {}

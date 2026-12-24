@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from app.storage_metrics_v48 import storage_metrics
+from app.task_shutdown import stop_tasks
 
 logger = logging.getLogger(__name__)
 
@@ -522,12 +523,7 @@ class StorageRuntimeV48:
 
     async def close(self) -> None:
         self._closed = True
-        tasks = [task for task in (self._refresh_task, self._flush_task) if task is not None]
-        for task in tasks:
-            if not task.done():
-                task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        await stop_tasks((self._refresh_task, self._flush_task))
         self._refresh_task = None
         self._flush_task = None
 

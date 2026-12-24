@@ -379,10 +379,11 @@ class RouteOracleClient:
             self._inflight[key] = inflight
 
         if not inflight.task.done() and inline_wait_s > 0.0:
-            try:
-                await asyncio.wait_for(asyncio.shield(inflight.task), timeout=min(inline_wait_s, timeout_s))
-            except (asyncio.TimeoutError, asyncio.CancelledError):
-                pass
+            # asyncio.wait() leaves the search running on timeout and never raises its
+            # outcome here, so a CancelledError can only mean that our caller is being
+            # stopped. It must propagate: swallowing it kept the monitor loop alive
+            # after shutdown until systemd killed the process.
+            await asyncio.wait({inflight.task}, timeout=min(inline_wait_s, timeout_s))
 
         if inflight.task.done():
             self._inflight.pop(key, None)

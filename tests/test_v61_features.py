@@ -312,7 +312,8 @@ def test_next60_seasonal_and_wind_runway_route_learning(tmp_path: Path, monkeypa
     assert len(docs) == 1
     assert docs[0]["callsign"] == "THY401"
     assert docs[0]["source"] == "seasonal_pattern"
-    assert docs[0]["confidence"] == "High"
+    # Since 8.6.0 a row based only on the usual time never claims high confidence.
+    assert docs[0]["confidence"] == "Medium"
     assert "N-wind corridor" in docs[0]["source_detail"]
 
 

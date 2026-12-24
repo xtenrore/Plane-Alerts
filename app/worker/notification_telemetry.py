@@ -20,6 +20,7 @@ from app.notification_volume_v563 import (
     notification_history_collection,
     retention_deadline,
 )
+from app.task_shutdown import stop_tasks
 
 logger = logging.getLogger(__name__)
 
@@ -236,8 +237,6 @@ def snapshot() -> dict[str, int]:
 
 async def close() -> None:
     global _worker
-    if _worker is not None and not _worker.done():
-        _worker.cancel()
-        await asyncio.gather(_worker, return_exceptions=True)
+    await stop_tasks((_worker,))
     _worker = None
     await close_notification_volume()

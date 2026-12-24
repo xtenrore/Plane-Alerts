@@ -106,7 +106,7 @@ const GUIDES: GuideDefinition[] = [
     steps: [
       {
         title: "Ensure HTTPS connection",
-        detail: "Open Plane Alerts via https://planealerts.xtenrore.com (or pair your local LAN Pi to our cloud relay with zero port forwarding).",
+        detail: "Open Plane Alerts via https://planealerts.xtenrore.com (or pair your own Raspberry Pi with it).",
       },
       {
         title: "Tap the browser menu -> Add page to Home screen",
@@ -193,7 +193,7 @@ export function PushGuideModal({
       open={open}
       onClose={onClose}
       title="Guide me through — Native Push Setup"
-      subtitle="Pick your browser below to get native Android, iPhone, or Desktop notifications with zero Telegram required."
+      subtitle="Pick your browser below to get native Android, iPhone, or desktop notifications."
     >
       {/* Live browser readiness status */}
       <div className="mb-5 flex flex-wrap items-center gap-2 rounded-xl border border-[#1e2d45] bg-[#09101f] p-3">

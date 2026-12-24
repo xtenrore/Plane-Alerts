@@ -87,8 +87,8 @@ def test_profile_aircraft_filter_crud_and_catalog_api(tmp_path: Path, monkeypatc
             headers=headers,
             json={
                 "name": "Istanbul Roof",
-                "latitude": 41.0082,
-                "longitude": 28.9784,
+                "latitude": 51.5007,
+                "longitude": -0.1246,
                 "radius_km": 20.0,
                 "min_alt_ft": 1000,
                 "max_alt_ft": 38000,

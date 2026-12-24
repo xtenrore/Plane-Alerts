@@ -260,7 +260,7 @@ def test_user_profiles_crud_and_summary_preview_api(phase3_env):
 
     p1 = owner.post(
         "/api/v7/me/profiles",
-        json={"name": "Home Roof", "latitude": 41.01, "longitude": 28.97, "radius_km": 20.0},
+        json={"name": "Home Roof", "latitude": 41.9, "longitude": 12.5, "radius_km": 20.0},
         headers=_csrf_headers(owner),
     )
     assert p1.status_code == 201

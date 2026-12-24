@@ -31,7 +31,7 @@ from app.intelligence.terrain_visibility_v6 import (
 
 # Diverse global real-world observer anchors (name, lat, lon, elevation_m)
 REAL_WORLD_LOCATIONS: tuple[tuple[str, float, float, float], ...] = (
-    ("Istanbul", 41.0422, 28.9861, 85.0),
+    ("Istanbul", 41.2753, 28.7519, 99.0),
     ("London", 51.4700, -0.4543, 25.0),
     ("Frankfurt", 50.0379, 8.5622, 111.0),
     ("Zurich", 47.4647, 8.5492, 432.0),
@@ -50,8 +50,8 @@ class ReplayScenario:
 
     scenario_kind: str  # "airport_arrival" | "terrain_los" | "pass_geometry"
     expected_notify: bool
-    observer_lat: float = 41.0422
-    observer_lon: float = 28.9861
+    observer_lat: float = 0.0
+    observer_lon: float = 0.0
     observer_elevation_m: float = 85.0
     radius_km: float = 15.0
     # Relative geometry (preserved in parallel across random locations/azimuths)
@@ -242,8 +242,8 @@ def scenario_from_candidate(candidate: dict[str, Any]) -> ReplayScenario:
         return ReplayScenario(
             scenario_kind=str(explicit.get("scenario_kind") or "pass_geometry"),
             expected_notify=bool(explicit.get("expected_notify", True)),
-            observer_lat=float(explicit.get("observer_lat", 41.0422)),
-            observer_lon=float(explicit.get("observer_lon", 28.9861)),
+            observer_lat=float(explicit.get("observer_lat", 0.0)),
+            observer_lon=float(explicit.get("observer_lon", 0.0)),
             observer_elevation_m=float(explicit.get("observer_elevation_m", 85.0)),
             radius_km=float(explicit.get("radius_km", 15.0)),
             initial_distance_km=float(explicit.get("initial_distance_km", 10.0)),

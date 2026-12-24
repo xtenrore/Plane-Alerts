@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import logging
 import math
 import re
 import statistics
@@ -23,6 +24,8 @@ from app.bot.flight_links import adsb_fi_url
 from app.database import get_db, users_col
 from app.prediction_lab_files_v55 import append_evidence
 from app.worker.optional_work import OptionalCache
+
+logger = logging.getLogger(__name__)
 
 MAX_ROWS = 30
 MAX_HISTORY_ROUTES = 3000
@@ -340,24 +343,68 @@ async def _live_docs(user_id: int, now: datetime) -> list[dict[str, Any]]:
     return docs
 
 
-async def _engine_v61_docs(user_id: int, now: datetime) -> list[dict[str, Any]]:
+_NOT_COMING_STATES = ("Passed", "Moving away", "Turning away", "Will not approach")
+
+
+async def flights_not_coming(user_id: int, now: datetime) -> set[str]:
+    """Flights the live monitor is watching right now and says will not pass.
+
+    A usual-time row must not contradict what the aircraft is actually doing, so callers remove
+    these flights from everything except live rows.
+    """
+    cursor = get_db()["approach_states"].find(
+        {
+            "user_id": user_id,
+            "candidate_state": {"$in": list(_NOT_COMING_STATES)},
+            "prediction_at": {"$gte": now - timedelta(seconds=LIVE_STATE_MAX_AGE_S)},
+        },
+        {"_id": 0, "aircraft_icao24": 1, "route_callsign": 1},
+    ).limit(500)
+    out: set[str] = set()
+    async for state in cursor:
+        for value in (state.get("aircraft_icao24"), state.get("route_callsign")):
+            if value:
+                out.add(str(value).strip().upper())
+    return out
+
+
+def without_flights_not_coming(docs: list[dict[str, Any]], not_coming: set[str]) -> list[dict[str, Any]]:
+    return [
+        doc
+        for doc in docs
+        if not ({str(doc.get("callsign") or "").strip().upper(), str(doc.get("aircraft_icao24") or "").strip().upper()} & not_coming)
+    ]
+
+
+async def _engine_v61_docs(user_id: int, now: datetime) -> list[dict[str, Any]] | None:
+    """Forecast rows, or ``None`` when the engine itself failed."""
     try:
         from app.intelligence.next60_engine_v61 import build_next60_engine_docs
 
         return await build_next60_engine_docs(user_id, now)
     except Exception:
-        return []
+        logger.warning("next60_engine_failed", exc_info=True)
+        return None
 
 
 async def build_next60_docs(user_id: int, now: datetime) -> list[dict[str, Any]]:
-    raw_history, raw_engine_v61, raw_live = await asyncio.gather(
-        _history_docs(user_id, now),
+    raw_engine_v61, raw_live, raw_not_coming = await asyncio.gather(
         _engine_v61_docs(user_id, now),
         _live_docs(user_id, now),
+        flights_not_coming(user_id, now),
         return_exceptions=True,
     )
-    history = raw_history if isinstance(raw_history, list) else []
-    engine_v61 = raw_engine_v61 if isinstance(raw_engine_v61, list) else []
+    history: list[dict[str, Any]] = []
+    if not isinstance(raw_engine_v61, list):
+        # The engine reads the same route history and rates every row, so the simple history
+        # layer only stands in when the engine is unavailable.
+        try:
+            history = await _history_docs(user_id, now)
+        except Exception:
+            logger.warning("next60_history_failed", exc_info=True)
+    not_coming = raw_not_coming if isinstance(raw_not_coming, set) else set()
+    history = without_flights_not_coming(history, not_coming)
+    engine_v61 = without_flights_not_coming(raw_engine_v61 if isinstance(raw_engine_v61, list) else [], not_coming)
     live = raw_live if isinstance(raw_live, list) else []
     merged: dict[str, dict[str, Any]] = {}
     anonymous = 0

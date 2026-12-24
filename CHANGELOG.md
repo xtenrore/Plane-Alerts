@@ -2,6 +2,13 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v8.6.0 — Believable Next 60, Better Arrival Times & Clean Restarts
+
+- **Next 60 Lists Flights That Really Come (`app/intelligence/pass_likelihood.py`, `app/intelligence/next60_engine_v61.py`, `app/bot/next60.py`, `app/route_oracle/oracle_engine.py`):** Rows are rated by how often a flight came and by what similar flights did in the last three hours. Flights that already passed, fly away or are too far to arrive are removed. On recorded traffic 63% of listed flights came within the hour, up from 18%, with more real passes listed.
+- **Better Arrival Times for Climbing and Descending Aircraft (`app/intelligence/trajectory.py`, `app/intelligence/midpoint_scale_v53.py`):** The projection follows how real speed changes with height. The middle error drops by about a quarter from 2 to 7 minutes out.
+- **Clean Restarts (`app/task_shutdown.py`, `app/main.py`, `app/intelligence/route_oracle_client_v68.py`):** A stop signal during a route check is no longer lost, so the server stops in seconds instead of being killed after 90.
+- **Privacy and Wording (`app/v7/public_api_v1.py`, `frontend/`):** Coordinate examples are `0, 0`, and the web interface drops technical sales text. Details: `docs/releases/v8.6.0.md`.
+
 ## v8.5.0 — Alert Reliability, Account Privacy & Patched Dependencies
 
 - **One Bad Profile No Longer Stops Everyone's Alerts (`app/v7/profile_rules.py`, `app/v7/live_bridge.py`, `app/v7/user_routes.py`):** Malformed profile `rules` are refused with `422`, and a stored bad row skips only that user. A failed database read keeps the last good user list.

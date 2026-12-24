@@ -52,6 +52,7 @@ from app.photography.telegram import register_photography_handlers
 from app.sentinel_network import EUROPE_SENTINELS, run_sentinel_network
 from app.storage_metrics_v48 import storage_metrics
 from app.storage_runtime_v48 import storage_runtime
+from app.task_shutdown import stop_tasks
 from app.telemetry_v67 import community_telemetry, telemetry_heartbeat_loop
 from app.worker.monitor import get_cycle_stats, init_services
 from app.worker.v36 import run_monitor_cycle_v36 as run_monitor_cycle
@@ -232,17 +233,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         except Exception as exc:
             logger.warning("Error stopping Telegram app: %s", exc)
 
-    for task in (monitor_task, sentinel_task, db_reconnect_task, ai_ops_scheduler_task, telemetry_task, daily_summary_task, relay_client_task):
-        if task and not task.done():
-            task.cancel()
-    for task in (monitor_task, sentinel_task, db_reconnect_task, ai_ops_scheduler_task, telemetry_task, daily_summary_task, relay_client_task):
-        if task:
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                logger.exception("Background task failed during shutdown")
+    await stop_tasks(
+        (monitor_task, sentinel_task, db_reconnect_task, ai_ops_scheduler_task, telemetry_task, daily_summary_task, relay_client_task)
+    )
 
     await community_telemetry.close()
 

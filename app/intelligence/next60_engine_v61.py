@@ -39,6 +39,14 @@ from app.storage_protocol_v61 import STANDARD_PASS_RETENTION_DAYS
 from app.intelligence.route_point_index import route_point_index
 from app.worker.geo import haversine, km_to_nautical_miles
 from .airport_repository import airport_repository
+from .pass_likelihood import (
+    MIN_LINE_PROBABILITY,
+    PassHistory,
+    PassLikelihood,
+    confidence_label,
+    learned_confidence_label,
+    straight_track_probability,
+)
 from .route_history import normalize_flight_key, route_history_service
 from .trajectory import bearing_deg
 
@@ -337,10 +345,12 @@ def build_seasonal_learned_docs(
     now: datetime,
     active_wind_regime: str = "CALM",
     max_horizon_s: float = 3600.0,
+    radius_km: float | None = None,
 ) -> list[dict[str, Any]]:
     """Produce season-, runway-wind-, and recency-weighted 0–60 min schedule forecasts."""
     current_season = iata_season(now)
     current_weekday = now.weekday()
+    history = PassHistory(passes, now=now, radius_km=radius_km)
     by_callsign: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in passes:
         cs = str(row.get("callsign") or "").strip().upper()
@@ -349,6 +359,8 @@ def build_seasonal_learned_docs(
 
     docs: list[dict[str, Any]] = []
     for callsign, items in by_callsign.items():
+        if history.already_flown(callsign):
+            continue  # today's flight has been and gone
         weighted_sod: list[tuple[float, float]] = []
         distances: list[float] = []
         distinct_days: set[str] = set()
@@ -389,10 +401,11 @@ def build_seasonal_learned_docs(
             distances.append(float(item["closest_km"]))
             ac_type = ac_type or str(item.get("aircraft_type") or "")
 
-        total_support = sum(w for _, w in weighted_sod)
-        # Require either >=2 historical days OR strong recent same-weekday/same-season support
-        if len(distinct_days) < 2 and total_support < 0.95:
-            continue
+        if len(distinct_days) < 2:
+            continue  # one sighting is not a schedule
+
+        if radius_km is not None and statistics.median(distances) > radius_km:
+            continue  # it usually stays just outside the circle
 
         pred_sod, spread_s = _circular_weighted_sod(weighted_sod)
         if spread_s > 2700.0 and len(distinct_days) < 3:
@@ -412,15 +425,12 @@ def build_seasonal_learned_docs(
         if best_cpa is None or best_horizon is None:
             continue
 
-        conf = "Low"
-        if best_horizon <= 1800.0:
-            if len(distinct_days) >= 3 and spread_s <= 600.0:
-                conf = "High"
-            elif len(distinct_days) >= 2 and spread_s <= 1200.0:
-                conf = "Medium"
+        likelihood = history.likelihood(callsign, pred_sod)
+        if not likelihood.worth_showing:
+            continue
 
         half_window = max(600.0, min(1800.0, spread_s + 300.0))
-        detail = f"Learned {current_season} pattern · {len(distinct_days)}d history"
+        detail = f"Usual time · passed on {likelihood.days_passed} of {likelihood.days_covered} recorded days"
         if wind_matches:
             detail += f" · {active_wind_regime}-wind corridor"
         docs.append({
@@ -433,7 +443,8 @@ def build_seasonal_learned_docs(
             "predicted_closest_km": round(float(statistics.median(distances)), 2),
             "historical_days": len(distinct_days),
             "historical_time_spread_s": round(spread_s, 1),
-            "confidence": conf,
+            "confidence": learned_confidence_label(likelihood.probability),
+            "pass_probability": round(likelihood.probability, 2),
             "source": "seasonal_pattern",
             "source_detail": detail,
         })
@@ -492,6 +503,62 @@ def _matches_user_watch(ac_type: str, watched_prefixes: set[str]) -> bool:
     return any(code.startswith(p) for p in watched_prefixes)
 
 
+def _learned_likelihood(history: PassHistory | None, callsign: str, now: datetime, eta_s: float) -> PassLikelihood | None:
+    if history is None or not callsign:
+        return None
+    at = now + timedelta(seconds=eta_s)
+    return history.likelihood(callsign, at.hour * 3600.0 + at.minute * 60.0 + at.second)
+
+
+def reconcile_schedule_with_live(
+    docs: list[dict[str, Any]],
+    live_traffic: list[Any],
+    *,
+    observer_lat: float,
+    observer_lon: float,
+    turned_away: set[str],
+    max_horizon_s: float = 3600.0,
+) -> list[dict[str, Any]]:
+    """Correct usual-time rows with what the same flight is doing right now.
+
+    A flight that is in the air and heading elsewhere is dropped, and one that is still too far
+    away to arrive at its usual time gets the earliest time it could really be here.
+    """
+    airborne = {}
+    for ac in live_traffic:
+        cs = normalize_flight_key(getattr(ac, "callsign", ""))
+        speed = float(getattr(ac, "ground_speed", None) or getattr(ac, "ground_speed_kts", None) or 0.0)
+        if cs and getattr(ac, "has_position", False) and speed >= 110.0:
+            airborne[cs] = (ac, speed)
+    out: list[dict[str, Any]] = []
+    for doc in docs:
+        cs = str(doc.get("callsign") or "")
+        if cs in turned_away:
+            continue
+        entry = airborne.get(cs)
+        if entry is None:
+            out.append(doc)
+            continue
+        ac, speed = entry
+        distance = haversine(observer_lat, observer_lon, float(ac.latitude), float(ac.longitude))
+        heading = getattr(ac, "heading", None)
+        if heading is not None:
+            to_observer = bearing_deg(float(ac.latitude), float(ac.longitude), observer_lat, observer_lon)
+            if abs((float(heading) - to_observer + 180.0) % 360.0 - 180.0) > 90.0:
+                continue
+        closest = float(doc.get("predicted_closest_km") or 0.0)
+        earliest_s = max(0.0, distance - closest) / (speed * 0.514444 / 1000.0)
+        shift_s = earliest_s - float(doc["prediction_horizon_s"])
+        if shift_s > 0.0:
+            if earliest_s > max_horizon_s:
+                continue
+            doc = {**doc, "prediction_horizon_s": round(earliest_s, 1)}
+            for field in ("predicted_cpa_at", "window_start", "window_end"):
+                doc[field] = doc[field] + timedelta(seconds=shift_s)
+        out.append({**doc, "aircraft_icao24": str(getattr(ac, "icao24", "") or "").lower()})
+    return out
+
+
 async def build_departure_and_arrival_docs(
     *,
     observer_lat: float,
@@ -500,8 +567,13 @@ async def build_departure_and_arrival_docs(
     now: datetime,
     known_pass_callsigns: dict[str, float],
     watched_prefixes: set[str],
+    history: PassHistory | None = None,
+    turned_away: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Discover upcoming passes from ground/taxiing departures at nearby airports & far-out arrivals."""
+    """Discover upcoming passes from ground/taxiing departures at nearby airports & far-out arrivals.
+
+    ``turned_away`` is filled with flights the route history expects to turn off before the observer.
+    """
     nearby_airports = airport_repository.nearby_runway_airports(
         observer_lat,
         observer_lon,
@@ -560,8 +632,19 @@ async def build_departure_and_arrival_docs(
                 dep_airport = (ap, is_ground, d_ap)
                 break
 
+        if cs and history is not None and history.already_flown(cs):
+            continue  # it has passed the observer and is now on its way elsewhere
+
+        bearing_gap = (
+            abs((float(hdg) - bearing_deg(ac_lat, ac_lon, observer_lat, observer_lon) + 180.0) % 360.0 - 180.0)
+            if hdg is not None
+            else None
+        )
+
         if dep_airport is not None and cs:
             ap, is_ground, _ = dep_airport
+            if not is_ground and bearing_gap is not None and bearing_gap > 90.0:
+                continue  # climbing out in the other direction
             ap_code = ap.iata_code or ap.gps_code or ap.ident
             hist_cpa = known_pass_callsigns.get(cs)
             est_cpa_km: float | None = hist_cpa
@@ -590,6 +673,9 @@ async def build_departure_and_arrival_docs(
                 climb_speed_kms = max(0.16, (gs_kt * 0.514444 / 1000.0) if not is_ground else 0.19)
                 taxi_roll_s = (540.0 if gs_kt < 8.0 else 300.0) if is_ground else 0.0
                 eta_s = taxi_roll_s + (dist_obs_km / climb_speed_kms)
+                learned = _learned_likelihood(history, cs, now, eta_s) if hist_cpa is not None else None
+                if learned is not None and not learned.worth_showing:
+                    continue
                 if 180.0 <= eta_s <= 3600.0:
                     cpa_at = now + timedelta(seconds=eta_s)
                     detail = f"Departing {ap_code}" + (f" → {dest_label}" if dest_label else "") + (" (taxi/ground)" if is_ground else " (initial climb)")
@@ -602,33 +688,37 @@ async def build_departure_and_arrival_docs(
                         "window_end": cpa_at + timedelta(minutes=6),
                         "prediction_horizon_s": round(eta_s, 1),
                         "predicted_closest_km": round(est_cpa_km, 2),
-                        "confidence": "Medium" if hist_cpa is not None else "Low",
+                        "confidence": learned_confidence_label(learned.probability) if learned is not None else "Low",
                         "stage": "departing",
                         "source": "departure",
                         "source_detail": detail,
                     })
                 continue
 
-        # Layer C: Far-out airborne regional arrivals / overflights (35–380 km out, 12–60 min ETA)
+        # Layer C: Far-out airborne regional arrivals / overflights (35–380 km out)
         if 35.0 <= dist_obs_km <= 380.0 and gs_kt >= 160.0 and hdg is not None:
-            brg_to_obs = bearing_deg(ac_lat, ac_lon, observer_lat, observer_lon)
-            angle_diff = abs((float(hdg) - brg_to_obs + 180.0) % 360.0 - 180.0)
+            angle_diff = float(bearing_gap)
             if angle_diff >= 45.0:
                 continue
             xt_km = dist_obs_km * math.sin(math.radians(angle_diff))
             along_km = dist_obs_km * math.cos(math.radians(angle_diff))
             hist_cpa = known_pass_callsigns.get(cs) if cs else None
-            # Only let historical CPA refine cross-track when live track is already
-            # reasonably aligned (<= 2.5 * corridor_limit_km), preventing 243 km
-            # off-track reroutes from turning into 2 km false positives!
-            if hist_cpa is not None and xt_km <= max(35.0, corridor_limit_km * 2.5):
-                effective_cpa = min(xt_km, hist_cpa)
-            else:
-                effective_cpa = xt_km
-            if effective_cpa <= corridor_limit_km and along_km > 15.0:
+            if xt_km <= max(corridor_limit_km, 35.0) and along_km > 15.0:
                 speed_kms = max(0.12, (gs_kt * 0.514444) / 1000.0)
                 eta_s = max(0.0, (along_km / speed_kms) - pos_age_s)
-                if 720.0 <= eta_s <= 3600.0:
+                line_probability = straight_track_probability(
+                    cross_track_km=xt_km,
+                    along_track_km=along_km,
+                    radius_km=radius_km,
+                    altitude_m=float(alt_m) if alt_m is not None else None,
+                    vertical_rate_mps=float(vr_mps) if vr_mps is not None else None,
+                )
+                learned = _learned_likelihood(history, cs, now, eta_s) if hist_cpa is not None else None
+                learned_probability = learned.probability if learned is not None and learned.worth_showing else 0.0
+                probability = 1.0 - (1.0 - line_probability) * (1.0 - learned_probability)
+                # Earlier passes say how close this flight usually comes once its track agrees.
+                effective_cpa = float(hist_cpa) if learned_probability > line_probability else xt_km
+                if 180.0 <= eta_s <= 3600.0 and probability >= MIN_LINE_PROBABILITY and effective_cpa <= radius_km:
                     cpa_at = now + timedelta(seconds=eta_s)
                     candidates.append({
                         "callsign": cs or icao.upper(),
@@ -639,7 +729,8 @@ async def build_departure_and_arrival_docs(
                         "window_end": cpa_at + timedelta(minutes=4),
                         "prediction_horizon_s": round(eta_s, 1),
                         "predicted_closest_km": round(effective_cpa, 2),
-                        "confidence": "Medium" if eta_s <= 1800.0 else "Low",
+                        "confidence": confidence_label(probability),
+                        "pass_probability": round(probability, 2),
                         "stage": "inbound",
                         "source": "arrival",
                         "source_detail": f"Inbound regional track ({dist_obs_km:.0f} km out)",
@@ -692,11 +783,13 @@ async def build_departure_and_arrival_docs(
                 include_corridor_cadence=False,
             )
             suppressed_cs = {p.callsign for p in projs if p.suppressed_by_turn}
+            if turned_away is not None:
+                turned_away.update(suppressed_cs)
             if suppressed_cs:
                 candidates = [c for c in candidates if c.get("callsign") not in suppressed_cs]
             existing_by_cs = {c["callsign"]: c for c in candidates if c.get("callsign")}
             for p in projs:
-                if not p.will_cross_radius:
+                if not p.will_cross_radius or (history is not None and history.already_flown(p.callsign)):
                     continue
                 if p.callsign in existing_by_cs:
                     # Fuse historical curved-path ETA smoothly with live ETA candidate
@@ -770,17 +863,19 @@ async def build_next60_engine_docs_for_location(
         corridor_km,
         cutoff_date,
     )
-    known_pass_map: dict[str, float] = {}
+    past_distances: dict[str, list[float]] = defaultdict(list)
     for p in passes:
-        cs = str(p.get("callsign") or "")
-        ckm = float(p.get("closest_km") or 99.0)
-        if cs and (cs not in known_pass_map or ckm < known_pass_map[cs]):
-            known_pass_map[cs] = ckm
+        if p.get("callsign"):
+            past_distances[str(p["callsign"])].append(float(p.get("closest_km") or 99.0))
+    known_pass_map = {cs: float(statistics.median(kms)) for cs, kms in past_distances.items()}
+    history = PassHistory(passes, now=now, radius_km=radius)
+    turned_away: set[str] = set()
 
     seasonal_docs = build_seasonal_learned_docs(
         [p for p in passes if _matches_user_watch(str(p.get("aircraft_type") or ""), watched_prefixes)],
         now=now,
         active_wind_regime=active_wind,
+        radius_km=radius,
     )
     dep_arr_docs = await build_departure_and_arrival_docs(
         observer_lat=ulat,
@@ -789,6 +884,8 @@ async def build_next60_engine_docs_for_location(
         now=now,
         known_pass_callsigns=known_pass_map,
         watched_prefixes=watched_prefixes,
+        history=history,
+        turned_away=turned_away,
     )
 
     merged: dict[str, dict[str, Any]] = {}
@@ -829,6 +926,17 @@ async def build_next60_engine_docs_for_location(
                 }
         except Exception:
             logger.debug("next60_oracle_cadence_failed", exc_info=True)
+
+    merged = {
+        doc["callsign"]: doc
+        for doc in reconcile_schedule_with_live(
+            [doc for doc in merged.values() if not history.already_flown(doc["callsign"])],
+            await _regional_live_aircraft(ulat, ulon, radius),
+            observer_lat=ulat,
+            observer_lon=ulon,
+            turned_away=turned_away,
+        )
+    }
 
     # Live departures/arrivals override static historical schedule for the same callsign
     for doc in dep_arr_docs:

@@ -408,7 +408,7 @@ async def test_unified_admin_overview_search_encrypted_email_providers_and_combi
         }
     )
     await legacy_db["locations"].insert_one(
-        {"user_id": 555001, "latitude": 41.01, "longitude": 28.97, "radius_km": 20.0}
+        {"user_id": 555001, "latitude": 41.9, "longitude": 12.5, "radius_km": 20.0}
     )
     await legacy_db["preferences"].insert_one(
         {"user_id": 555001, "selected_categories": ["Military", "Large Airliners"]}

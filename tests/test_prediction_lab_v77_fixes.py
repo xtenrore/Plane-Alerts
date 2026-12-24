@@ -116,7 +116,7 @@ async def test_resolve_observer_elevation_routes_v7_synthetic_user_to_v7_db(tmp_
     )
     db.execute(
         "INSERT INTO user_profiles (id, user_id, name, latitude, longitude, radius_km, is_active, notifications_enabled, created_at, updated_at) "
-        "VALUES ('p-1', 'u-1', 'Home', 41.0082, 28.9784, 8.0, 1, 1, '2026-12-17T00:00:00Z', '2026-12-17T00:00:00Z')"
+        "VALUES ('p-1', 'u-1', 'Home', 51.5007, -0.1246, 8.0, 1, 1, '2026-12-17T00:00:00Z', '2026-12-17T00:00:00Z')"
     )
     db.execute(
         "INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, is_active, created_at, updated_at) "
@@ -134,7 +134,7 @@ async def test_resolve_observer_elevation_routes_v7_synthetic_user_to_v7_db(tmp_
         patch("app.intelligence.elevation_v51.httpx.AsyncClient", return_value=fake_client),
         patch("app.v7.live_bridge.v7_db", db),
     ):
-        elev = await resolve_observer_elevation(synth_uid, 41.0082, 28.9784)
+        elev = await resolve_observer_elevation(synth_uid, 51.5007, -0.1246)
 
     assert elev == pytest.approx(112.5)
     reloaded = load_active_v7_monitor_users(db=db)

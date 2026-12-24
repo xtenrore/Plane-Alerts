@@ -446,15 +446,15 @@ _API_DOCS_HTML = """<!doctype html>
   <div class="wrap">
     <span class="pill">NO ACCOUNT REQUIRED · 120 REQ/MIN · 5,000 REQ/DAY PER IP</span>
     <h1>Plane Alerts Public API v1</h1>
-    <p class="lead">Open, zero-auth aviation telemetry, Next 60 forecasts, solar/cloud spotting visibility, airframe metadata, and live spotting statistics with generous per-IP rate limits.</p>
+    <p class="lead">Aircraft overhead, Next 60 forecasts, sky conditions, airframe details and spotting statistics. No key or account needed.</p>
     <div class="grid">
       <div class="card"><div class="ep">GET /api/v1/health</div><p class="desc">Service status, active version, and rate-limit policy.</p></div>
       <div class="card"><div class="ep">GET /api/v1/limits</div><p class="desc">Inspect your IP's live remaining per-minute and daily quota.</p></div>
       <div class="card"><div class="ep">GET /api/v1/stats</div><p class="desc">Live community + server spotting totals and rare catch counts.</p></div>
-      <div class="card"><div class="ep">GET /api/v1/overhead?lat=41.008&amp;lon=28.978&amp;radius_km=25</div><p class="desc">Real-time cached aircraft overhead with distance, altitude, category, and age.</p></div>
-      <div class="card"><div class="ep">GET /api/v1/next60?lat=41.008&amp;lon=28.978&amp;radius_km=20</div><p class="desc">Live + corridor Next 60 minute pass forecast for any coordinates.</p></div>
+      <div class="card"><div class="ep">GET /api/v1/overhead?lat=0&amp;lon=0&amp;radius_km=25</div><p class="desc">Real-time cached aircraft overhead with distance, altitude, category, and age.</p></div>
+      <div class="card"><div class="ep">GET /api/v1/next60?lat=0&amp;lon=0&amp;radius_km=20</div><p class="desc">Live + corridor Next 60 minute pass forecast for any coordinates.</p></div>
       <div class="card"><div class="ep">GET /api/v1/aircraft/{icao_hex}</div><p class="desc">Airframe type, operator, manufacture year, age, and latest spotted pass.</p></div>
-      <div class="card"><div class="ep">GET /api/v1/visibility?lat=41.008&amp;lon=28.978</div><p class="desc">Deterministic NOAA solar elevation (daylight/twilight/night) + cloud cover assessment.</p></div>
+      <div class="card"><div class="ep">GET /api/v1/visibility?lat=0&amp;lon=0</div><p class="desc">Deterministic NOAA solar elevation (daylight/twilight/night) + cloud cover assessment.</p></div>
       <div class="card"><div class="ep">GET /api/v1/routes/{callsign}</div><p class="desc">Historical flight route lookup via the Route History Oracle.</p></div>
     </div>
   </div>

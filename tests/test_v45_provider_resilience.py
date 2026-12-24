@@ -69,7 +69,7 @@ def test_malformed_coordinates_are_dropped():
     assert [ac.icao24 for ac in parse_adsb_response(data)] == ["good"]
 
 
-@pytest.mark.parametrize(("latitude", "longitude"), [(0.0, 0.0), (35.0, 10.0), (41.0082, 28.9784), (70.0, 20.0)])
+@pytest.mark.parametrize(("latitude", "longitude"), [(0.0, 0.0), (35.0, 10.0), (51.5007, -0.1246), (70.0, 20.0)])
 def test_opensky_bounds_are_valid_across_latitudes(latitude, longitude):
     boxes = opensky_bounding_boxes(latitude, longitude, 250)
     assert boxes

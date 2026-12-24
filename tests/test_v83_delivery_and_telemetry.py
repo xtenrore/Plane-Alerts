@@ -38,7 +38,7 @@ def _seed_v7_user(tmp_path, user_id: str, *, poor_mode: str = "alert_with_warnin
             INSERT INTO user_profiles (
                 id, user_id, name, is_active, latitude, longitude, radius_km,
                 filter_json, rules_json, notifications_enabled, created_at, updated_at
-            ) VALUES (?, ?, 'Home', 1, 41.0082, 28.9784, 15.0, '{"selected_categories":["All Aircraft"]}', ?, 1, ?, ?)
+            ) VALUES (?, ?, 'Home', 1, 51.5007, -0.1246, 15.0, '{"selected_categories":["All Aircraft"]}', ?, 1, ?, ?)
             """,
             (
                 f"prof-{user_id}",

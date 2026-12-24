@@ -69,7 +69,7 @@ const CAPABILITY_CARDS = [
     icon: BellRinging01,
     tag: "Web Push + Telegram",
     title: "Direct to iPhone & Android Lock Screens",
-    body: "Use either the Web App (RFC 8291/8292 VAPID push) or Telegram (@PlaneSpotterXYZBot) with an animated device-detected install guide.",
+    body: "Use either the Web App or Telegram (@PlaneSpotterXYZBot) with an animated device-detected install guide.",
   },
   {
     icon: Stars02,
@@ -91,9 +91,9 @@ const CAPABILITY_CARDS = [
   },
   {
     icon: Server01,
-    tag: "Zero Port Forwarding",
-    title: "LAN 0.0.0.0 + Outbound Cloud Relay",
-    body: "Run on a Raspberry Pi or home server and pair with a 6-digit code to manage remotely with zero router changes.",
+    tag: "Self-Hosting",
+    title: "Run It on Your Own Machine",
+    body: "Install it on a Raspberry Pi or home server, pair it with a 6-digit code and manage it from anywhere.",
   },
   {
     icon: Mail01,
@@ -587,7 +587,7 @@ export function LandingPage() {
                 Built for Real Spotters
               </div>
               <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-[#f4f4f8] sm:text-4xl">
-                Zero Telegram required. Zero router port forwarding.
+                Everything you need to look up in time.
               </h2>
             </div>
 
@@ -774,7 +774,7 @@ export function LandingPage() {
               Open Public Aviation API v1
             </h3>
             <p className="mt-2 text-sm leading-relaxed text-[#9aa3b8]">
-              Query live overhead aircraft, Next 60 forecasts, NOAA solar/cloud visibility, airframe metadata, and community stats with generous per-IP rate limits — zero signup required.
+              Query live overhead aircraft, Next 60 forecasts, NOAA solar/cloud visibility, airframe metadata, and community stats with generous per-IP rate limits. No account needed.
             </p>
             <div className="mt-4 flex min-w-0 items-center justify-between gap-2 overflow-hidden rounded-lg border border-[#272c3d] bg-[#09090b] px-3 py-2 font-mono text-xs text-[#c7bfff]">
               <span className="min-w-0 flex-1 truncate">{API_CURL_EXAMPLE}</span>
@@ -804,7 +804,7 @@ export function LandingPage() {
             </h3>
             <p className="mt-2 text-sm leading-relaxed text-[#9aa3b8]">
               Use either the Web App or Telegram (<span className="text-[#f4f4f8]">@PlaneSpotterXYZBot</span>). Self-hosted nodes bind to{" "}
-              <code className="font-mono text-[#38bdf8]">0.0.0.0:8000</code> and pair over an outbound relay with zero port forwarding.
+              <code className="font-mono text-[#38bdf8]">0.0.0.0:8000</code> and pair with a 6-digit code.
             </p>
             <div className="mt-6 flex flex-wrap gap-3">
               <Link to={user ? "/app?tab=nodes" : "/auth"}>

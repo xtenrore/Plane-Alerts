@@ -69,11 +69,11 @@ const server = http.createServer((req, res) => {
         communityRollbackRelease: COMMUNITY_ROLLBACK_RELEASE,
         inheritedArtifactsUnverified: true,
         feedbackCategories: USER_FEEDBACK_CATEGORIES_V6,
-        sampleObserverRef: anonymizeObserverRef(41.0422, 28.9861, "user_42"),
+        sampleObserverRef: anonymizeObserverRef(0, 0, "user_42"),
         sampleRedactedConfig: redactSensitiveConfig({
           DATABASE_BACKEND: "sqlite",
           TELEGRAM_BOT_TOKEN: "redacted",
-          OBSERVER_LAT: 41.0422,
+          OBSERVER_LAT: 0,
         }),
         sampleFreshness: classifyObservationFreshness(2.1, true),
         sampleTerrain,

@@ -22,11 +22,26 @@ _MAX_CONTIGUOUS_GAP_S = 22.0
 _RECENT_MODEL_WINDOW_S = 75.0
 _TURN_DECAY_S = 45.0
 _ACCEL_DECAY_S = 20.0
-_VR_DECAY_S = 120.0
+# Climbs and descents last many minutes, so the rate fades out slowly (measured on recorded tracks).
+_VR_DECAY_S = 600.0
 
 
 def _clamp(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, v))
+
+
+def _relative_air_density(altitude_m: float) -> float:
+    """Air density as a share of sea level, standard atmosphere up to the tropopause."""
+    return (1.0 - 2.25577e-5 * _clamp(altitude_m, 0.0, 11000.0)) ** 4.2559
+
+
+def speed_after_altitude_change(speed_kts: float, from_altitude_m: float, to_altitude_m: float) -> float:
+    """Ground speed after a climb or descent flown at the same indicated airspeed.
+
+    Crews hold indicated airspeed, so the real speed falls on the way down as the air gets denser
+    and rises on the way up. Ignoring that made distant arrivals look a minute early.
+    """
+    return speed_kts * math.sqrt(_relative_air_density(from_altitude_m) / _relative_air_density(to_altitude_m))
 
 
 def _angle_delta(a: float, b: float) -> float:
@@ -500,10 +515,9 @@ def predict_trajectory(
             if altitude is not None:
                 vr_factor = max(0.0, 1.0 - (t - step_s) / _VR_DECAY_S)
                 next_alt = altitude + vr * vr_factor * step_s
-                if vr < 0:
-                    altitude = max(0.0, next_alt)
-                else:
-                    altitude = min(15500.0, next_alt)
+                next_alt = max(0.0, next_alt) if vr < 0 else min(15500.0, next_alt)
+                projected_speed = max(20.0, speed_after_altitude_change(projected_speed, altitude, next_alt))
+                altitude = next_alt
         horizontal = haversine_km(curr_lat, curr_lon, user_lat, user_lon)
         slant = (
             math.hypot(horizontal, abs(float(altitude) - nominal_observer_altitude_m) / 1000.0)

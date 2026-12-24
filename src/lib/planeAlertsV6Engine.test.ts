@@ -44,15 +44,15 @@ describe("Plane Alerts v6.5.0 — Main-Based Diagnostic and Fix Plan Engine", ()
     assert.equal(ROLLBACK_TARGET_RELEASE, "v5.5.3");
     assert.equal(COMMUNITY_ROLLBACK_RELEASE, "v5.5.3");
 
-    const ref = anonymizeObserverRef(41.0422, 28.9861, "user_42");
+    const ref = anonymizeObserverRef(51.5007, -0.1246, "user_42");
     assert.ok(ref.startsWith("obs_"));
-    assert.ok(!ref.includes("41.0422"));
+    assert.ok(!ref.includes("51.5007"));
 
     const redacted = redactSensitiveConfig({
       DATABASE_BACKEND: "sqlite",
       TELEGRAM_BOT_TOKEN: "12345:secret",
-      OBSERVER_LAT: 41.0422,
-      OBSERVER_LON: 28.9861,
+      OBSERVER_LAT: 51.5007,
+      OBSERVER_LON: -0.1246,
     });
     assert.equal(redacted.DATABASE_BACKEND, "sqlite");
     assert.equal(redacted.TELEGRAM_BOT_TOKEN, "<REDACTED>");
