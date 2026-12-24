@@ -663,6 +663,73 @@ async def get_my_next60(
     }
 
 
+@router.get("/sky")
+async def get_my_pass_sky(
+    at: datetime = Query(description="Moment of the pass, with time zone."),
+    altitude_ft: float | None = Query(default=None, ge=-2000, le=100000),
+    pass_id: str = Query(default="", max_length=64),
+    ctx: AuthContext = Depends(require_auth),
+) -> dict[str, Any]:
+    """Return light and weather at the user's own place for one pass."""
+    from app.intelligence.pass_sky import describe_pass_sky
+
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    place: dict[str, Any] | None = None
+    if pass_id.strip():
+        place = await v7_db.afetch_one(
+            """
+            SELECT p.latitude, p.longitude FROM spotted_passes s
+            JOIN user_profiles p ON p.id = s.profile_id AND p.user_id = s.user_id
+            WHERE s.id = ? AND s.user_id = ?
+            """,
+            (pass_id.strip(), ctx.user_id),
+        )
+    if place is None:
+        place = await v7_db.afetch_one(
+            "SELECT latitude, longitude FROM user_profiles WHERE user_id = ? ORDER BY is_active DESC, created_at ASC LIMIT 1",
+            (ctx.user_id,),
+        )
+    if not place or place.get("latitude") is None or place.get("longitude") is None:
+        return {"light": "", "dark": False, "weather": ""}
+    return await describe_pass_sky(
+        float(place["latitude"]), float(place["longitude"]), at.astimezone(timezone.utc), altitude_ft=altitude_ft
+    )
+
+
+@router.get("/estimated-path")
+async def get_my_estimated_path(
+    callsign: str = Query(default="", max_length=24),
+    icao_hex: str = Query(default="", max_length=16),
+    at: datetime | None = Query(default=None, description="Expected moment of the pass, with time zone."),
+    closest_km: float | None = Query(default=None, ge=0.0, le=300.0),
+    ctx: AuthContext = Depends(require_auth),
+) -> dict[str, Any]:
+    """Return the way a Next 60 flight is expected to take past the user's own place."""
+    from app.intelligence.estimated_path import estimate_path
+
+    if not callsign.strip() and not icao_hex.strip():
+        raise HTTPException(status_code=400, detail="Provide callsign or icao_hex.")
+    place = await v7_db.afetch_one(
+        "SELECT latitude, longitude, radius_km FROM user_profiles WHERE user_id = ? ORDER BY is_active DESC, created_at ASC LIMIT 1",
+        (ctx.user_id,),
+    )
+    if not place or place.get("latitude") is None or place.get("longitude") is None:
+        raise HTTPException(status_code=404, detail="Set your place first.")
+    if at is not None and at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return await estimate_path(
+        callsign=callsign.strip().upper(),
+        icao_hex=icao_hex.strip(),
+        latitude=float(place["latitude"]),
+        longitude=float(place["longitude"]),
+        radius_km=float(place.get("radius_km") or 15.0),
+        expected_at=at,
+        expected_km=closest_km,
+        now=datetime.now(timezone.utc),
+    )
+
+
 @router.get("/plane-info")
 async def get_my_plane_info(
     pass_id: str = Query(default="", max_length=64),

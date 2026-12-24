@@ -4,11 +4,20 @@ Plane Alerts is an aircraft spotting alert platform you can use via **either the
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v8.6.0**
+**Current code version: Plane Alerts v8.7.0**
 
 **Current prediction version: `7.0`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Telegram Bot: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v8.7.0 — New Web Interface, Forecasts from Recorded Traffic & Estimated Paths
+
+- **New Web Interface (`frontend/`, `app/v7/static_dist/`):** New landing page, sign-in, three-step setup, dashboard, admin and live API page (`/developers`) in black and white with light and dark mode, and a new logo.
+- **Forecasts Follow Recorded Traffic (`app/intelligence/traffic_flow.py`, `app/intelligence/route_point_index.py`, `app/worker/monitor.py`):** Turns are foreseen from how earlier flights continued. On recorded flights 83% of announced passes really happened, up from 43%, and 73% of real passes were announced, up from 33%.
+- **Better Next 60 Times (`app/intelligence/next60_engine_v61.py`, `app/intelligence/flight_positions.py`):** The middle time error falls from 7.7 to 3.1 minutes.
+- **Tracker Warning and Estimated Path (`app/intelligence/estimated_path.py`, `app/v7/user_routes.py`):** Tracker links of Next 60 flights first say that the flight may not be in the air and offer its estimated path on a map.
+- **Light and Weather in Flight Details (`app/intelligence/pass_sky.py`):** For example "After sunset" and "Rain".
+- See [release notes](docs/releases/v8.7.0.md).
 
 ## v8.6.0 — Believable Next 60, Better Arrival Times & Clean Restarts
 

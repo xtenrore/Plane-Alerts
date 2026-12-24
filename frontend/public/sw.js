@@ -1,7 +1,9 @@
-/* Plane Alerts v7.0 Service Worker — Native iOS PWA, Android & Desktop Web Push */
+/* Plane Alerts v8.6 Service Worker — Native iOS PWA, Android & Desktop Web Push */
 "use strict";
 
-const CACHE_NAME = "plane-alerts-v7-shell-v3";
+const CACHE_NAME = "plane-alerts-v7-shell-v5";
+/* The server sends the plain paths. The suffix makes devices fetch the current artwork. */
+const art = (p) => (/^\/icons\/[\w-]+\.png$/.test(p) ? `${p}?v=fin` : p);
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
@@ -43,8 +45,8 @@ self.addEventListener("push", (event) => {
 
   const options = {
     body: payload.body,
-    icon: payload.icon || "/icons/icon-192.png",
-    badge: payload.badge || "/icons/badge-72.png",
+    icon: art(payload.icon || "/icons/icon-192.png"),
+    badge: art(payload.badge || "/icons/badge-72.png"),
     tag: payload.tag || "pa-alert",
     renotify: payload.renotify === true,
     timestamp: typeof payload.timestamp_ms === "number" ? payload.timestamp_ms : Date.now(),
@@ -52,7 +54,25 @@ self.addEventListener("push", (event) => {
     actions: Array.isArray(payload.actions) ? payload.actions.slice(0, 2) : [],
   };
 
-  event.waitUntil(self.registration.showNotification(payload.title || "Plane Alerts", options));
+  const ackPromise =
+    options.data && options.data.delivery_id && options.data.ack_token
+      ? fetch("/api/v7/push/ack", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            delivery_id: String(options.data.delivery_id),
+            ack_token: String(options.data.ack_token),
+          }),
+          keepalive: true,
+        }).catch(() => undefined)
+      : Promise.resolve();
+
+  event.waitUntil(
+    Promise.all([
+      self.registration.showNotification(payload.title || "Plane Alerts", options),
+      ackPromise,
+    ])
+  );
 });
 
 self.addEventListener("notificationclick", (event) => {

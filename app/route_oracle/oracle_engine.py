@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 import math
 from statistics import median
 import time
-from typing import Iterable, Sequence
+from typing import Any, Iterable, Sequence
 
 from .anomaly_detector import AirportLookupFn, detect_live_go_around
 from .geo_math import (
@@ -1162,6 +1162,55 @@ class RouteOracleEngine:
                 active_wind=wind_regime_bucket(wind_dir_deg, wind_speed_kmh),
             )
         return (projections, cadences)
+
+    def passes_near(
+        self,
+        callsigns: Sequence[str],
+        *,
+        user_lat: float,
+        user_lon: float,
+        radius_km: float,
+        now_utc: float,
+        days: int = 28,
+        with_path: bool = False,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """When, and how close, each flight number passed this place on earlier days, latest first.
+
+        ``with_path`` adds the recorded way as ``[seconds before (-) or after the pass, lat, lon, altitude_ft]``.
+        """
+        today = datetime.fromtimestamp(float(now_utc), tz=timezone.utc).date()
+        out: dict[str, list[dict[str, Any]]] = {}
+        for callsign in list(dict.fromkeys(normalize_callsign(c) for c in callsigns))[:60]:
+            found: list[dict[str, Any]] = []
+            for leg in self.store.query_callsign_legs(
+                callsign,
+                start_date_iso=(today - timedelta(days=days)).isoformat(),
+                end_date_iso=today.isoformat(),
+                near_bbox=bbox_for_radius(user_lat, user_lon, radius_km),
+                limit=60,
+            ):
+                best_km, best_ts = math.inf, 0.0
+                for a, b in zip(leg.points, leg.points[1:]):
+                    if b.timestamp > now_utc:
+                        break
+                    km, along = point_to_segment_distance_km(
+                        user_lat, user_lon, a.latitude, a.longitude, b.latitude, b.longitude
+                    )
+                    if km < best_km:
+                        best_km, best_ts = km, a.timestamp + along * (b.timestamp - a.timestamp)
+                if best_km > radius_km:
+                    continue
+                row: dict[str, Any] = {"at": round(best_ts, 1), "km": round(best_km, 2)}
+                if with_path:
+                    row["path"] = [
+                        [round(p.timestamp - best_ts), round(p.latitude, 5), round(p.longitude, 5), p.altitude_ft]
+                        for p in leg.points
+                        if -5400.0 <= p.timestamp - best_ts <= 900.0 and not p.on_ground
+                    ]
+                found.append(row)
+            if found:
+                out[callsign] = found
+        return out
 
     def _discover_next60_cadence(
         self,

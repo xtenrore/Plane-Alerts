@@ -2,6 +2,14 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v8.7.0 — New Web Interface, Forecasts from Recorded Traffic & Estimated Paths
+
+- **New Web Interface (`frontend/`, `app/v7/static_dist/`):** New landing page, sign-in, three-step setup, dashboard, admin and live API page (`/developers`) in black and white with light and dark mode, and a new logo.
+- **Forecasts Follow Recorded Traffic (`app/intelligence/traffic_flow.py`, `app/intelligence/route_point_index.py`, `app/worker/monitor.py`):** Turns are foreseen from how earlier flights continued. On recorded flights 83% of announced passes really happened, up from 43%, and 73% of real passes were announced, up from 33%.
+- **Better Next 60 Times (`app/intelligence/next60_engine_v61.py`, `app/intelligence/flight_positions.py`):** The middle time error falls from 7.7 to 3.1 minutes.
+- **Tracker Warning and Estimated Path (`app/intelligence/estimated_path.py`, `app/v7/user_routes.py`):** Tracker links of Next 60 flights first say that the flight may not be in the air and offer its estimated path on a map.
+- **Light and Weather in Flight Details (`app/intelligence/pass_sky.py`):** For example "After sunset" and "Rain". Details: `docs/releases/v8.7.0.md`.
+
 ## v8.6.0 — Believable Next 60, Better Arrival Times & Clean Restarts
 
 - **Next 60 Lists Flights That Really Come (`app/intelligence/pass_likelihood.py`, `app/intelligence/next60_engine_v61.py`, `app/bot/next60.py`, `app/route_oracle/oracle_engine.py`):** Rows are rated by how often a flight came and by what similar flights did in the last three hours. Flights that already passed, fly away or are too far to arrive are removed. On recorded traffic 63% of listed flights came within the hour, up from 18%, with more real passes listed.

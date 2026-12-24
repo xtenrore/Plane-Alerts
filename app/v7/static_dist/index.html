@@ -1,26 +1,118 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#080d18" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0b0d10" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Plane Alerts" />
-    <title>Plane Alerts v7 — Native Aviation Push & Local Hoster Network</title>
-    <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
-    <link rel="apple-touch-icon" href="/icons/icon-192.png" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
+    <title>Plane Alerts — Free Plane Notifier &amp; Overhead Aircraft Alert App</title>
+    <meta
+      name="description"
+      content="Free plane notifier and flight alert app for aviation spotters. Get instant overhead aircraft notifications via Web Push or Telegram before rare planes, widebodies, and commercial flights fly over your house — plus Next 60 Minutes predictions and free Public API v1."
     />
-    <script type="module" crossorigin src="/assets/index-D34SA2S4.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-CR6TQts6.css">
+    <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large" />
+    <link rel="canonical" href="https://planealerts.xtenrore.com/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Plane Alerts" />
+    <meta property="og:title" content="Plane Alerts — Free Plane Notifier &amp; Overhead Aircraft Alert App" />
+    <meta
+      property="og:description"
+      content="Instant overhead aircraft alerts, plane spotting notifications, rare airframe catches, Next 60 Minutes flight forecasts, Telegram bot (@PlaneSpotterXYZBot), and free Public API v1."
+    />
+    <meta property="og:url" content="https://planealerts.xtenrore.com/" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="Plane Alerts — Plane Notifier &amp; Overhead Flight Alerts" />
+    <meta
+      name="twitter:description"
+      content="Get notified before aircraft pass overhead via Web Push or Telegram. Live ADS-B predictions, rare plane catches, and free Public API v1."
+    />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Plane Alerts",
+        "alternateName": [
+          "Plane Notifier",
+          "Overhead Plane Alert",
+          "Aircraft Pass Notifier",
+          "Flight Spotter Alert",
+          "Plane Spotter Bot",
+          "PlaneAlerts"
+        ],
+        "url": "https://planealerts.xtenrore.com/",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Web, iOS, Android, Telegram",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "keywords": "plane alerts, plane notifier, aircraft alert app, flight passing overhead notification, plane spotting alerts, rare aircraft alert, ADS-B push notifications, telegram plane bot, aviation radar alert, overhead flight tracker, next 60 minutes flights",
+        "featureList": [
+          "Real-time overhead aircraft pass alerts",
+          "Web Push notifications for iOS, Android, and Desktop",
+          "Telegram bot plane alerts (@PlaneSpotterXYZBot)",
+          "Next 60 Minutes upcoming flight predictions",
+          "Rare airframe and widebody catch tracking",
+          "Custom radius, airline exclusions, and weather visibility filters",
+          "Free no-auth Public Aviation API v1"
+        ],
+        "description": "Free real-time plane notifier and overhead aircraft alert app for aviation spotters with Web Push, Telegram alerts, Next 60 Minutes flight predictions, rare airframe catches, and Public API v1."
+      }
+    </script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "How do I get notified when a plane flies overhead?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Plane Alerts monitors live ADS-B flight trajectories around your chosen location and sends an instant Web Push or Telegram alert before an aircraft passes overhead, including callsign, type, altitude, ETA, and live tracker links."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Is Plane Alerts a free plane notifier for iPhone, Android, and Telegram?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. Plane Alerts works as an installable Progressive Web App with Web Push on desktop, iOS, and Android, and pairs with the free @PlaneSpotterXYZBot on Telegram."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Can I get alerts only for rare aircraft or specific airlines?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. You can configure custom alert profiles, minimum distance/radius, airline exclusions, airframe filters, and poor-conditions suppression so you only receive notifications worth stepping outside to spot."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does Plane Alerts include a public flight alerts API?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. Plane Alerts provides a free, no-auth Public API v1 at https://planealerts.xtenrore.com/api/v1 for reading live overhead passes and rare catches."
+            }
+          }
+        ]
+      }
+    </script>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/icons/icon.svg?v=fin" />
+    <link rel="apple-touch-icon" href="/icons/icon-192.png?v=fin" />
+    <script>
+      try { var t = localStorage.getItem("pa-theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}
+    </script>
+    <script type="module" crossorigin src="/assets/index-CxIqh5HT.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-Erc_kiXv.css">
   </head>
-  <body class="bg-[#080d18] text-[#eef4fb] antialiased selection:bg-[#38bdf8]/30 selection:text-[#eef4fb]">
+  <body>
     <div id="root"></div>
   </body>
 </html>

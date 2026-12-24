@@ -16,7 +16,7 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.aircraft.airframe_age import get_cached_airframe, resolve_aircraft_age_years
 from app.intelligence.solar_conditions import cached_cloud_cover_pct, evaluate_spotting_conditions
@@ -464,5 +464,9 @@ _API_DOCS_HTML = """<!doctype html>
 
 
 @router.get("/docs", response_class=HTMLResponse)
-async def public_api_docs_portal() -> HTMLResponse:
+async def public_api_docs_portal() -> Response:
+    from app.v7.frontend_routes import has_built_frontend
+
+    if has_built_frontend():
+        return RedirectResponse("/developers", status_code=302)
     return HTMLResponse(content=_API_DOCS_HTML)

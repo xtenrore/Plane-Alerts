@@ -80,6 +80,7 @@ def _classify_missing_delivery(default_reason: str) -> tuple[str, str]:
     if reason == "non_live_stage":
         return "suppress", "SUPPRESSED_STAGE_NOT_PUSH_ELIGIBLE"
     return "delivery_failure", default_reason
+from app.intelligence.traffic_flow import live_flow
 from app.worker.optional_work import enrichment, terrain_dem_cache
 from app.worker.timing import phase
 from app.photography.models import WeatherContext
@@ -515,6 +516,9 @@ async def _process_region(geohash_key: str, region_users: list[dict]) -> int:
             radius_km=user["location"].get("radius_km", settings.default_radius_km),
         )
     count = 0
+    from app.intelligence.next60_engine_v61 import route_db_path
+
+    live_flow.keep_fresh(route_db_path())
     for user in region_users:
         count += await _match_user_aircraft(user, accepted_aircraft, by_provider)
     return count
@@ -587,6 +591,18 @@ async def _match_user_aircraft(user: dict, aircraft_list: list, results_by_provi
                     radius,
                     now=time.time(),
                     user_altitude_m=observer_altitude_m,
+                    altitude_relevance=altitude_relevance,
+                )
+                pred = live_flow.refine(
+                    pred,
+                    hist,
+                    aircraft_id=ac.icao24,
+                    callsign=str(ac.callsign or "").strip().upper(),
+                    observer=(uid, config_key),
+                    observer_lat=lat,
+                    observer_lon=lon,
+                    radius_km=radius,
+                    observer_altitude_m=observer_altitude_m,
                     altitude_relevance=altitude_relevance,
                 )
         except Exception:

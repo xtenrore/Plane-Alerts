@@ -15,3 +15,15 @@ atexit.register(shutil.rmtree, _DATA_DIR, ignore_errors=True)
 os.environ["V7_SQLITE_PATH"] = os.path.join(_DATA_DIR, "v7.db")
 os.environ["SQLITE_PATH"] = os.path.join(_DATA_DIR, "planealerts.db")
 os.environ["PREDICTION_LAB_ROOT"] = os.path.join(_DATA_DIR, "prediction_lab")
+
+
+import httpx  # noqa: E402
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def no_flight_lookups(monkeypatch):
+    """No test asks the public tracker where a flight is."""
+    from app.intelligence.flight_positions import flight_positions
+
+    monkeypatch.setattr(flight_positions, "_transport", httpx.MockTransport(lambda _request: httpx.Response(200, json={"ac": []})))

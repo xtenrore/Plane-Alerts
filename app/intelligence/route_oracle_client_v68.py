@@ -37,6 +37,8 @@ from app.route_oracle.models import (
 
 logger = logging.getLogger(__name__)
 
+_PASSES_TTL_S = 3600.0
+_PASSES_CACHE_MAX = 4096
 _CB_FAILURE_THRESHOLD = 3
 _CB_OPEN_DURATION_S = 120.0
 _RESULT_CACHE_TTL_S = 15.0
@@ -163,6 +165,7 @@ class RouteOracleClient:
 
         self._inflight: dict[tuple[int, str], _InflightSearch] = {}
         self._cache: dict[tuple[int, str], _CachedDecision] = {}
+        self._passes: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]]]] = {}
 
         # Circuit breaker state
         self._consecutive_failures = 0
@@ -537,6 +540,57 @@ class RouteOracleClient:
             except Exception as exc:
                 logger.debug("route_oracle_next60_fallback_error err=%s", exc)
         return ([], [])
+
+    async def passes_near(
+        self,
+        callsigns: Sequence[str],
+        *,
+        user_lat: float,
+        user_lon: float,
+        radius_km: float,
+        now_utc: float,
+        with_path: bool = False,
+        timeout_s: float = 2.8,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Earlier passes of these flight numbers near one place, kept for an hour: the archive grows once a day."""
+        if not self.enabled or not callsigns:
+            return {}
+        if os.getenv("PYTEST_CURRENT_TEST") and self._explicit_base_url is None and self._http_client is None:
+            return {}
+        place = (round(user_lat, 3), round(user_lon, 3), round(radius_km, 1), with_path)
+        clock = time.monotonic()
+        for key in [k for k, (until, _) in self._passes.items() if until <= clock]:
+            del self._passes[key]
+        wanted = list(dict.fromkeys(callsigns))[:60]
+        missing = [cs for cs in wanted if (cs, *place) not in self._passes]
+        if missing:
+            found: dict[str, Any] | None = None
+            if self.base_url and self.circuit_state in {"CLOSED", "HALF_OPEN"}:
+                try:
+                    payload = {
+                        "user_lat": user_lat, "user_lon": user_lon, "radius_km": radius_km,
+                        "callsigns": missing, "now_utc": now_utc, "with_path": with_path,
+                    }
+                    found = (await self._post_json("/v1/passes-near", payload, timeout_s=timeout_s)).get("passes")
+                    self._record_remote_success()
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code != 404:  # an archive older than this lookup still answers the others
+                        self._record_remote_failure(exc)
+                except Exception as exc:
+                    self._record_remote_failure(exc)
+            if found is None and getattr(settings, "route_oracle_local_fallback_enabled", True):
+                try:
+                    found = await asyncio.to_thread(
+                        self._fallback.passes_near, missing, user_lat=user_lat, user_lon=user_lon,
+                        radius_km=radius_km, now_utc=now_utc, with_path=with_path,
+                    )
+                except Exception as exc:
+                    logger.debug("route_oracle_passes_fallback_error err=%s", exc)
+            for cs in missing if found is not None else ():
+                self._passes[(cs, *place)] = (clock + _PASSES_TTL_S, found.get(cs) or [])
+            while len(self._passes) > _PASSES_CACHE_MAX:
+                self._passes.pop(next(iter(self._passes)))
+        return {cs: self._passes[(cs, *place)][1] for cs in wanted if (cs, *place) in self._passes}
 
     def status_snapshot(self) -> dict[str, Any]:
         return {
