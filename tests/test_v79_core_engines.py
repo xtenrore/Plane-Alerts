@@ -31,10 +31,10 @@ from app.v7.smart_location import evaluate_smart_15km_circle_threats
 
 def test_terrain_visibility_no_name_error_on_cache_read():
     """Regression: terrain_visibility_v6.py:832 previously threw NameError: name 'time' is not defined."""
-    fake_cache = SimpleNamespace(entries={("41.008", "28.978", "41.050", "29.020"): (0.0, None)})
+    fake_cache = SimpleNamespace(entries={("51.501", "-0.125", "41.050", "29.020"): (0.0, None)})
     res = evaluate_cached_terrain_los(
-        observer_lat=41.0082,
-        observer_lon=28.9784,
+        observer_lat=41.9028,
+        observer_lon=12.4964,
         observer_elevation_m=40.0,
         aircraft_lat=41.05,
         aircraft_lon=29.02,
@@ -160,19 +160,19 @@ def test_airline_per_aircraft_exclusions_and_airframe_age_predicate(tmp_path: Pa
 
 
 def test_solar_elevation_and_poor_visibility_modes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    # Istanbul noon vs midnight on June 21
+    # Rome noon vs midnight on June 21
     noon = datetime(2026, 6, 21, 10, 0, 0, tzinfo=timezone.utc)
     midnight = datetime(2026, 6, 21, 22, 30, 0, tzinfo=timezone.utc)
-    assert solar_elevation_deg(41.0082, 28.9784, noon) > 55.0
-    assert solar_elevation_deg(41.0082, 28.9784, midnight) < -15.0
+    assert solar_elevation_deg(41.9028, 12.4964, noon) > 55.0
+    assert solar_elevation_deg(41.9028, 12.4964, midnight) < -15.0
 
-    clear_day = evaluate_spotting_conditions(41.0082, 28.9784, noon, cloud_cover_pct=20.0)
+    clear_day = evaluate_spotting_conditions(41.9028, 12.4964, noon, cloud_cover_pct=20.0)
     assert not clear_day.conditions_poor
 
-    cloudy_day = evaluate_spotting_conditions(41.0082, 28.9784, noon, cloud_cover_pct=95.0)
+    cloudy_day = evaluate_spotting_conditions(41.9028, 12.4964, noon, cloud_cover_pct=95.0)
     assert cloudy_day.conditions_poor and cloudy_day.is_cloudy
 
-    dark_night = evaluate_spotting_conditions(41.0082, 28.9784, midnight, cloud_cover_pct=5.0)
+    dark_night = evaluate_spotting_conditions(41.9028, 12.4964, midnight, cloud_cover_pct=5.0)
     assert dark_night.conditions_poor and dark_night.is_dark
 
     # Verify live_bridge suppress vs alert_with_warning
@@ -193,7 +193,7 @@ def test_solar_elevation_and_poor_visibility_modes(tmp_path: Path, monkeypatch: 
             INSERT INTO user_profiles (
                 id, user_id, name, is_active, latitude, longitude, radius_km,
                 filter_json, rules_json, notifications_enabled, created_at, updated_at
-            ) VALUES (?, ?, 'Home', 1, 41.0082, 28.9784, 15.0, '{"selected_categories":["All Aircraft"]}', '{"poor_conditions_mode":"suppress"}', 1, ?, ?)
+            ) VALUES (?, ?, 'Home', 1, 41.9028, 12.4964, 15.0, '{"selected_categories":["All Aircraft"]}', '{"poor_conditions_mode":"suppress"}', 1, ?, ?)
             """,
             ("p1", "u1", now, now),
         )
@@ -373,7 +373,7 @@ def test_public_api_v1_generous_rate_limits_and_endpoints(tmp_path: Path, monkey
     assert r2.status_code == 200
     assert r2.json()["summary"]["total_rare_passes"] >= 1
 
-    r3 = client.get("/api/v1/visibility?lat=41.0082&lon=28.9784", headers={"CF-Connecting-IP": "203.0.113.10"})
+    r3 = client.get("/api/v1/visibility?lat=41.9028&lon=12.4964", headers={"CF-Connecting-IP": "203.0.113.10"})
     assert r3.status_code == 200
     assert "solar_elevation_deg" in r3.json()
 

@@ -121,14 +121,14 @@ def _sample_ltfm_geometry() -> AirportGeometry:
 
 
 def test_phase0_main_pin_backup_and_rollback_readiness() -> None:
-    assert VERSION == "8.5.0"
+    assert VERSION == "8.6.0"
     assert PREDICTION_VERSION == "5.3-3d-proximity-age-aware"
     raw_cfg = {
         "DATABASE_BACKEND": "sqlite",
         "ALERT_RADIUS_KM": 8.0,
         "TELEGRAM_BOT_TOKEN": "123456:secret_token_value",
-        "OBSERVER_LAT": 41.0422,
-        "OBSERVER_LON": 28.9861,
+        "OBSERVER_LAT": 41.1000,
+        "OBSERVER_LON": 28.8000,
         "MONGO_URI": "mongodb+srv://user:secret@cluster.local/db",
     }
     pin = capture_phase0_baseline_snapshot(
@@ -158,16 +158,16 @@ def test_phase1_diagnostic_capture_no_behavior_change_and_privacy() -> None:
     ac_alert = _DummyAircraft(
         icao24="4BB001",
         callsign="THY101",
-        latitude=41.0500,
-        longitude=28.9800,
+        latitude=41.1078,
+        longitude=28.7939,
         altitude=1050.0,
         ground_speed=210.0,
         heading=90.0,
         vertical_rate_mps=0.0,
     )
     terrain_clear = evaluate_terrain_line_of_sight(
-        observer_lat=41.0422,
-        observer_lon=28.9861,
+        observer_lat=41.1000,
+        observer_lon=28.8000,
         observer_elevation_m=85.0,
         aircraft_lat=ac_alert.latitude,
         aircraft_lon=ac_alert.longitude,
@@ -202,8 +202,8 @@ def test_phase1_diagnostic_capture_no_behavior_change_and_privacy() -> None:
     rec_alert = collector.capture(
         icao=ac_alert.icao24,
         callsign=ac_alert.callsign,
-        observer_lat=41.0422,
-        observer_lon=28.9861,
+        observer_lat=41.1000,
+        observer_lon=28.8000,
         observer_id="user_42",
         observation_timestamp_s=1010.0,
         observation_source="airplanes.live",
@@ -230,8 +230,8 @@ def test_phase1_diagnostic_capture_no_behavior_change_and_privacy() -> None:
     assert rec_alert.terrain_los_status == "clear"
     assert rec_alert.coverage_status == "confirmed"
     serialized = str(rec_alert.to_dict())
-    assert "41.0422" not in serialized
-    assert "28.9861" not in serialized
+    assert "41.1000" not in serialized
+    assert "28.8000" not in serialized
     assert rec_alert.observer_ref.startswith("obs_")
 
     # Case 2: Real suppression (final approach into LTFM Runway 17L before reaching observer south of airport)

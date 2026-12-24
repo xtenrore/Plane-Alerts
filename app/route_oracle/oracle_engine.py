@@ -72,6 +72,13 @@ _MIN_CREDIBLE_BRANCH_SHARE = 0.08
 _BRANCH_CLUSTER_DIST_KM = 6.5
 
 
+CADENCE_MIN_DAY_SHARE = 0.5  # a flight seen on fewer than half of the recorded days is not a schedule
+
+
+def _utc_day(ts: float) -> int:
+    return int(float(ts) // 86400)
+
+
 def is_active_current_flight_leg(
     leg: FlightLeg,
     *,
@@ -1184,6 +1191,8 @@ class RouteOracleEngine:
         active_season = iata_season_for_ts(now_utc)
         live_local_hr = local_operational_hour(now_utc, user_lon)
         grouped: dict[str, list[tuple[float, float, float, str, str]]] = defaultdict(list)
+        days_recorded = {_utc_day(leg.start_ts) for leg in legs}
+        days_passed: dict[str, set[int]] = defaultdict(set)
 
         for leg in legs:
             if leg.has_go_around:
@@ -1222,10 +1231,11 @@ class RouteOracleEngine:
             if active_wind != "CALM" and leg.wind_regime == active_wind:
                 w *= 1.20
             grouped[leg.callsign].append((fwd_hr * 3600.0, best_d, w, leg.origin_icao, leg.dest_icao))
+            days_passed[leg.callsign].add(_utc_day(best_ts))
 
         out: list[Next60CorridorCadence] = []
         for cs, rows in grouped.items():
-            if len(rows) < 2:
+            if len(rows) < 2 or len(days_passed[cs]) < CADENCE_MIN_DAY_SHARE * len(days_recorded):
                 continue
             total_w = sum(r[2] for r in rows)
             if total_w < 0.75:

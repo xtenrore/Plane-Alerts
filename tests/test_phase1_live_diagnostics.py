@@ -604,7 +604,7 @@ async def main():
     route_guard.destination_resolver._put("THY99", None, "unavailable", 600.0)
     uid = 910001
     await users_col().update_one({"user_id": uid}, {"$set": {"user_id": uid, "setup_complete": True, "active_profile_id": "p1"}}, upsert=True)
-    await locations_col().update_one({"user_id": uid}, {"$set": {"user_id": uid, "latitude": 41.015, "longitude": 28.979, "radius_km": 12.0, "geohash": "sxk9", "elevation_m": 45.0, "config_revision": "r1"}}, upsert=True)
+    await locations_col().update_one({"user_id": uid}, {"$set": {"user_id": uid, "latitude": 41.015, "longitude": 28.900, "radius_km": 12.0, "geohash": "sxk9", "elevation_m": 45.0, "config_revision": "r1"}}, upsert=True)
     await preferences_col().update_one({"user_id": uid}, {"$set": {"user_id": uid, "active_profile_id": "p1", "selected_categories": [], "custom_aircraft": ["B77W"], "disabled_types": [], "config_revision": "r1"}}, upsert=True)
     await storage_runtime.warm(db)
     storage_runtime.start()
@@ -621,9 +621,9 @@ async def main():
 
     t0 = time.time() - 12.0
     steps = [
-        (t0 + 0.0, 41.1800, 28.979),
-        (t0 + 5.0, 41.1749, 28.979),
-        (t0 + 10.0, 41.1698, 28.979),
+        (t0 + 0.0, 41.1800, 28.900),
+        (t0 + 5.0, 41.1749, 28.900),
+        (t0 + 10.0, 41.1698, 28.900),
     ]
     idx = {"i": 0}
     real_time = time.time

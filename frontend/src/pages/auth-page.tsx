@@ -235,9 +235,7 @@ export function AuthPage() {
               <span className="font-mono text-xs font-semibold uppercase tracking-wider">First-Run Setup</span>
             </div>
             <h1 className="font-display text-2xl font-bold text-[#f4f4f8]">Create Owner Account</h1>
-            <p className="text-xs text-[#9aa3b8]">
-              Passwords are Argon2id-hashed in local SQLite and sessions live strictly in HttpOnly cookies.
-            </p>
+            <p className="text-xs text-[#9aa3b8]">This account manages your Plane Alerts server.</p>
             <div>
               <label className="text-xs font-medium text-[#b9cde3]">Owner Email</label>
               <input className={inputCls} type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@xtenrore.com" />
@@ -260,9 +258,6 @@ export function AuthPage() {
         {mode === "login" ? (
           <form onSubmit={handleLogin} className="space-y-4">
             <h1 className="font-display text-2xl font-bold text-[#f4f4f8]">Sign in to Plane Alerts</h1>
-            <p className="text-xs text-[#9aa3b8]">
-              Secured with Argon2id + HttpOnly SQL sessions. Never stored in browser storage.
-            </p>
             <div>
               <label className="text-xs font-medium text-[#b9cde3]">Email or Username</label>
               <input

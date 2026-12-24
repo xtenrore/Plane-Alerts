@@ -148,10 +148,9 @@ def shared_midpoint_motion(
             projected_heading = next_heading
             if altitude is not None:
                 next_alt = altitude + vertical_rate * vr_factor * step_s
-                if vertical_rate < 0:
-                    altitude = max(0.0, next_alt)
-                else:
-                    altitude = min(15500.0, next_alt)
+                next_alt = max(0.0, next_alt) if vertical_rate < 0 else min(15500.0, next_alt)
+                projected_speed = max(20.0, t.speed_after_altitude_change(projected_speed, altitude, next_alt))
+                altitude = next_alt
         points.append(
             MidpointMotionPoint(
                 seconds=float(seconds),

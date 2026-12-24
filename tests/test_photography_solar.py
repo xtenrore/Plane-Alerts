@@ -11,8 +11,8 @@ def test_bearing_cardinal_directions():
 
 def test_solar_context_has_deterministic_geometry():
     ctx = get_solar_context(
-        41.0082,
-        28.9784,
+        51.5007,
+        -0.1246,
         "Europe/Istanbul",
         now=datetime(2026, 9, 13, 12, 0, tzinfo=timezone.utc),
         subject_latitude=41.05,

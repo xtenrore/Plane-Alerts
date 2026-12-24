@@ -1011,7 +1011,7 @@ export function DashboardPage() {
         public_opt_in: pairPublic,
       });
       setPairCode("");
-      notify("success", "Local node paired! Zero port forwarding required.");
+      notify("success", "Local node paired.");
       await Promise.all([loadAll(), refresh()]);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Pairing failed.");
@@ -1164,7 +1164,7 @@ export function DashboardPage() {
             <p className="mt-1.5 text-xs leading-relaxed text-[#9aa3b8]">
               {activeSubsCount > 0
                 ? `${activeSubsCount} device(s) connected for direct lock-screen alerts.`
-                : "Connect your iPhone or Android in 30 seconds — no Telegram app needed."}
+                : "Connect your iPhone or Android in 30 seconds."}
             </p>
             <Button variant="secondary" size="sm" className="mt-3 w-full" onClick={() => setGuideOpen(true)}>
               Help — how do I do this?
@@ -2007,7 +2007,7 @@ export function DashboardPage() {
                   <div>
                     <h2 className="font-display text-lg font-bold">Native Push Notifications (iPhone, Android &amp; Desktop)</h2>
                     <p className="mt-1 text-xs text-[#9aa3b8]">
-                      Direct RFC 8291/8292 encrypted push straight to your devices with zero Telegram dependency.
+                      Alerts sent straight to your phone or computer.
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -2378,9 +2378,9 @@ export function DashboardPage() {
           {tab === "nodes" ? (
             <div className="space-y-6">
               <Card>
-                <h2 className="font-display text-lg font-bold">Pair a Local Raspberry Pi / LAN Node (Zero Port Forwarding)</h2>
+                <h2 className="font-display text-lg font-bold">Pair a Raspberry Pi or Home Server</h2>
                 <p className="mt-1 text-xs text-[#9aa3b8]">
-                  Enter the 6-digit pairing code shown on your local Plane Alerts v7 installer. Your home node opens an encrypted outbound WebSocket — zero router ports required.
+                  Enter the 6-digit pairing code shown on your local Plane Alerts v7 installer. Your home server connects by itself.
                 </p>
                 <form onSubmit={handlePairNode} className="mt-4 grid gap-3 sm:grid-cols-2">
                   <div>

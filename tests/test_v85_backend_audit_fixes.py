@@ -416,9 +416,9 @@ def test_cached_clouds_and_sticky_providers_are_readable(monkeypatch) -> None:
     from app.worker import v35
 
     monkeypatch.setitem(weather._CELL_CACHE, (41.0, 29.0), (time.monotonic() + 60, SimpleNamespace(cloud_cover_total_pct=73.0)))
-    assert cached_cloud_cover_pct(41.01, 28.98) == 73.0
+    assert cached_cloud_cover_pct(41.04, 29.04) == 73.0
     monkeypatch.setitem(weather._CELL_CACHE, (41.0, 29.0), (time.monotonic() - 1, SimpleNamespace(cloud_cover_total_pct=73.0)))
-    assert cached_cloud_cover_pct(41.01, 28.98) is None
+    assert cached_cloud_cover_pct(41.04, 29.04) is None
     monkeypatch.setattr(v35._shared_poller, "_provider_cursor", {"region": 1}, raising=False)
     assert len(sentinel_network._live_sticky_public_providers()) == 1
 

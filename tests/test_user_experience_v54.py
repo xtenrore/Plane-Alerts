@@ -23,7 +23,7 @@ EXPECTED_PRESETS = {
 
 def _base() -> dict:
     return {
-        "location": {"latitude": 41.0123, "longitude": 28.9876, "geohash": "sxk9", "radius_km": 12.0},
+        "location": {"latitude": 41.9012, "longitude": 12.4987, "geohash": "sxk9", "radius_km": 12.0},
         "preferences": {
             "proximity_3d": {"altitude_relevance": True},
             "camera_body": "Canon R7",
@@ -34,7 +34,7 @@ def _base() -> dict:
 
 
 def test_release_identity_and_physical_predictor_are_pinned():
-    assert VERSION == "8.5.0"
+    assert VERSION == "8.6.0"
     assert PREDICTION_VERSION == "5.3-3d-proximity-age-aware"
 
 
@@ -50,8 +50,8 @@ def test_all_six_roadmap_presets_exist_with_supported_categories():
 def test_presets_preserve_coordinates_and_unrelated_preferences():
     for preset in PRESETS:
         config = apply_preset(_base(), preset.preset_id)
-        assert config["location"]["latitude"] == 41.0123
-        assert config["location"]["longitude"] == 28.9876
+        assert config["location"]["latitude"] == 41.9012
+        assert config["location"]["longitude"] == 12.4987
         assert config["location"]["geohash"] == "sxk9"
         assert config["location"]["radius_km"] == preset.radius_km
         assert config["preferences"]["proximity_3d"] == {"altitude_relevance": True}

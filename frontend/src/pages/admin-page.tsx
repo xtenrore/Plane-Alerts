@@ -325,7 +325,7 @@ export function AdminPage() {
     try {
       const res = await apiPatch<{ settings: Record<string, unknown> }>("/api/v7/admin/settings", patch);
       setSysSettings(res.settings);
-      notify("success", "System setting updated live (zero restart).");
+      notify("success", "System setting updated.");
       await loadCore();
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Could not update setting.");
@@ -529,7 +529,7 @@ export function AdminPage() {
               <ToggleSwitch
                 checked={Boolean(sysSettings.community_relay_enabled)}
                 label="Community LAN-to-Cloud WebSocket Relay Enabled"
-                description="Allow self-hosted Raspberry Pis (0.0.0.0) to pair with zero port forwarding."
+                description="Allow self-hosted Raspberry Pis (0.0.0.0) to pair with this server."
                 onChange={(v) => void patchSetting({ community_relay_enabled: v })}
               />
               <ToggleSwitch
