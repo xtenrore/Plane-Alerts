@@ -70,6 +70,7 @@ async def pwa_icons(filename: str) -> FileResponse:
     return FileResponse(path, headers={"Cache-Control": "public, max-age=86400"})
 
 
+@frontend_router.get("/developers")
 @frontend_router.get("/auth")
 @frontend_router.get("/setup")
 @frontend_router.get("/app")

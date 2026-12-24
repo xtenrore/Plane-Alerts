@@ -152,6 +152,11 @@ class LocalRegionalRouteFallback:
             include_corridor_cadence=include_corridor_cadence,
         )
 
+    def passes_near(self, callsigns: Sequence[str], *, user_lat: float, user_lon: float, **options: Any) -> dict[str, list[dict[str, Any]]]:
+        self.activate(user_lat, user_lon)
+        _, engine = self._ensure_store()
+        return engine.passes_near(callsigns, user_lat=user_lat, user_lon=user_lon, **options)
+
     def status(self) -> dict[str, Any]:
         with self._lock:
             if self._store is None:

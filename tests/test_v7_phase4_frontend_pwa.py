@@ -19,7 +19,7 @@ def test_v7_pwa_assets_manifest_service_worker_and_content_negotiation():
             # Browser Accept: text/html receives the v7 Scrollcraft Landing Page SPA!
             browser_root = client.get("/", headers={"Accept": "text/html,application/xhtml+xml"})
             assert browser_root.status_code == 200
-            assert "Plane Alerts v7" in browser_root.text
+            assert "<title>Plane Alerts" in browser_root.text
             assert "/assets/" in browser_root.text
 
             # PWA Manifest & Service Worker
@@ -37,7 +37,9 @@ def test_v7_pwa_assets_manifest_service_worker_and_content_negotiation():
             # Icons & SPA routes
             assert client.get("/icons/icon-192.png").status_code == 200
             assert client.get("/icons/icon.svg").status_code == 200
-            for spa_path in ("/auth", "/setup", "/app", "/summaries", "/admin-v7", "/settings/push"):
+            assert client.get("/icons/icon-maskable-512.png").status_code == 200
+            assert client.get("/api/v1/docs", follow_redirects=False).headers["location"] == "/developers"
+            for spa_path in ("/auth", "/setup", "/developers", "/app", "/summaries", "/admin-v7", "/settings/push"):
                 r = client.get(spa_path)
                 assert r.status_code == 200, f"SPA route {spa_path} returned {r.status_code}"
                 assert '<div id="root"></div>' in r.text

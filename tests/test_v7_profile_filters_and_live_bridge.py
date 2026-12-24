@@ -224,10 +224,3 @@ async def test_live_bridge_loads_active_v7_profiles_and_dispatches_push(
     assert len(passes) == 1
     assert passes[0]["aircraft_type"] == "A124"
     assert passes[0]["rarity_score"] >= 60
-
-
-def test_landing_page_uses_real_scrollcraft_mount_api() -> None:
-    repo = Path(__file__).resolve().parent.parent
-    src = (repo / "frontend" / "src" / "pages" / "landing-page.tsx").read_text(encoding="utf-8")
-    assert "window.ScrollCraft?.mount(" in src
-    assert "Scrollcraft?.init" not in src

@@ -227,15 +227,15 @@ def test_daily_summary_accepts_hhmmss_and_normalizes_to_hhmm(tmp_path: Path):
         v7_db_mod.v7_db.reconfigure(orig_path)
 
 
-def test_compiled_v72_frontend_contains_fixed_toast_and_inline_save_markers():
-    """Verify built frontend assets include viewport-fixed toast and inline saved feedback."""
+def test_compiled_frontend_contains_toasts_save_bar_and_setup_hint():
+    """The built site has its messages, its save bar and the setup hint."""
     assets_dir = Path(__file__).resolve().parents[1] / "app" / "v7" / "static_dist" / "assets"
     js_files = sorted(assets_dir.glob("*.js"))
     assert js_files, "Expected compiled JS bundle in app/v7/static_dist/assets/"
     bundle = "\n".join(p.read_text(encoding="utf-8", errors="ignore") for p in js_files)
-    assert "data-pa-toast" in bundle
-    assert "data-pa-inline-saved" in bundle
-    assert "Use Browser TZ" in bundle
+    assert "toasts" in bundle
+    assert "savebar" in bundle and "Not saved yet" in bundle
+    assert "Scroll down to continue" in bundle
     assert "/summaries" in bundle
 
 
