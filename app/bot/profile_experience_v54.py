@@ -53,15 +53,8 @@ def brand_next60_html_v54(html: str) -> str:
 async def _home_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
     active = await get_active_profile(user_id)
     profiles = await list_profiles(user_id)
-    lines = ["<b>Alert Profiles</b>", "", "Switch setups without rebuilding your alerts.", ""]
-    rows = []
-    for profile in profiles:
-        is_active = bool(active and profile.get("profile_id") == active.get("profile_id"))
-        marker = "✓ " if is_active else ""
-        lines.append(f"<b>{marker}{legacy._esc(profile.get('name'))}</b>")
-        lines.append(legacy._esc(profile_summary(profile)))
-        lines.append("")
-        rows.append([_b(f"{marker}{profile.get('name')}", f"ux54:o:{profile['profile_id']}")])
+    entries, rows = legacy._profile_list(profiles, str((active or {}).get("profile_id") or ""), "ux54:o:")
+    lines = ["<b>Alert Profiles</b>", "", "Switch setups without rebuilding your alerts.", "", *entries]
     rows.extend([
         [_b("New Profile", "ux54:new"), _b("Status", "ux54:status")],
         [_b("Close", "ux54:close")],
@@ -306,7 +299,7 @@ async def callback_v54(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             await legacy._clear_state(uid)
             await legacy._show(update, "Profiles closed. Use /profiles whenever you want to return.")
         elif data == "ux54:new":
-            await _render_new_method(update)
+            await (_render_new_method(update) if await legacy._has_room(uid) else legacy._start_create(update, uid))
         elif data == "ux54:presets":
             await _render_presets(update)
         elif data == "ux54:custom":

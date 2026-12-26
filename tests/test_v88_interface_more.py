@@ -238,3 +238,65 @@ await b.open(DIST, "/app", serve()); await b.until(() => document.querySelector(
 say(document.querySelectorAll("a").filter((a) => a.closest(".sources")).map((a) => a.getAttribute("href")));
 """)
     assert {"https://adsb.fi", "https://adsb.lol", "https://open-meteo.com", "https://opensky-network.org"} <= set(links)
+
+
+async def test_somebody_with_very_many_bot_profiles_can_still_open_the_list(chat):
+    """Every copy made the list longer, until Telegram refused it and nobody got to their profiles any more."""
+    from app.alert_profiles import create_profile, list_profiles
+
+    await _set_up(chat)
+    first = (await list_profiles(chat.uid))[0]
+    for number in range(120):
+        await create_profile(chat.uid, f"A rather long name for a place <{number}>", first["config"])
+    for command in ("/profiles", "/profiles"):
+        sent = [body for name, body in await chat.text(command) if name in ("sendMessage", "editMessageText")]
+        assert sent and len(sent[-1]["text"]) <= 4096 and "more below" in sent[-1]["text"]
+        assert len(chat.menu) <= 100 and chat.menu[0]["callback_data"].endswith(first["profile_id"]), "the one in use comes first"
+    assert "the most a chat can hold" in shown(await chat.press(f"pf:d:{first['profile_id']}"))
+    assert "the most a chat can hold" in shown(await chat.press("ux54:new"))
+    assert len(await list_profiles(chat.uid)) == 121
+
+
+async def test_a_bot_button_pressed_twice_is_not_called_a_failure(chat, monkeypatch):
+    ordinary = chat.server.do_request
+
+    async def as_telegram_does(url, method, request_data=None, **more):
+        if url.endswith("/editMessageText"):
+            return 400, b'{"ok":false,"error_code":400,"description":"Bad Request: message is not modified: it is the same"}'
+        return await ordinary(url, method, request_data, **more)
+
+    monkeypatch.setattr(chat.server, "do_request", as_telegram_does)
+    assert "couldn't finish" not in shown(await chat.press("terms:cancel"))
+
+
+async def test_a_whole_essay_is_not_taken_for_a_camera(chat):
+    """It was saved, and from then on every answer with its name in it was too long for Telegram."""
+    for command in ("/camera", "/lens"):
+        await chat.text(command)
+        assert "too long" in shown(await chat.text("Canon R7 " * 400))
+        assert "too long" not in shown(await chat.text("Canon R7" if command == "/camera" else "RF 200-800mm"))
+
+
+async def test_one_slow_forecast_does_not_keep_everybody_else_waiting(chat, monkeypatch):
+    """The bot takes one message after the other, so whoever asked for a forecast held up the whole bot."""
+    import asyncio
+
+    from app.bot import next60
+    from app.photography import telegram as photography
+
+    await _set_up(chat)
+    ready = asyncio.Event()
+
+    async def slow(*_a, **_k):
+        await ready.wait()
+        raise RuntimeError("only the waiting matters here")
+
+    monkeypatch.setattr(next60, "build_next60_docs", slow)
+    monkeypatch.setattr(photography, "get_conditions_for_user", slow)
+    for command in ("/next60", "/forecast", "/conditions"):
+        await asyncio.wait_for(chat.text(command), 2.0)
+    assert shown(await asyncio.wait_for(chat.text("/status"), 2.0)), "somebody else is answered in between"
+    before = len(chat.server.calls)
+    ready.set()
+    await asyncio.sleep(0.2)
+    assert "couldn't finish" in shown(chat.server.calls[before:]), "a failure is still told"

@@ -8,6 +8,7 @@ from traceback import walk_tb
 
 from pymongo.errors import PyMongoError
 from telegram import Update
+from telegram.error import BadRequest
 from telegram.ext import Application, ContextTypes
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,8 @@ async def _storage_error_handler(update: object, context: ContextTypes.DEFAULT_T
     exc = context.error
     if isinstance(exc, asyncio.CancelledError):
         raise exc
+    if isinstance(exc, BadRequest) and "message is not modified" in str(exc).lower():
+        return  # a button pressed twice: the message already shows what was asked for
     if _is_storage_error(exc):
         logger.warning("telegram_storage_temporarily_unavailable error=%s", type(exc).__name__)
         message = _STORAGE_MESSAGE
