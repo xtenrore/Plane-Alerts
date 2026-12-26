@@ -1755,3 +1755,11 @@ async def admin_audit_logs(
             item["details"] = {}
         parsed.append(item)
     return {"items": parsed, "total": total, "limit": limit, "offset": offset}
+
+
+@router.get("/uptime")
+async def admin_uptime(days: int = Query(default=7, ge=1, le=90), _: AuthContext = Depends(require_admin)) -> dict[str, Any]:
+    from app.blackbox import blackbox
+    from app.recovery import caretaker
+
+    return {**await asyncio.to_thread(blackbox.report, days), "parts": caretaker.snapshot(), "running_s": round(time.time() - _BOOT_TIME)}
