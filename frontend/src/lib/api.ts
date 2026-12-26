@@ -3,6 +3,8 @@
  * Never stores passwords or session tokens in localStorage or sessionStorage.
  */
 
+import { answered, unanswered } from "./reach";
+
 export class ApiError extends Error {
   status: number;
   detail: unknown;
@@ -62,11 +64,15 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
     const contentType = resp.headers.get("content-type") || "";
     data = contentType.includes("application/json") ? await resp.json().catch((e) => { if (e instanceof SyntaxError) return {}; throw e; }) : await resp.text();
   } catch {
+    unanswered();
     throw new ApiError(0, stop.signal.aborted ? "The server takes very long to answer." : navigator.onLine === false ? "You are offline." : "The server cannot be reached.");
   } finally {
     clearTimeout(late);
   }
 
+  // Cloudflare answers with 502 to 530 when it does not reach the server. A full server says so itself, in JSON.
+  const itself = (resp.headers.get("content-type") || "").includes("application/json");
+  if (resp.status >= 502 && !itself) unanswered(); else answered();
   if (!resp.ok) {
     let msg = resp.status >= 500 ? "The server is not answering right now." : `Request failed (HTTP ${resp.status})`;
     if (data && typeof data === "object" && "detail" in data) {
