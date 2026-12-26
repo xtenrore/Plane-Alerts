@@ -569,10 +569,10 @@ def test_interface_22_running_setup_again_keeps_what_was_not_touched(tmp_path):
 const sent = {}, keep = (k) => (body) => { sent[k] = body; return [200, { profile: { ...home, ...body }, settings: body }]; };
 await b.open(DIST, "/app", serve({ "PATCH /api/v7/me/profiles/p1": keep("profile"), "PATCH /api/v7/me/daily-summary": keep("summary"), "PATCH /api/v7/me/onboarding": {} }));
 await b.until(() => b.find("Refresh"), "overview"); await b.click(b.find("Run setup again")); await b.until(() => document.querySelector(".su-view"), "setup");
-const view = document.querySelector(".su-view"); view.clientHeight = 700; view.scrollHeight = 2100;
+const view = document.querySelector(".su-view"); view.clientHeight = 700; view.scrollHeight = 2800;
 document.querySelectorAll("section").filter((s) => s.closest(".su-track")).forEach((s, i) => { s.offsetTop = i * 700; s.offsetHeight = 700; });
 view.scrollTo = ({ top }) => { view.scrollTop = top; view.dispatchEvent({ type: "scroll" }); };
-for (const label of ["Next", "Next", "Start watching"]) { await b.until(() => b.find(label), label); await b.click(b.find(label)); await b.pass(500); }
+for (const label of ["Next", "Next", "Next", "Start watching"]) { await b.until(() => b.find(label), label); await b.click(b.find(label)); await b.pass(500); }
 await b.until(() => sent.profile && !document.querySelector(".su-view"), "saved"); say(sent);
 """)
     chosen = sent["profile"].get("filter", {}).get("selected_categories", ["All Aircraft"])

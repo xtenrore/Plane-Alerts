@@ -4,11 +4,18 @@ Plane Alerts is an aircraft spotting alert platform you can use via **either the
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v8.8.0**
+**Current code version: Plane Alerts v9.0.0**
 
 **Current prediction version: `7.0`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Telegram Bot: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v9.0.0 — A First Sign-in That Works on Every Phone, and One Look for Every Email
+
+- **Home Screen first:** setup starts with drawn steps for the phone and browser you are using, because an iPhone only gives alerts to an app on the Home Screen. A computer shows a QR code for the phone.
+- **New emails:** the daily summary, codes and test emails are white, black and easy to read, also in dark mode.
+- **The last old pages are gone:** Next 60 inside Telegram, the page for a full server, the old admin page and the text of the installer.
+- See [release notes](docs/releases/v9.0.0.md).
 
 ## v8.8.0 — Ready for Many Users
 

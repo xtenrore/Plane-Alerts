@@ -37,8 +37,7 @@ def test_community_installer_v7_self_test_banner_and_secret_redaction(capsys):
     inst = _load_installer()
     url = inst.print_lan_gui_banner(port=8000, exposure_mode="lan_plus_cloud")
     out = capsys.readouterr().out
-    assert "0.0.0.0:8000" in out
-    assert "Static DHCP IP" in out
+    assert url in out and "router" in out
     assert url.endswith(":8000/setup")
     assert inst.redact_value("V7_NODE_TOKEN", "pa_node_abc") == "***"
     assert inst.redact_value("V7_MASTER_KEY", "master_xyz") == "***"

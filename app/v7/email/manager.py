@@ -12,6 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from app.v7.db import OneConnection, V7Database, utc_now_iso, v7_db
+from app.v7.email import layout
 from app.v7.email.providers import (
     BrevoAPIProvider,
     CloudflareWorkerProvider,
@@ -410,9 +411,9 @@ class EmailManager:
             test_res = await self.send_email(
                 EmailMessagePayload(
                     to=test_recipient,
-                    subject="Plane Alerts v7.0 — Live Mail Diagnostic",
-                    text="This is a live diagnostic email from Plane Alerts v7.0 confirming your mail delivery pipeline is active.",
-                    html="<p><strong>Plane Alerts v7.0</strong> live mail diagnostic succeeded. Your verification and daily rare-planes summary emails are ready.</p>",
+                    subject="Plane Alerts test email",
+                    text="It works. This server can send sign-in codes and daily summaries.",
+                    html=layout.letter("It works.", layout.text("This server can send sign-in codes and daily summaries."), why="You get this because somebody tested the email settings of this server."),
                     from_email=DEFAULT_SUMMARY_FROM,
                     purpose="diagnostic",
                 )

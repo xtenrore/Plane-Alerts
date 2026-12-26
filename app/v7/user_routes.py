@@ -17,6 +17,7 @@ from app.bot.flight_links import adsb_fi_url, adsb_lol_url, flightradar24_url
 from app.front_door import server_busy
 from app.v7.daily_summary import email_every_days, generate_and_deliver_summary_for_user, run_due_daily_summaries
 from app.v7.db import OneConnection, utc_now_iso, v7_db
+from app.v7.email import layout as email_layout
 from app.v7.email.manager import email_manager
 from app.v7.email.providers import DEFAULT_SUMMARY_FROM, EmailMessagePayload
 from app.v7.live_bridge import (
@@ -1138,9 +1139,9 @@ async def test_my_email_delivery(ctx: AuthContext = Depends(require_auth_csrf)) 
     res = await email_manager.send_email(
         EmailMessagePayload(
             to=str(ctx.user["email"]),
-            subject="Plane Alerts — Email Delivery Test",
-            text="Your Plane Alerts email delivery is working cleanly.",
-            html="<p><strong>Plane Alerts</strong> — your email delivery test succeeded.</p>",
+            subject="Plane Alerts test email",
+            text="It works. Your emails from Plane Alerts arrive.",
+            html=email_layout.letter("It works.", email_layout.text("Your emails from Plane Alerts arrive."), why="You get this because you pressed Send me a test."),
             from_email=DEFAULT_SUMMARY_FROM,
             purpose="diagnostic",
             user_id=ctx.user_id,

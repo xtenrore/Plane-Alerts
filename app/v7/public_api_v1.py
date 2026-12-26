@@ -22,7 +22,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import PlainTextResponse, RedirectResponse
 
 from app.aircraft.airframe_age import parse_built_year, resolve_aircraft_age_years
 from app.aircraft.providers import DailyAllowance, get_http_client
@@ -412,52 +412,10 @@ async def public_api_route(
     }
 
 
-_API_DOCS_HTML = """<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Plane Alerts Public API v1</title>
-  <style>
-    :root { --bg:#09090b; --card:#11131a; --border:#232736; --text:#f4f4f8; --muted:#9aa3b8; --accent:#7c6cff; --cyan:#38bdf8; }
-    * { box-sizing:border-box; }
-    body { margin:0; font-family:ui-sans-serif,system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); line-height:1.55; }
-    .wrap { max-width:920px; margin:0 auto; padding:48px 20px 80px; }
-    .pill { display:inline-block; padding:4px 10px; border-radius:999px; border:1px solid rgba(124,108,255,.45); background:rgba(124,108,255,.12); color:#c4bcff; font-size:12px; font-family:ui-monospace,monospace; }
-    h1 { font-size:34px; margin:14px 0 8px; letter-spacing:-0.02em; }
-    p.lead { color:var(--muted); margin:0 0 28px; max-width:680px; }
-    .grid { display:grid; gap:14px; }
-    .card { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:18px 20px; }
-    .ep { font-family:ui-monospace,monospace; font-size:14px; color:var(--cyan); font-weight:600; }
-    .desc { color:var(--muted); font-size:14px; margin:6px 0 0; }
-    pre { background:#06070a; border:1px solid var(--border); border-radius:10px; padding:12px 14px; overflow-x:auto; font-size:12.5px; color:#d8e3f4; margin:10px 0 0; }
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <span class="pill">NO ACCOUNT REQUIRED · 120 REQ/MIN · 5,000 REQ/DAY PER IP</span>
-    <h1>Plane Alerts Public API v1</h1>
-    <p class="lead">Aircraft overhead, Next 60 forecasts, sky conditions, airframe details and spotting statistics. No key or account needed.</p>
-    <div class="grid">
-      <div class="card"><div class="ep">GET /api/v1/health</div><p class="desc">Service status, active version, and rate-limit policy.</p></div>
-      <div class="card"><div class="ep">GET /api/v1/limits</div><p class="desc">Inspect your IP's live remaining per-minute and daily quota.</p></div>
-      <div class="card"><div class="ep">GET /api/v1/stats</div><p class="desc">Community and server spotting totals, counted once an hour.</p></div>
-      <div class="card"><div class="ep">GET /api/v1/overhead?lat=0&amp;lon=0&amp;radius_km=25</div><p class="desc">Aircraft around any point right now, with distance, altitude, category and age.</p></div>
-      <div class="card"><div class="ep">GET /api/v1/next60?lat=0&amp;lon=0&amp;radius_km=20</div><p class="desc">Aircraft expected to pass any point within the next 60 minutes.</p></div>
-      <div class="card"><div class="ep">GET /api/v1/aircraft/{icao_hex}</div><p class="desc">Airframe type, operator, manufacturer and age from the public register.</p></div>
-      <div class="card"><div class="ep">GET /api/v1/visibility?lat=0&amp;lon=0</div><p class="desc">Sun height and light (daylight, twilight or night) at any point.</p></div>
-      <div class="card"><div class="ep">GET /api/v1/routes/{callsign}</div><p class="desc">Where a flight comes from and where it goes.</p></div>
-    </div>
-  </div>
-</body>
-</html>
-"""
-
-
-@router.get("/docs", response_class=HTMLResponse)
+@router.get("/docs")
 async def public_api_docs_portal() -> Response:
     from app.v7.frontend_routes import has_built_frontend
 
     if has_built_frontend():
         return RedirectResponse("/developers", status_code=302)
-    return HTMLResponse(content=_API_DOCS_HTML)
+    return PlainTextResponse("The web interface is not installed here. All addresses of the API: https://planealerts.xtenrore.com/developers")
