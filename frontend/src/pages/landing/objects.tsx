@@ -1,3 +1,4 @@
+import { API } from "@/lib/api";
 import photo from "../../assets/landing-photo.webp";
 import { useEffect, useState } from "react";
 
@@ -53,7 +54,7 @@ export function Printout() {
   const [r, setR] = useState<{ status: number; ms: number; body: Vis } | null>(null), [bad, setBad] = useState(false);
   useEffect(() => {
     let on = true; const t = performance.now();
-    fetch(Q, { headers: { Accept: "application/json" } }).then(async (x) => { const body = await x.json(); if (on) setR({ status: x.status, ms: performance.now() - t, body }); }).catch(() => { if (on) setBad(true); });
+    fetch(API + Q, { headers: { Accept: "application/json" } }).then(async (x) => { const body = await x.json(); if (on) setR({ status: x.status, ms: performance.now() - t, body }); }).catch(() => { if (on) setBad(true); });
     return () => { on = false; };
   }, []);
   const b = r?.body, rows: [string, string][] = b && r.status === 200 ? [["latitude", "0.0"], ["longitude", "0.0"], ["timestamp_utc", `"${String(b.timestamp_utc ?? "").slice(0, 19)}Z"`], ["solar_elevation_deg", String(b.solar_elevation_deg)], ["is_dark", String(b.is_dark)], ["is_twilight", String(b.is_twilight)], ["cloud_cover_pct", String(b.cloud_cover_pct ?? null)], ["badge_text", `"${b.badge_text ?? ""}"`]] : [];
