@@ -121,7 +121,18 @@ def test_deleting_the_active_profile_activates_another(v7) -> None:
 # ── Privacy and accounts ────────────────────────────────────────────────────
 
 
-def test_forgot_password_does_not_reveal_accounts(v7, monkeypatch) -> None:
+@pytest.fixture
+def mail_works(monkeypatch):
+    from app.v7 import verification_dispatcher
+
+    async def sender(_message):
+        return {"ok": True, "provider_type": "test"}
+
+    monkeypatch.setattr(verification_dispatcher, "_active_sender", sender)
+    monkeypatch.setattr(verification_dispatcher, "_outlook", None)
+
+
+def test_forgot_password_does_not_reveal_accounts(v7, monkeypatch, mail_works) -> None:
     from app.v7 import auth_routes
 
     sent: list[str] = []
@@ -139,7 +150,7 @@ def test_forgot_password_does_not_reveal_accounts(v7, monkeypatch) -> None:
     assert sent == ["owner@example.com"]
 
 
-def test_reset_codes_have_a_cooldown(v7, monkeypatch) -> None:
+def test_reset_codes_have_a_cooldown(v7, monkeypatch, mail_works) -> None:
     from app.v7 import auth_routes
 
     monkeypatch.setattr(auth_routes, "_dev_return_codes_enabled", lambda: True)

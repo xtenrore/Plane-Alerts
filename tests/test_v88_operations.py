@@ -233,6 +233,8 @@ def test_an_update_needs_room_and_says_so_before_it_changes_anything(machine, ho
 
 @posix_only
 def test_the_updater_works_when_the_folder_belongs_to_somebody_else(machine, home, monkeypatch):
+    for scope in ("GLOBAL", "SYSTEM"):  # some computers, such as GitHub's, trust every folder
+        monkeypatch.setenv(f"GIT_CONFIG_{scope}", os.devnull)
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")  # git's own switch for this case
     refused = subprocess.run(["git", "status"], cwd=home, capture_output=True, text=True)
     assert "dubious ownership" in refused.stderr
