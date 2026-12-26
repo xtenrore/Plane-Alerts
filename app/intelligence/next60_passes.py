@@ -301,8 +301,9 @@ class TrackPasses:
         self._tracks: Any = None
         self._read: dict[tuple[int, int], int] = {}
         self._lock = threading.Lock()
-        # Flight number and UTC day: for every visit its closest moment, the distance and where that is in the track.
-        self.visits: dict[tuple[str, str], tuple[tuple[float, float, int], ...]] = {}
+        # Flight number and UTC day: for every visit its closest moment, the distance, where that is in the track and the
+        # number of that track. A track that is recorded anew gets a new number, and positions in the old one mean nothing in it.
+        self.visits: dict[tuple[str, str], tuple[tuple[float, float, int, int], ...]] = {}
 
     def look(self, since: float, now: float) -> None:
         """Take in what is new in the map cells around the place."""
@@ -319,9 +320,9 @@ class TrackPasses:
                 for entry in new:
                     track, a = tracks[entry >> 8], (entry & 0xFF) * STRIDE
                     if track is not None and since <= track.points[a + STRIDE] <= now:
-                        self._take(track, a)
+                        self._take(track, a, entry >> 8)
 
-    def _take(self, track: Any, a: int) -> None:
+    def _take(self, track: Any, a: int, number: int) -> None:
         p = track.points
         east, north = _east_deg(p[a + 2], self._longitude) * self._per_lon, (p[a + 1] - self._latitude) * _KM_PER_LAT
         d_east, d_north = _east_deg(p[a + 6], p[a + 2]) * self._per_lon, (p[a + 5] - p[a + 1]) * _KM_PER_LAT
@@ -334,10 +335,10 @@ class TrackPasses:
         visits = self.visits.get(key, ())
         for i, visit in enumerate(visits):
             if abs(visit[0] - at) <= SAME_PASS_S:
-                if km < visit[1]:
-                    self.visits[key] = (*visits[:i], (at, km, a), *visits[i + 1:])
+                if number > visit[3] or (number == visit[3] and km < visit[1]):
+                    self.visits[key] = (*visits[:i], (at, km, a, number), *visits[i + 1:])
                 return
-        self.visits[key] = (*visits, (at, km, a))
+        self.visits[key] = (*visits, (at, km, a, number))
 
     def first_after(self, track: Any, at: float) -> tuple[float, float] | None:
         """When, and how close, that flight came by after this moment."""
@@ -348,11 +349,16 @@ class TrackPasses:
 
     def passes(self, since: float, now: float, *, hours: tuple[float, float] = (-_DAY_S, _DAY_S)) -> list[tuple[Pass, Any, int]]:
         """The passes with their track and the position in it. With ``hours`` only those so many seconds before or after this time of day."""
-        track_of = {(track.callsign, track.utc_date): track for track in list(self._tracks or ()) if track is not None} if self.visits else {}
+        with self._lock:  # not halfway through a look
+            tracks, seen = self._tracks, [visit for visits in self.visits.values() for visit in visits]
+        if any(tracks[number] is None for *_, number in seen):  # recorded anew since the last look
+            self.look(since, now)
+            with self._lock:
+                tracks, seen = self._tracks, [visit for visits in self.visits.values() for visit in visits]
         out = []
-        for key, visits in list(self.visits.items()):
-            track = track_of.get(key)
-            for at, km, a in visits if track is not None else ():
+        for at, km, a, number in seen:
+            track = tracks[number]
+            if track is not None:
                 if since <= at <= now and hours[0] <= (at - now + _DAY_S / 2.0) % _DAY_S - _DAY_S / 2.0 <= hours[1]:
                     last_seen = track.points[-STRIDE]
                     if at < last_seen - 1.0 or now - at >= 300.0:  # otherwise it is still coming closer

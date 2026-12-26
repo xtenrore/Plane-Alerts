@@ -252,12 +252,16 @@ class RoutePointIndex:
             self._filed += more
             self._points += (len(track.points) - len(old.points)) // STRIDE
             return
-        self._drop(key)
+        # The new version is filed before the old one goes, so that whoever reads along always finds one of them.
         self._tracks[key], self._numbers[key] = track, len(tracks)
         tracks.append(track)
         track.filed = self._flow.file(self._numbers[key], track.points)
         self._filed += track.filed
         self._points += len(track.points) // STRIDE
+        if old is not None and number is not None:
+            tracks[number] = None
+            self._stale += old.filed
+            self._points -= len(old.points) // STRIDE
 
     def _refile(self) -> None:
         flow, filed = _Flow(), 0

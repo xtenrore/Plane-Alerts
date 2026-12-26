@@ -138,3 +138,44 @@ else: print(-1)
     result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     assert int(result.stdout) == -1 or int(result.stdout) > 50, result.stdout
+
+
+def test_a_track_that_is_recorded_anew_does_not_break_the_forecast(tmp_path, monkeypatch):
+    """Found in the stress test under a busy sky: long tracks are thinned out when they are saved, and the place in the
+    old track was then looked up in the shorter new one. That broke the whole forecast."""
+    import json
+    import sqlite3
+
+    from app.intelligence import next60_passes
+    from app.intelligence.route_point_index import RoutePointIndex
+
+    start = 1_798_200_000.0
+
+    def save(points: list[tuple[float, float]], updated_at: float) -> None:
+        with sqlite3.connect(path) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO route_days VALUES ('THY123', '2026-12-25', ?, ?, 'A321', ?)",
+                (updated_at, updated_at + 1e6, json.dumps([{"t": start + t, "lat": 0.0, "lon": lon, "altitude_m": 3000.0} for t, lon in points])),
+            )
+
+    path = tmp_path / "route_history.sqlite3"
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE route_days (callsign, utc_date, updated_at, expires_at, aircraft_type, points_json, PRIMARY KEY (callsign, utc_date))")
+    index = RoutePointIndex()
+    monkeypatch.setattr(next60_passes, "route_point_index", index)
+    whole = [(t, -0.4 + 0.001 * t) for t in range(0, 800, 10)]
+    save(whole, start + 800)
+    index.refresh(path)
+    tracks = next60_passes.TrackPasses(0.05, 0.0, 15.0)
+    tracks.look(start - 1, start + 5000)
+    before = tracks.passes(start - 1, start + 5000)
+    assert len(before) == 1
+
+    save(whole[::4], start + 801)
+    index._refreshed = float("-inf")
+    index.refresh(path)
+    after = tracks.passes(start - 1, start + 5000)
+
+    assert len(after) == 1
+    assert abs(after[0][0].at - before[0][0].at) < 2.0 and abs(after[0][0].km - before[0][0].km) < 0.05
+    assert after[0][1].points[after[0][2]] <= after[0][0].at, "the position belongs to the track it comes with"
