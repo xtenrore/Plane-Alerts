@@ -6,40 +6,81 @@ import logging
 import time
 from collections import OrderedDict
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from html import escape
 
 from telegram import Bot, InlineKeyboardMarkup
 from telegram.constants import ParseMode
-from telegram.error import BadRequest, Forbidden, TelegramError
+from telegram.error import BadRequest, Forbidden, NetworkError, TelegramError
+from telegram.request import HTTPXRequest
 
 from app.aircraft.models import NormalizedAircraft
 from app.config import settings
 from app.database import get_db, locations_col, users_col
 from app.photography.keyboards import notification_actions_keyboard
+from app.v7.alert_books import alert_books
+from app.v7.channels.reach import Reach, Unreachable
+from app.v7.channels.telegram_legacy import telegram_trouble
+from app.v7.channels.webpush import webpush_channel
+from app.worker.alert_delivery import Attempt, alert_delivery
 from app.worker.notification_telemetry import enqueue_auxiliary, enqueue_notification_event
 
 logger = logging.getLogger(__name__)
-_send_semaphore = asyncio.Semaphore(20)
+_TELEGRAM_LANES = 20
+_send_semaphore = asyncio.Semaphore(_TELEGRAM_LANES)
 _MIN_SEND_INTERVAL = 0.05
+# Telegram stops a bot at about 30 messages a second, and at one a second in the same chat.
+_TELEGRAM_GAP_S = 0.04
+_TELEGRAM_CHAT_REST_S = 1.0
+_next_telegram_turn = 0.0
+_telegram_reach = Reach()
 _bot_instance: Bot | None = None
 _LOCATION_CACHE_TTL_S = 600.0
 _LOCATION_CACHE_MAX = 2048
 _location_cache: OrderedDict[int, tuple[float, float, float]] = OrderedDict()
-_last_delivery_suppressed_reason: ContextVar[str | None] = ContextVar(
-    "plane_alerts_last_delivery_suppressed_reason",
-    default=None,
-)
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryNote:
+    """What the last try in this task learned besides the message id it returned."""
+
+    suppressed: str | None = None  # not sent on purpose, and why
+    again: bool | None = None  # whether another try makes sense; None: yes, if there is no message id
+    busy: bool = False  # the service is out of reach or has a long line, so the pause does not grow
+    reason: str = ""
+    retry_after_s: float = 0.0
+    rest_s: float = 0.0
+
+
+_delivery_note: ContextVar[DeliveryNote] = ContextVar("plane_alerts_delivery_note", default=DeliveryNote())
+
+
+def note_delivery(**note) -> None:
+    _delivery_note.set(DeliveryNote(**note))
+
+
+def last_attempt(message_id: int | None) -> Attempt:
+    """The last delivery call in this task, in the form the delivery queue works with."""
+    note = _delivery_note.get()
+    return Attempt(
+        message_id=message_id,
+        again=note.again if note.again is not None else message_id is None,
+        busy=note.busy,
+        reason=note.suppressed or note.reason,
+        retry_after_s=note.retry_after_s,
+        rest_s=note.rest_s,
+    )
 
 
 def set_last_delivery_suppressed_reason(reason: str | None) -> None:
     """Record why the most recent delivery call intentionally returned None."""
-    _last_delivery_suppressed_reason.set(reason)
+    note_delivery(suppressed=reason, again=False if reason else None)
 
 
 def get_last_delivery_suppressed_reason() -> str | None:
     """Return the intentional suppression reason from the last delivery call, if any."""
-    return _last_delivery_suppressed_reason.get()
+    return _delivery_note.get().suppressed
 
 
 def _safe(v: str) -> str:
@@ -54,8 +95,60 @@ def _safe_provider_text(value: str) -> str:
 def _get_bot() -> Bot:
     global _bot_instance
     if _bot_instance is None or _bot_instance.token != settings.telegram_bot_token:
-        _bot_instance = Bot(token=settings.telegram_bot_token)
+        # The library's own default is a single connection, so a second message would wait for the first.
+        request = HTTPXRequest(
+            connection_pool_size=_TELEGRAM_LANES, connect_timeout=5.0, read_timeout=8.0, write_timeout=5.0, pool_timeout=5.0
+        )
+        _bot_instance = Bot(token=settings.telegram_bot_token, request=request)
     return _bot_instance
+
+
+async def _telegram_turn(*, update: bool = False) -> float:
+    """Wait for this bot's next free moment. When the line is long, return the seconds to stay away instead:
+    a live update gives way sooner than a new alert."""
+    global _next_telegram_turn
+    now = time.monotonic()
+    wait = max(0.0, _next_telegram_turn - now)
+    if wait > (1.0 if update else 5.0):
+        return wait
+    _next_telegram_turn = now + wait + _TELEGRAM_GAP_S
+    if wait:
+        await asyncio.sleep(wait)
+    return 0.0
+
+
+async def send_telegram_text(chat_id: int, html_text: str) -> None:
+    """One message to a chat that a web account linked. Raises when Telegram refuses it."""
+    token = settings.telegram_bot_token.strip()
+    if not token or token == "your_bot_token_from_botfather":
+        raise RuntimeError("TELEGRAM_BOT_TOKEN is not configured.")
+    if _telegram_reach.must_wait() or await _telegram_turn():
+        raise Unreachable
+    async with _send_semaphore:
+        with _telegram_reach.attempt(is_answer=_telegram_answered):
+            await _get_bot().send_message(
+                chat_id=chat_id, text=html_text, parse_mode=ParseMode.HTML, disable_web_page_preview=True
+            )
+
+
+def _telegram_answered(exc: Exception) -> bool:
+    return not isinstance(exc, NetworkError) or isinstance(exc, BadRequest)
+
+
+async def close_delivery() -> None:
+    """Send what is due, save what is known about it, then close the connections."""
+    for close in (alert_delivery.close, alert_books.close, webpush_channel.close, _close_bot):
+        try:
+            await close()
+        except Exception:
+            logger.exception("delivery_close_failed")
+
+
+async def _close_bot() -> None:
+    global _bot_instance
+    bot, _bot_instance = _bot_instance, None
+    if isinstance(bot, Bot):
+        await bot.request.shutdown()
 
 
 def _clock(seconds: float | None) -> str:
@@ -327,6 +420,7 @@ def _notification_payload(
         "user_id": user_id,
         "aircraft_icao24": aircraft.icao24,
         "aircraft_type": aircraft.aircraft_type,
+        "callsign": str(getattr(aircraft, "callsign", "") or "").strip().upper(),
         "distance_km": prediction.current_distance_km,
         "projected_closest_km": prediction.projected_closest_km,
         "observed_closest_km": observed_closest_km,
@@ -354,19 +448,24 @@ async def send_or_update_approach(
     observed_closest_km=None,
     prediction_changed=False,
 ) -> int | None:
-    set_last_delivery_suppressed_reason(None)
+    """One try to send an alert, or to update the one with `message_id`. `last_attempt` tells the rest."""
+    note_delivery()
     if int(user_id) < 0:
+        # Web accounts have negative numbers here. In Telegram those are group chats, so without a
+        # web profile behind the number there is nobody to write to.
         from app.v7.live_bridge import dispatch_v7_approach_notification, is_v7_synthetic_user
 
-        if is_v7_synthetic_user(int(user_id)):
-            return await dispatch_v7_approach_notification(
-                int(user_id),
-                aircraft,
-                prediction,
-                stage,
-                notification_id,
-                message_id,
-            )
+        if not is_v7_synthetic_user(int(user_id)):
+            note_delivery(suppressed="not_watched", again=False)
+            return None
+        return await dispatch_v7_approach_notification(
+            int(user_id),
+            aircraft,
+            prediction,
+            stage,
+            notification_id,
+            message_id,
+        )
 
     text = _approach_text(
         aircraft,
@@ -388,80 +487,38 @@ async def send_or_update_approach(
         if notification_id
         else None
     )
+    stay_away_s = 1.0 if _telegram_reach.must_wait() else await _telegram_turn(update=message_id is not None)
+    if stay_away_s:
+        note_delivery(again=True, busy=True, retry_after_s=stay_away_s)
+        return None
 
-    delivered = False
     result_message_id: int | None = None
-    delivery_detail = ""
-
     async with _send_semaphore:
         try:
-            bot = _get_bot()
-            if message_id:
-                try:
-                    await bot.edit_message_text(
-                        chat_id=user_id,
-                        message_id=int(message_id),
-                        text=text,
-                        parse_mode=ParseMode.HTML,
-                        disable_web_page_preview=True,
-                        reply_markup=markup,
-                    )
-                    delivered = True
-                    result_message_id = int(message_id)
-                    delivery_detail = "edited"
-                except BadRequest as exc:
-                    if "message is not modified" in str(exc).lower():
-                        delivered = True
-                        result_message_id = int(message_id)
-                        delivery_detail = "not_modified"
-                    else:
-                        logger.info(
-                            "live_edit_failed user=%s message=%s error=%s",
-                            user_id,
-                            message_id,
-                            type(exc).__name__,
-                        )
-                        # A message created while the old satellite-map feature was
-                        # enabled is media-only and cannot be converted back to text.
-                        # Replace it once, then remove the old map message. This is
-                        # still an update to the same logical alert, never a new alert.
-                        sent = await bot.send_message(
-                            chat_id=user_id,
-                            text=text,
-                            parse_mode=ParseMode.HTML,
-                            disable_web_page_preview=True,
-                            reply_markup=markup,
-                        )
-                        try:
-                            await bot.delete_message(chat_id=user_id, message_id=int(message_id))
-                        except Exception:
-                            pass
-                        await asyncio.sleep(_MIN_SEND_INTERVAL)
-                        delivered = True
-                        result_message_id = int(sent.message_id)
-                        delivery_detail = "replaced_after_edit_failure"
-            else:
-                sent = await bot.send_message(
-                    chat_id=user_id,
-                    text=text,
-                    parse_mode=ParseMode.HTML,
-                    disable_web_page_preview=True,
-                    reply_markup=markup,
-                )
-                await asyncio.sleep(_MIN_SEND_INTERVAL)
-                delivered = True
-                result_message_id = int(sent.message_id)
-                delivery_detail = "sent"
-        except Forbidden:
-            delivery_detail = "forbidden"
-            await users_col().update_one({"user_id": user_id}, {"$set": {"setup_complete": False}})
-        except TelegramError as exc:
-            delivery_detail = f"telegram_error:{type(exc).__name__}"
-            logger.error("approach_message_failed user=%s error=%s", user_id, type(exc).__name__)
+            with _telegram_reach.attempt(is_answer=_telegram_answered):
+                result_message_id, delivery_detail = await _send_or_edit(user_id, message_id, text, markup)
+            note_delivery(again=False, reason=delivery_detail, rest_s=_TELEGRAM_CHAT_REST_S)
+        except Unreachable:
+            note_delivery(again=True, busy=True)
+            return None
         except Exception as exc:
-            delivery_detail = f"unexpected:{type(exc).__name__}"
-            logger.exception("approach_message_unexpected user=%s", user_id)
+            trouble = telegram_trouble(exc)
+            delivery_detail = "forbidden" if trouble.unreachable else f"telegram_error:{type(exc).__name__}"
+            # A flood warning is meant for the whole chat, not only for this message.
+            note_delivery(
+                again=trouble.again, busy=trouble.again and _telegram_reach.down, reason=delivery_detail,
+                retry_after_s=trouble.retry_after_s,
+                rest_s=max(_TELEGRAM_CHAT_REST_S, trouble.retry_after_s),
+            )
+            logger.warning(
+                "approach_message_failed user=%s stage=%s again=%s error=%s cause=%r",
+                user_id, stage, trouble.again, type(exc).__name__, exc.__cause__,
+                exc_info=not isinstance(exc, TelegramError),
+            )
+            if trouble.unreachable:
+                await _stop_watching_for(user_id)
 
+    delivered = result_message_id is not None
     if notification_id:
         async def _photo_snapshot() -> None:
             await _record_photo_snapshot(
@@ -492,6 +549,45 @@ async def send_or_update_approach(
         )
 
     return result_message_id
+
+
+async def _send_or_edit(user_id: int, message_id: int | None, text: str, markup) -> tuple[int | None, str]:
+    """The message id now on the phone, and what was done. None when the person deleted the message."""
+    bot = _get_bot()
+    content = {"text": text, "parse_mode": ParseMode.HTML, "disable_web_page_preview": True, "reply_markup": markup}
+    if not message_id:
+        return int((await bot.send_message(chat_id=user_id, **content)).message_id), "sent"
+    try:
+        await bot.edit_message_text(chat_id=user_id, message_id=int(message_id), **content)
+        return int(message_id), "edited"
+    except BadRequest as exc:
+        problem = str(exc).lower()
+        if "message is not modified" in problem:
+            return int(message_id), "not_modified"
+        if "message to edit not found" in problem:
+            return None, "deleted_by_user"
+        logger.info("live_edit_failed user=%s message=%s error=%s", user_id, message_id, exc)
+    # A message created while the old satellite-map feature was enabled is media-only and cannot be converted
+    # back to text. Replace it once, then remove the old map message. This is still an update to the same
+    # logical alert, never a new alert.
+    sent = await bot.send_message(chat_id=user_id, **content)
+    try:
+        await bot.delete_message(chat_id=user_id, message_id=int(message_id))
+    except Exception:
+        pass
+    return int(sent.message_id), "replaced_after_edit_failure"
+
+
+async def _stop_watching_for(user_id: int) -> None:
+    """The person blocked the bot. They are watched again when they start it the next time."""
+    from app.storage_runtime_v48 import storage_runtime
+
+    try:
+        async with asyncio.timeout(5.0):
+            await users_col().update_one({"user_id": user_id}, {"$set": {"setup_complete": False}})
+    except Exception:
+        logger.warning("blocked_user_not_saved user=%s", user_id, exc_info=True)
+    storage_runtime.invalidate_user_config(user_id)
 
 
 async def send_aircraft_notification(

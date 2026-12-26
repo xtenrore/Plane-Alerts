@@ -14,11 +14,12 @@ from pydantic import BaseModel, Field
 from app.aircraft.filtering import compile_filter
 from app.intelligence.solar_conditions import cached_cloud_cover_pct, evaluate_spotting_conditions
 from app.intelligence.trajectory import haversine_km
-from app.v7.ai_profile_builder import build_ai_profile_draft
-from app.v7.db import utc_now_iso, v7_db
+from app.v7.ai_profile_builder import add_to_profile, as_an_addition, build_ai_profile_draft, find_target_profile
+from app.v7.db import OneConnection, utc_now_iso, v7_db
 from app.v7.profile_rules import coerce_profile_rules
 from app.v7.live_bridge import invalidate_live_v7_monitor_cache, normalize_profile_filter
 from app.v7.security import AuthContext, require_auth, require_auth_csrf
+from app.v7.user_routes import check_room_for_profile
 
 router = APIRouter(prefix="/me", tags=["v7-smart-onboarding"])
 
@@ -51,10 +52,13 @@ class AiProfileDraftRequest(BaseModel):
     prompt: str = Field(..., min_length=2, max_length=1000)
     profile_name: str | None = Field(default=None, max_length=40)
     use_remote_ai: bool = True
+    # A saved profile the rules go into, "new" for a new one, nothing: the words decide.
+    profile_id: str | None = Field(default=None, max_length=64)
 
 
 class AiProfileApplyRequest(BaseModel):
     draft: dict[str, Any]
+    profile_id: str | None = Field(default=None, max_length=64)
     latitude: float | None = Field(default=None, ge=-90.0, le=90.0)
     longitude: float | None = Field(default=None, ge=-180.0, le=180.0)
     activate: bool = True
@@ -327,12 +331,41 @@ async def ai_profile_draft(
     payload: AiProfileDraftRequest,
     ctx: AuthContext = Depends(require_auth_csrf),
 ) -> dict[str, Any]:
-    del ctx
-    return await build_ai_profile_draft(
-        payload.prompt,
-        profile_name=payload.profile_name,
+    profiles = [_opened(row) for row in await v7_db.afetch_all("SELECT * FROM user_profiles WHERE user_id = ?", (ctx.user_id,))]
+    target, wish = None, payload.prompt
+    if payload.profile_id != "new":
+        target, wish = find_target_profile(payload.prompt, profiles)
+        if payload.profile_id:
+            target = next((p for p in profiles if p["id"] == payload.profile_id), None)
+            if target is None:
+                raise HTTPException(status_code=404, detail="Profile not found.")
+    answer = await build_ai_profile_draft(
+        wish,
+        profile_name=target["name"] if target else payload.profile_name,
         use_remote_ai=payload.use_remote_ai,
     )
+    if target is None or answer["status"] != "ready":
+        return {**answer, "profile": None}
+    draft = as_an_addition({**answer["draft"], "name": target["name"]}, wish)
+    _, changes = add_to_profile(target, draft)
+    return {
+        **answer,
+        "draft": draft,
+        "message": f"{target['name']} will be changed." if changes else f"{target['name']} already does this. Nothing would change.",
+        "profile": {"id": target["id"], "name": target["name"]},
+        "changes": changes,
+    }
+
+
+def _opened(row: dict[str, Any]) -> dict[str, Any]:
+    def stored(name: str) -> dict[str, Any]:
+        try:
+            value = json.loads(row[name] or "{}")
+        except ValueError:
+            value = {}
+        return value if isinstance(value, dict) else {}
+
+    return {**row, "filter": stored("filter_json"), "rules": stored("rules_json")}
 
 
 @router.post("/profiles/ai-apply")
@@ -341,6 +374,8 @@ async def ai_profile_apply(
     ctx: AuthContext = Depends(require_auth_csrf),
 ) -> dict[str, Any]:
     draft = payload.draft or {}
+    if payload.profile_id:
+        return await _add_to_saved_profile(ctx, payload.profile_id, draft)
     name = str(draft.get("name") or "").strip()[:40]
     if not name:
         raise HTTPException(status_code=400, detail="Profile name is required before saving.")
@@ -356,10 +391,6 @@ async def ai_profile_apply(
         if active_prof:
             lat = active_prof.get("latitude")
             lon = active_prof.get("longitude")
-    if lat is None:
-        lat = 0.0
-    if lon is None:
-        lon = 0.0
 
     radius_km = float(draft.get("radius_km") or 15.0)
     flt = normalize_profile_filter(draft.get("filter") if isinstance(draft.get("filter"), dict) else {}, default_all=True)
@@ -369,10 +400,12 @@ async def ai_profile_apply(
 
     prof_id = str(uuid4())
     now = utc_now_iso()
-    with v7_db.connection(write=True) as conn:
+
+    def save(books: OneConnection) -> None:
+        check_room_for_profile(books, ctx)
         if payload.activate:
-            conn.execute("UPDATE user_profiles SET is_active = 0 WHERE user_id = ?", (ctx.user_id,))
-        conn.execute(
+            books.execute("UPDATE user_profiles SET is_active = 0 WHERE user_id = ?", (ctx.user_id,))
+        books.execute(
             """
             INSERT INTO user_profiles (
                 id, user_id, name, is_active, latitude, longitude, radius_km,
@@ -385,8 +418,8 @@ async def ai_profile_apply(
                 ctx.user_id,
                 name,
                 1 if payload.activate else 0,
-                float(lat),
-                float(lon),
+                None if lat is None else float(lat),
+                None if lon is None else float(lon),
                 radius_km,
                 draft.get("min_alt_ft"),
                 draft.get("max_alt_ft"),
@@ -397,6 +430,8 @@ async def ai_profile_apply(
                 now,
             ),
         )
+
+    await v7_db.awrite(save)
     invalidate_live_v7_monitor_cache()
     return {
         "ok": True,
@@ -405,6 +440,36 @@ async def ai_profile_apply(
         "is_custom_profile": bool(rules.get("is_custom_profile")),
         "filter": flt,
         "rules": rules,
+    }
+
+
+async def _add_to_saved_profile(ctx: AuthContext, profile_id: str, draft: dict[str, Any]) -> dict[str, Any]:
+    def save(books: OneConnection) -> tuple[str, dict[str, Any], list[str]] | None:
+        row = books.fetch_one("SELECT * FROM user_profiles WHERE id = ? AND user_id = ?", (profile_id, ctx.user_id))
+        if row is None:
+            return None
+        after, changes = add_to_profile(_opened(row), draft)
+        books.execute(
+            """
+            UPDATE user_profiles
+            SET filter_json = ?, rules_json = ?, radius_km = ?, min_alt_ft = ?, max_alt_ft = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                json.dumps(after["filter"], separators=(",", ":")), json.dumps(after["rules"], separators=(",", ":")),
+                after["radius_km"], after["min_alt_ft"], after["max_alt_ft"], utc_now_iso(), profile_id,
+            ),
+        )
+        return str(row["name"]), after, changes
+
+    saved = await v7_db.awrite(save)
+    if saved is None:
+        raise HTTPException(status_code=404, detail="Profile not found.")
+    invalidate_live_v7_monitor_cache()
+    name, after, changes = saved
+    return {
+        "ok": True, "profile_id": profile_id, "name": name, "changes": changes,
+        "is_custom_profile": bool(after["rules"].get("is_custom_profile")), "filter": after["filter"], "rules": after["rules"],
     }
 
 

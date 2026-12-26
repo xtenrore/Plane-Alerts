@@ -13,8 +13,8 @@ import heapq
 import math
 from typing import Any
 
+from app.aircraft.filtering import filter_of
 from app.config import settings
-from app.worker.geo import haversine
 
 CELL_DEG = 0.5
 EXTRA_TRACKING_MARGIN_KM = 120.0
@@ -39,6 +39,10 @@ class SpatialIndex:
     cells: dict[tuple[int, int], list[IndexedUser]]
     fallback_users: list[IndexedUser]
     user_count: int
+
+    def watched(self, lat: float, lon: float) -> bool:
+        """Is there anybody whose surroundings may include this point?"""
+        return bool(self.fallback_users) or _cell(lat, lon) in self.cells
 
 
 @dataclass(slots=True)
@@ -84,38 +88,8 @@ def _unit_vector(lat: float, lon: float) -> tuple[float, float, float]:
 
 
 def _tracking_radius_km(user: dict) -> float:
-    loc = user["location"]
-    base_radius = max(0.0, float(loc.get("radius_km", settings.default_radius_km)))
-    # Respect larger per-category / per-aircraft custom radii so scale_v53 never
-    # discards aircraft that are inside a user's custom override radius!
-    max_r = base_radius
-    for key in ("category_radii", "aircraft_radii", "custom_radii"):
-        mapping = user.get(key) or (user.get("filters") or {}).get(key)
-        if isinstance(mapping, dict):
-            for val in mapping.values():
-                try:
-                    max_r = max(max_r, float(val))
-                except (TypeError, ValueError):
-                    pass
-    profiles = user.get("alert_profiles") or []
-    if isinstance(profiles, list):
-        for prof in profiles:
-            if not isinstance(prof, dict) or prof.get("enabled") is False:
-                continue
-            try:
-                if prof.get("radius_km") is not None:
-                    max_r = max(max_r, float(prof["radius_km"]))
-            except (TypeError, ValueError):
-                pass
-            for key in ("category_radii", "aircraft_radii"):
-                mapping = prof.get(key)
-                if isinstance(mapping, dict):
-                    for val in mapping.values():
-                        try:
-                            max_r = max(max_r, float(val))
-                        except (TypeError, ValueError):
-                            pass
-    return min(250.0, max_r) + EXTRA_TRACKING_MARGIN_KM
+    base_radius = max(0.0, float(user["location"].get("radius_km", settings.default_radius_km)))
+    return min(250.0, filter_of(user).widest_radius_km(base_radius)) + EXTRA_TRACKING_MARGIN_KM
 
 
 def _indexed_user(user: dict) -> IndexedUser:
@@ -151,7 +125,7 @@ def _user_envelope_cells(user: dict) -> list[tuple[int, int]] | None:
 
     lon_ranges: list[tuple[float, float]]
     if min_lon < -180.0:
-        lon_ranges = [(min_lon + 360.0, 180.0), (-180.0, max_lon)]
+        lon_ranges = [(min_lon + 360.0, 180.0 - 1e-9), (-180.0, max_lon)]
     elif max_lon >= 180.0:
         lon_ranges = [(min_lon, 180.0 - 1e-9), (-180.0, max_lon - 360.0)]
     else:
@@ -197,7 +171,9 @@ def _aircraft_closeness(ac: Any, user: IndexedUser) -> float:
     return _dot(ax, ay, az, user)
 
 
-def partition_aircraft_by_user(users: list[dict], aircraft: list[Any]) -> tuple[dict[int, list[Any]], ScaleStats]:
+def partition_aircraft_by_user(
+    users: list[dict], aircraft: list[Any], index: SpatialIndex | None = None
+) -> tuple[dict[int, list[Any]], ScaleStats]:
     """Return exact nearby candidate aircraft per user with bounded fan-out.
 
     The cell grid is only an acceleration structure. Exact membership uses the
@@ -211,9 +187,9 @@ def partition_aircraft_by_user(users: list[dict], aircraft: list[Any]) -> tuple[
     list is promoted once to a bounded nearest-aircraft heap. This preserves the
     cap's nearest-first semantics without taxing ordinary cycles.
     """
-    index = build_user_spatial_index(users)
-    indexed_by_id = {int(user["user_id"]): _indexed_user(user) for user in users}
-    by_user: dict[int, list[Any]] = {uid: [] for uid in indexed_by_id}
+    if index is None:
+        index = build_user_spatial_index(users)
+    by_user: dict[int, list[Any]] = {int(user["user_id"]): [] for user in users}
     overflow_heaps: dict[int, list[tuple[float, int, Any]]] = {}
     sequence = 0
 
@@ -224,8 +200,10 @@ def partition_aircraft_by_user(users: list[dict], aircraft: list[Any]) -> tuple[
             continue
         ac_lat = float(lat)
         ac_lon = float(lon)
-        ax, ay, az = _unit_vector(ac_lat, ac_lon)
         indexed_candidates, fallback_candidates = _candidate_users(index, ac_lat, ac_lon)
+        if not indexed_candidates and not fallback_candidates:
+            continue
+        ax, ay, az = _unit_vector(ac_lat, ac_lon)
 
         # Indexed and fallback sets are disjoint by construction; no per-point
         # dedup allocation is needed on the hot path.

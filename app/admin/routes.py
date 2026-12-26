@@ -12,10 +12,11 @@ import platform
 import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
+from app.admin.auth import password_is_right
 from app.aircraft.ai_judge import ai_judge
 from app.aircraft.api_keys import opensky_key_manager
 from app.config import settings
@@ -44,10 +45,10 @@ _start_time = time.time()
 
 async def _check_auth(
     credentials: HTTPBasicCredentials | None = Depends(_security),
+    request: Request = None,  # type: ignore[assignment]  # FastAPI always passes it
 ) -> None:
     """Require configured HTTP Basic authentication for legacy admin routes."""
-    configured = settings.admin_password.strip()
-    if not configured or credentials is None or credentials.password != configured:
+    if credentials is None or not password_is_right(credentials.password, request):
         raise HTTPException(
             status_code=401,
             detail="Unauthorized",

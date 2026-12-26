@@ -100,7 +100,7 @@ jobs:
           bash setup-raspberry-pi.sh --self-test
           python scripts/community_installer_v55.py --self-test
       - name: Run community installer and local-storage regressions
-        run: pytest -q tests/test_community_self_hosting_v55.py tests/test_local_database_v55.py tests/test_community_installer_v55.py
+        run: pytest -q tests/test_community_self_hosting_v55.py tests/test_local_database_v55.py tests/test_community_installer_v55.py tests/test_v88_operations.py
       - name: Verify dependency consistency
         run: pip check
 
@@ -156,7 +156,7 @@ jobs:
           bash setup-linux-arm64.sh --self-test
           python scripts/community_installer_v55.py --self-test
       - name: Run native ARM64 community/local-storage regressions
-        run: pytest -q tests/test_community_self_hosting_v55.py tests/test_local_database_v55.py tests/test_community_installer_v55.py
+        run: pytest -q tests/test_community_self_hosting_v55.py tests/test_local_database_v55.py tests/test_community_installer_v55.py tests/test_v88_operations.py
       - name: Verify dependency consistency
         run: pip check
 

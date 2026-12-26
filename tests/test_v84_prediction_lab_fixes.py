@@ -8,7 +8,6 @@ from app.intelligence.lifecycle import (
     INITIAL_ALERT_CLIMBING_COMMIT_ETA_S,
     INITIAL_ALERT_DESCENDING_COMMIT_ETA_S,
 )
-from app.prediction_lab_audit import audit_work
 
 
 def test_next60_tracker_url_suppresses_callsign_only_shadow_links():
@@ -40,10 +39,6 @@ def test_next60_tracker_url_suppresses_callsign_only_shadow_links():
     assert markup is not None
     buttons = [btn for row in markup.inline_keyboard for btn in row]
     assert not any((btn.url or "").startswith("https://globe.adsb.fi") for btn in buttons)
-
-
-def test_prediction_lab_audit_timeout_hardened():
-    assert audit_work.timeout >= 10.0
 
 
 def test_terminal_commitment_horizons_preserve_v81_lead_time():

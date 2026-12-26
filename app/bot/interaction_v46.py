@@ -7,10 +7,10 @@ import json
 import logging
 import time
 from collections import OrderedDict, defaultdict, deque
-from copy import deepcopy
 from statistics import median
 from typing import Any, Awaitable, Callable
 
+from fastapi import HTTPException
 from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
 from telegram.ext import ApplicationHandlerStop
@@ -22,8 +22,6 @@ _RECEIVED_TTL_S = 90.0
 _RECEIVED_MAX = 4096
 _DEDUPE_TTL_S = 120.0
 _DEDUPE_MAX = 4096
-_STATE_TTL_S = 300.0
-_STATE_MAX = 1024
 
 _received: "OrderedDict[str, tuple[float, str]]" = OrderedDict()
 _acked: set[str] = set()
@@ -35,7 +33,6 @@ _metrics: dict[str, dict[str, deque[float]]] = defaultdict(
         "message_ms": deque(maxlen=_METRIC_MAX),
     }
 )
-_state_cache: "OrderedDict[int, tuple[float, str, dict[str, Any]]]" = OrderedDict()
 _installed = False
 _original_answer = CallbackQuery.answer
 
@@ -59,13 +56,6 @@ def _prune(now: float) -> None:
     while len(_seen) > _DEDUPE_MAX:
         _seen.popitem(last=False)
 
-    state_cutoff = now - _STATE_TTL_S
-    for key, (seen, _, _) in list(_state_cache.items()):
-        if seen >= state_cutoff:
-            break
-        _state_cache.pop(key, None)
-    while len(_state_cache) > _STATE_MAX:
-        _state_cache.popitem(last=False)
 
 
 def mark_callback_received(query: Any, handler: str) -> float:
@@ -187,7 +177,13 @@ async def next60_more_v46(update: Any, context: Any) -> None:
 
         token = query.data[len(next60.MORE_PREFIX):]
         now_dt = next60.datetime.now(next60.timezone.utc)
-        docs = await next60.build_next60_docs(user.id, now_dt)
+        try:
+            docs = await next60.build_next60_docs(user.id, now_dt)
+        except HTTPException as exc:  # nothing could be worked out right now, and it says for how long
+            if query.message is not None:
+                await query.message.reply_text(exc.detail["message"])
+            _record_handler("next60_more", started, message_complete=True)
+            raise ApplicationHandlerStop from None
         selected = next((doc for doc in docs if next60._callback_token(doc) == token), None)
 
         if query.message is not None:
@@ -206,6 +202,8 @@ async def next60_more_v46(update: Any, context: Any) -> None:
                     reply_markup=detail_keyboard,
                     disable_web_page_preview=True,
                 )
+    except ApplicationHandlerStop:
+        raise
     except (Exception, asyncio.CancelledError):
         # A failed/cancelled attempt is not a completed action. Allow Telegram
         # redelivery to retry, while successful deliveries stay deduplicated.
@@ -215,31 +213,11 @@ async def next60_more_v46(update: Any, context: Any) -> None:
     raise ApplicationHandlerStop
 
 
-async def _cached_state_from(original: Callable[[int], Awaitable[tuple[str, dict]]], user_id: int) -> tuple[str, dict]:
-    now = time.monotonic()
-    _prune(now)
-    cached = _state_cache.get(int(user_id))
-    if cached and now - cached[0] <= _STATE_TTL_S:
-        _state_cache.move_to_end(int(user_id))
-        return cached[1], deepcopy(cached[2])
-    state, temp = await original(int(user_id))
-    _state_cache[int(user_id)] = (time.monotonic(), str(state), deepcopy(temp))
-    _state_cache.move_to_end(int(user_id))
-    return str(state), deepcopy(temp)
-
-
-def _cache_state(user_id: int, state: str, temp: dict[str, Any]) -> None:
-    _state_cache[int(user_id)] = (time.monotonic(), str(state), deepcopy(temp))
-    _state_cache.move_to_end(int(user_id))
-    _prune(time.monotonic())
-
-
 def clear_latency_state_for_tests() -> None:
     _received.clear()
     _acked.clear()
     _seen.clear()
     _metrics.clear()
-    _state_cache.clear()
 
 
 def install_interaction_v46() -> None:
@@ -255,35 +233,6 @@ def install_interaction_v46() -> None:
 
     # /next60 had a verified pre-ACK DB rebuild. Replace only that callback.
     next60.cb_next60_more = next60_more_v46
-
-    # Cache persisted profile session state. Writes still go to Mongo before the
-    # cache changes, so a restart or failed write cannot invent newer state.
-    original_raw_state = profile_handlers._raw_state
-    original_set_state = profile_handlers._set_state
-    original_clear_state = profile_handlers._clear_state
-    original_legacy_state = profile_legacy._state
-
-    async def raw_state_cached(user_id: int) -> tuple[str, dict]:
-        return await _cached_state_from(original_raw_state, user_id)
-
-    async def legacy_state_cached(user_id: int) -> tuple[str, dict]:
-        return await _cached_state_from(original_legacy_state, user_id)
-
-    async def set_state_cached(user_id: int, state: str, temp: dict | None = None, **kwargs: Any) -> None:
-        payload = dict(temp if temp is not None else (kwargs.get("temp_data") or {}))
-        await original_set_state(user_id, state, payload)
-        _cache_state(user_id, state, payload)
-
-    async def clear_state_cached(user_id: int) -> None:
-        await original_clear_state(user_id)
-        _cache_state(user_id, "idle", {})
-
-    profile_handlers._raw_state = raw_state_cached
-    profile_handlers._set_state = set_state_cached
-    profile_handlers._clear_state = clear_state_cached
-    profile_legacy._state = legacy_state_cached
-    profile_legacy._set_state = set_state_cached
-    profile_legacy._clear_state = clear_state_cached
 
     # Exact ACK timing is captured by CallbackQuery.answer above. These wrappers
     # add end-to-end handler/message-completion timing without changing ordering.

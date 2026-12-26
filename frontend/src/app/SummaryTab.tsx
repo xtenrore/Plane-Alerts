@@ -12,12 +12,19 @@ export function ZoneInput({ value, onChange, label = "Time zone" }: { value: str
   return <><Input label={label} value={value} onChange={onChange} list="tz-list" autoComplete="off" /><datalist id="tz-list">{["UTC", ...ZONES].map((z) => <option key={z} value={z} />)}</datalist></>;
 }
 const status = (s: string) => ({ sent: "sent", failed: "failed", skipped: "off", pending: "waiting" }[s] ?? s ?? "off");
+/** What really went out, and what did not. */
+function outcome({ push_status: push, email_status: email }: { push_status?: string; email_status?: string }): ["success" | "error", string] {
+  const by = [push === "sent" ? "as a notification" : "", email === "sent" ? "by email" : ""].filter(Boolean).join(" and ");
+  const not = [push === "failed" ? "No device took the notification." : "", email === "failed" ? "The email did not go out." : ""].filter(Boolean).join(" ");
+  if (by) return [not ? "error" : "success", `Summary sent ${by}.${not ? ` ${not}` : ""}`];
+  return ["error", not || "Nothing went out. Turn on notifications on a device, or switch on email above."];
+}
 type Form = { r: Rarity; s: Summary };
 
 export function SummaryTab({ onDirty }: { onDirty: (d: boolean) => void }) {
   const rar = useResource<{ rarity: Rarity; available_categories: string[] }>("/api/v7/me/rarity"), sum = useResource<{ settings: Summary }>("/api/v7/me/daily-summary"), hist = useResource<{ items: SummaryArchive[] }>("/api/v7/me/daily-summary/history");
   const base = useMemo<Form | null>(() => (rar.data && sum.data ? { r: rar.data.rarity, s: sum.data.settings } : null), [rar.data, sum.data]);
-  const [f, setF] = useState<Form | null>(null), [busy, setBusy] = useState(""), [prev, setPrev] = useState<{ narrative: string; plane_count: number; local_date: string; push_status?: string; email_status?: string; email_error?: string } | null>(null), notify = useNotify();
+  const [f, setF] = useState<Form | null>(null), [busy, setBusy] = useState(""), [prev, setPrev] = useState<{ narrative: string; plane_count: number; local_date: string; push_status?: string; email_status?: string } | null>(null), notify = useNotify();
   useEffect(() => { if (base) setF(base); }, [base]);
   const dirty = Boolean(f && base && JSON.stringify(f) !== JSON.stringify(base));
   useEffect(() => { onDirty(dirty); return () => onDirty(false); }, [dirty, onDirty]);
@@ -34,7 +41,7 @@ export function SummaryTab({ onDirty }: { onDirty: (d: boolean) => void }) {
   };
   const preview = async (deliver: boolean) => {
     setBusy(deliver ? "send" : "prev");
-    try { const x = await apiPost<{ summary: NonNullable<typeof prev> }>("/api/v7/me/daily-summary/preview", { deliver }); setPrev(x.summary); if (deliver) { const e = x.summary.email_error; e ? notify("error", `Email failed: ${e}`) : notify("success", "Summary sent"); void hist.reload(); } }
+    try { const x = await apiPost<{ summary: NonNullable<typeof prev> }>("/api/v7/me/daily-summary/preview", { deliver }); setPrev(x.summary); if (deliver) { notify(...outcome(x.summary)); void hist.reload(); } }
     catch (e) { notify("error", errText(e, "The summary could not be made.")); } finally { setBusy(""); }
   };
   return (

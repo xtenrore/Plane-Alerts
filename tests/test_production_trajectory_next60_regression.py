@@ -6,6 +6,7 @@ import inspect
 from types import SimpleNamespace
 
 from app.bot import next60
+from app.intelligence import next60_passes
 from app.intelligence.lifecycle import (
     INITIAL_ALERT_CONFIRMATIONS_REQUIRED,
     cancelled_latch_allows_reactivation,
@@ -68,6 +69,7 @@ def test_initial_alert_large_cpa_jump_restarts_confirmation_run():
 
 
 def test_initial_alert_provider_gap_cannot_stitch_old_evidence_to_new_snapshot():
+    """A gap alone is no reason to start again, but what is seen after it has to fit what was seen before."""
     pred = _prediction(cpa=4.0, eta=180)
     _, count, cpa, eta = resolve_initial_alert_confirmation(
         0, None, None,
@@ -77,16 +79,17 @@ def test_initial_alert_provider_gap_cannot_stitch_old_evidence_to_new_snapshot()
         alert_radius_km=8.0,
         observation_gap_s=5.0,
     )
-    ready, count, _, _ = resolve_initial_alert_confirmation(
-        count, cpa, eta,
-        qualifies=True,
-        fresh_observation=True,
-        prediction=pred,
-        alert_radius_km=8.0,
-        observation_gap_s=25.0,
-    )
-    assert not ready
-    assert count == 1
+    for gap_s in (60.0, 120.0):  # still three minutes away after a minute; and two minutes without any report
+        ready, restarted, _, _ = resolve_initial_alert_confirmation(
+            count, cpa, eta,
+            qualifies=True,
+            fresh_observation=True,
+            prediction=pred,
+            alert_radius_km=8.0,
+            observation_gap_s=gap_s,
+        )
+        assert not ready
+        assert restarted == 1
 
 
 def test_direct_observed_radius_entry_bypasses_initial_confirmation_delay():
@@ -111,7 +114,7 @@ def test_cancelled_alert_cannot_predictively_reactivate_outside_radius():
 
 
 def test_monitor_actually_wires_cancelled_latch_and_initial_confirmation():
-    source = inspect.getsource(monitor._match_user_aircraft)
+    source = inspect.getsource(monitor._match_aircraft)
     assert "cancelled_latch_allows_reactivation(" in source
     assert "resolve_initial_alert_confirmation(" in source
     assert "initial_allowed and initial_ready" in source
@@ -152,5 +155,4 @@ def test_next60_drops_live_candidate_when_fresh_miss_evidence_exists():
 
 
 def test_next60_uses_full_bounded_route_retention_window():
-    assert next60.HISTORY_DAYS == 7
-    assert next60.MAX_HISTORY_ROUTES >= 3000
+    assert next60_passes.LOOKBACK_DAYS == 28

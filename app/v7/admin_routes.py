@@ -28,7 +28,8 @@ from app.database import (
 )
 from app.intelligence.diagnostics_v6 import DEFAULT_DIAGNOSTIC_COLLECTOR_V6
 from app.v7.auth_routes import _issue_verification_code
-from app.v7.db import DEFAULT_SYSTEM_SETTINGS, utc_now_iso, v7_db
+from app.v7.db import OneConnection, utc_now_iso, v7_db
+from app.v7.live_bridge import invalidate_live_v7_monitor_cache
 from app.v7.migration_v6 import import_telegram_profiles_to_v7_user, inspect_v6_legacy_summary
 from app.v7.relay import relay_hub
 from app.v7.security import (
@@ -185,6 +186,8 @@ def _safe_provider_row(row: dict[str, Any]) -> dict[str, Any]:
         "daily_limit": int(row.get("daily_limit") or 0),
         "sent_today": int(row.get("sent_today") or 0),
         "sent_today_date": row.get("sent_today_date") or "",
+        "extras_today": int(row.get("extras_today") or 0),
+        "paused_until": row.get("paused_until") or None,
         "last_error": row.get("last_error") or "",
         "last_success_at": row.get("last_success_at"),
         "created_at": row.get("created_at"),
@@ -197,74 +200,74 @@ def _safe_provider_row(row: dict[str, Any]) -> dict[str, Any]:
 
 @router.get("/overview")
 async def admin_unified_overview(ctx: AuthContext = Depends(require_admin)) -> dict[str, Any]:
+    await relay_hub.mark_silent_offline()
     cutoff_24h = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
 
-    def _query_v7_metrics() -> dict[str, Any]:
-        with v7_db.connection(write=False) as conn:
-            u_total = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
-            u_verified = int(conn.execute("SELECT COUNT(*) FROM users WHERE is_verified = 1").fetchone()[0])
-            u_suspended = int(conn.execute("SELECT COUNT(*) FROM users WHERE is_suspended = 1").fetchone()[0])
-            u_owners = int(conn.execute("SELECT COUNT(*) FROM users WHERE role = 'owner'").fetchone()[0])
-            u_admins = int(conn.execute("SELECT COUNT(*) FROM users WHERE role IN ('owner', 'admin')").fetchone()[0])
-            u_active_24h = int(
-                conn.execute("SELECT COUNT(*) FROM users WHERE last_login_at >= ?", (cutoff_24h,)).fetchone()[0]
-            )
+    def _query_v7_metrics(conn: OneConnection) -> dict[str, Any]:
+        u_total = int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+        u_verified = int(conn.execute("SELECT COUNT(*) FROM users WHERE is_verified = 1").fetchone()[0])
+        u_suspended = int(conn.execute("SELECT COUNT(*) FROM users WHERE is_suspended = 1").fetchone()[0])
+        u_owners = int(conn.execute("SELECT COUNT(*) FROM users WHERE role = 'owner'").fetchone()[0])
+        u_admins = int(conn.execute("SELECT COUNT(*) FROM users WHERE role IN ('owner', 'admin')").fetchone()[0])
+        u_active_24h = int(
+            conn.execute("SELECT COUNT(*) FROM users WHERE last_login_at >= ?", (cutoff_24h,)).fetchone()[0]
+        )
 
-            p_total = int(conn.execute("SELECT COUNT(*) FROM push_subscriptions").fetchone()[0])
-            p_active = int(conn.execute("SELECT COUNT(*) FROM push_subscriptions WHERE is_active = 1").fetchone()[0])
-            p_stale = max(0, p_total - p_active)
-            by_plat = {"ios_pwa": 0, "android": 0, "desktop": 0, "other": 0}
-            for row in conn.execute(
-                "SELECT platform, COUNT(*) AS cnt FROM push_subscriptions WHERE is_active = 1 GROUP BY platform"
-            ).fetchall():
-                key = str(row["platform"])
-                by_plat[key] = int(row["cnt"])
+        p_total = int(conn.execute("SELECT COUNT(*) FROM push_subscriptions").fetchone()[0])
+        p_active = int(conn.execute("SELECT COUNT(*) FROM push_subscriptions WHERE is_active = 1").fetchone()[0])
+        p_stale = max(0, p_total - p_active)
+        by_plat = {"ios_pwa": 0, "android": 0, "desktop": 0, "other": 0}
+        for row in conn.execute(
+            "SELECT platform, COUNT(*) AS cnt FROM push_subscriptions WHERE is_active = 1 GROUP BY platform"
+        ).fetchall():
+            key = str(row["platform"])
+            by_plat[key] = int(row["cnt"])
 
-            n_total = int(conn.execute("SELECT COUNT(*) FROM linked_nodes").fetchone()[0])
-            n_online = int(conn.execute("SELECT COUNT(*) FROM linked_nodes WHERE is_online = 1").fetchone()[0])
+        n_total = int(conn.execute("SELECT COUNT(*) FROM linked_nodes").fetchone()[0])
+        n_online = int(conn.execute("SELECT COUNT(*) FROM linked_nodes WHERE is_online = 1").fetchone()[0])
 
-            s_enabled = int(conn.execute("SELECT COUNT(*) FROM daily_summary_settings WHERE enabled = 1").fetchone()[0])
-            s_total = int(conn.execute("SELECT COUNT(*) FROM daily_summaries").fetchone()[0])
-            s_sent_24h = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM daily_summaries WHERE created_at >= ? AND (push_status = 'sent' OR email_status = 'sent')",
-                    (cutoff_24h,),
-                ).fetchone()[0]
-            )
-            s_failed_24h = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM daily_summaries WHERE created_at >= ? AND (push_status = 'failed' OR email_status = 'failed')",
-                    (cutoff_24h,),
-                ).fetchone()[0]
-            )
+        s_enabled = int(conn.execute("SELECT COUNT(*) FROM daily_summary_settings WHERE enabled = 1").fetchone()[0])
+        s_total = int(conn.execute("SELECT COUNT(*) FROM daily_summaries").fetchone()[0])
+        s_sent_24h = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM daily_summaries WHERE created_at >= ? AND (push_status = 'sent' OR email_status = 'sent')",
+                (cutoff_24h,),
+            ).fetchone()[0]
+        )
+        s_failed_24h = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM daily_summaries WHERE created_at >= ? AND (push_status = 'failed' OR email_status = 'failed')",
+                (cutoff_24h,),
+            ).fetchone()[0]
+        )
 
-            e_providers_enabled = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM email_providers WHERE owner_user_id IS NULL AND enabled = 1"
-                ).fetchone()[0]
-            )
-            e_sent_24h = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM email_delivery_logs WHERE status = 'sent' AND created_at >= ?",
-                    (cutoff_24h,),
-                ).fetchone()[0]
-            )
-            e_queued = int(
-                conn.execute("SELECT COUNT(*) FROM email_delivery_logs WHERE status = 'queued'").fetchone()[0]
-            )
-            e_failed_24h = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM email_delivery_logs WHERE status IN ('failed', 'bounced') AND created_at >= ?",
-                    (cutoff_24h,),
-                ).fetchone()[0]
-            )
-            tg_linked = int(conn.execute("SELECT COUNT(*) FROM legacy_telegram_links").fetchone()[0])
-            active_sessions = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM sessions WHERE revoked_at IS NULL AND expires_at > ?",
-                    (utc_now_iso(),),
-                ).fetchone()[0]
-            )
+        e_providers_enabled = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM email_providers WHERE owner_user_id IS NULL AND enabled = 1"
+            ).fetchone()[0]
+        )
+        e_sent_24h = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM email_delivery_logs WHERE status = 'sent' AND created_at >= ?",
+                (cutoff_24h,),
+            ).fetchone()[0]
+        )
+        e_queued = int(
+            conn.execute("SELECT COUNT(*) FROM email_delivery_logs WHERE status = 'queued'").fetchone()[0]
+        )
+        e_failed_24h = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM email_delivery_logs WHERE status IN ('failed', 'bounced') AND created_at >= ?",
+                (cutoff_24h,),
+            ).fetchone()[0]
+        )
+        tg_linked = int(conn.execute("SELECT COUNT(*) FROM legacy_telegram_links").fetchone()[0])
+        active_sessions = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM sessions WHERE revoked_at IS NULL AND expires_at > ?",
+                (utc_now_iso(),),
+            ).fetchone()[0]
+        )
 
         return {
             "v7_users": {
@@ -303,8 +306,12 @@ async def admin_unified_overview(ctx: AuthContext = Depends(require_admin)) -> d
             "telegram_linked_to_v7": tg_linked,
         }
 
-    metrics = await asyncio.to_thread(_query_v7_metrics)
-    sys_cfg = v7_db.get_all_settings()
+    metrics, sys_cfg, migrations, db_bytes = await v7_db.aread(lambda books: (
+        _query_v7_metrics(books),
+        books.get_all_settings(),
+        books.fetch_all("SELECT version, name, applied_at FROM schema_migrations ORDER BY version ASC"),
+        v7_db.db_size_bytes(),
+    ))
     metrics["email"]["active_email_mode"] = sys_cfg.get("active_email_mode", "local_smtp")
 
     # Combine legacy Telegram Owner Dashboard stats non-destructively
@@ -340,7 +347,6 @@ async def admin_unified_overview(ctx: AuthContext = Depends(require_admin)) -> d
         pass
 
     opensky_status = opensky_key_manager.get_status()
-    db_bytes = v7_db.db_size_bytes()
 
     return {
         "actor": sanitize_user(ctx.user),
@@ -355,7 +361,7 @@ async def admin_unified_overview(ctx: AuthContext = Depends(require_admin)) -> d
             "v7_db_size_mb": round(db_bytes / (1024 * 1024), 3),
             "ssd_free_gb": disk_free_gb,
             "ssd_total_gb": disk_total_gb,
-            "applied_migrations": v7_db.applied_migrations(),
+            "applied_migrations": migrations,
             "worker_cycle_stats": cycle_stats,
             "ai_status": ai_judge.get_usage_report(),
             "opensky_keys": {
@@ -489,7 +495,7 @@ async def admin_global_search(
 
 @router.get("/settings")
 async def admin_get_settings(_: AuthContext = Depends(require_admin)) -> dict[str, Any]:
-    return {"settings": v7_db.get_all_settings()}
+    return {"settings": await v7_db.aget_all_settings()}
 
 
 @router.patch("/settings")
@@ -500,7 +506,7 @@ async def admin_patch_settings(
 ) -> dict[str, Any]:
     raw = patch.model_dump(exclude_none=True)
     if not raw:
-        return {"settings": v7_db.get_all_settings()}
+        return {"settings": await v7_db.aget_all_settings()}
 
     if "active_email_mode" in raw and raw["active_email_mode"] not in _VALID_EMAIL_MODES:
         raise HTTPException(status_code=400, detail=f"Invalid active_email_mode: {raw['active_email_mode']}")
@@ -516,11 +522,11 @@ async def admin_patch_settings(
     if "blocked_email_domains" in raw:
         raw["blocked_email_domains"] = _clean_domains(raw["blocked_email_domains"])
 
-    before = v7_db.get_all_settings()
-    updated = v7_db.set_settings(raw, actor_user_id=ctx.user_id)
+    before = await v7_db.aget_all_settings()
+    updated = await v7_db.aset_settings(raw, actor_user_id=ctx.user_id)
     diff = {k: {"from": before.get(k), "to": updated.get(k)} for k in raw if before.get(k) != updated.get(k)}
     if diff:
-        v7_db.write_audit(
+        await v7_db.awrite_audit(
             action="admin_update_settings",
             actor_user_id=ctx.user_id,
             actor_label=ctx.actor_label,
@@ -665,6 +671,17 @@ async def admin_inspect_user(
     }
 
 
+def _keep_an_owner(books: OneConnection, refusal: str) -> None:
+    """Raises, which takes the change back, when it would leave the server without an owner."""
+    if not books.fetch_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE role = 'owner')"):
+        raise HTTPException(status_code=409, detail=refusal)
+
+
+def _switch_stations_off(books: OneConnection, user_id: str) -> list[str]:
+    books.execute("UPDATE linked_nodes SET is_online = 0, updated_at = ? WHERE user_id = ?", (utc_now_iso(), user_id))
+    return [str(row["id"]) for row in books.fetch_all("SELECT id FROM linked_nodes WHERE user_id = ?", (user_id,))]
+
+
 @router.patch("/users/{user_id}")
 async def admin_update_user(
     user_id: str,
@@ -687,10 +704,6 @@ async def admin_update_user(
     if "role" in values and values["role"] != target["role"]:
         if not ctx.is_owner:
             raise HTTPException(status_code=403, detail="Only an owner can change user roles.")
-        if target["role"] == "owner" and values["role"] != "owner":
-            owner_count = int(await v7_db.afetch_scalar("SELECT COUNT(*) FROM users WHERE role = 'owner'", (), 0) or 0)
-            if owner_count <= 1:
-                raise HTTPException(status_code=409, detail="Cannot demote the last remaining owner.")
 
     if values.get("is_suspended") is True and user_id == ctx.user_id:
         raise HTTPException(status_code=409, detail="You cannot suspend your own account.")
@@ -715,9 +728,9 @@ async def admin_update_user(
         "max_push_devices_override",
         "max_nodes_override",
     ):
-        if col in values:
+        if col in values and (values[col] is not None or col.endswith("_override")):
             val = values[col]
-            if col in {"is_verified", "is_suspended"} and val is not None:
+            if col in {"is_verified", "is_suspended"}:
                 val = 1 if val else 0
             sets.append(f"{col} = ?")
             params.append(val)
@@ -726,15 +739,21 @@ async def admin_update_user(
     params.append(now)
     params.append(user_id)
 
-    with v7_db.connection(write=True) as conn:
-        conn.execute(f"UPDATE users SET {', '.join(sets)} WHERE id = ?", tuple(params))
-        if values.get("is_suspended") is True:
-            conn.execute(
-                "UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
-                (now, user_id),
-            )
+    def save(books: OneConnection) -> list[str]:
+        """Returns the stations to disconnect."""
+        books.execute(f"UPDATE users SET {', '.join(sets)} WHERE id = ?", tuple(params))
+        if target["role"] == "owner":
+            _keep_an_owner(books, "Cannot demote the last remaining owner.")
+        if values.get("is_suspended") is not True:
+            return []
+        books.execute("UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL", (now, user_id))
+        return _switch_stations_off(books, user_id)
 
-    v7_db.write_audit(
+    for node_id in await v7_db.awrite(save):
+        await relay_hub.disconnect_node(node_id, reason="Account suspended")
+    invalidate_live_v7_monitor_cache()
+
+    await v7_db.awrite_audit(
         action="admin_update_user",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -764,7 +783,7 @@ async def admin_revoke_user_sessions(
         "UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
         (utc_now_iso(), user_id),
     )
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="admin_revoke_user_sessions",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -791,7 +810,9 @@ async def admin_trigger_password_reset(
         username=str(target["username"]),
         purpose="password_reset",
     )
-    v7_db.write_audit(
+    if delivery["status"] == "failed":
+        raise HTTPException(status_code=502, detail=f"The code could not be sent: {delivery.get('error') or 'unknown reason'}")
+    await v7_db.awrite_audit(
         action="admin_trigger_password_reset",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -815,13 +836,19 @@ async def admin_delete_user(
         raise HTTPException(status_code=404, detail="User not found.")
     if target["role"] in {"owner", "admin"} and not ctx.is_owner:
         raise HTTPException(status_code=403, detail="Only an owner can delete admin or owner accounts.")
-    if target["role"] == "owner":
-        owner_count = int(await v7_db.afetch_scalar("SELECT COUNT(*) FROM users WHERE role = 'owner'", (), 0) or 0)
-        if owner_count <= 1:
-            raise HTTPException(status_code=409, detail="Cannot delete the last remaining owner.")
 
-    await v7_db.aexecute("DELETE FROM users WHERE id = ?", (user_id,))
-    v7_db.write_audit(
+    def remove(books: OneConnection) -> list[str]:
+        """Returns the stations to disconnect."""
+        stations = _switch_stations_off(books, user_id)
+        books.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        if target["role"] == "owner":
+            _keep_an_owner(books, "Cannot delete the last remaining owner.")
+        return stations
+
+    for node_id in await v7_db.awrite(remove):
+        await relay_hub.disconnect_node(node_id, reason="Account deleted")
+    invalidate_live_v7_monitor_cache()
+    await v7_db.awrite_audit(
         action="admin_delete_user",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -880,7 +907,7 @@ async def admin_create_invite(
             now.isoformat(),
         ),
     )
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="admin_create_invite",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -911,7 +938,7 @@ async def admin_revoke_invite(
     )
     if updated == 0:
         raise HTTPException(status_code=404, detail="Active invite code not found.")
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="admin_revoke_invite",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -1052,7 +1079,7 @@ async def admin_update_telegram_controls(
         if res.matched_count == 0:
             raise HTTPException(status_code=409, detail="Telegram user has no saved location yet.")
 
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="telegram_update_controls",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -1081,7 +1108,7 @@ async def admin_reset_telegram_controls(
     if not user:
         raise HTTPException(status_code=404, detail="Legacy Telegram user not found.")
     await users_col().update_one({"user_id": tg_user_id}, {"$unset": {"admin_controls": ""}})
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="telegram_reset_controls",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -1116,7 +1143,7 @@ async def admin_set_telegram_delegated_access(
     token = None
     if patch.enabled and settings.admin_password.strip():
         token = make_delegated_admin_token(tg_user_id)
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="telegram_grant_admin" if patch.enabled else "telegram_revoke_admin",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -1175,7 +1202,7 @@ async def admin_link_telegram_user(
             db=v7_db,
         )
 
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="telegram_link_account",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -1196,7 +1223,7 @@ async def admin_unlink_telegram_user(
     removed = await v7_db.aexecute("DELETE FROM legacy_telegram_links WHERE user_id = ?", (user_id,))
     if removed == 0:
         raise HTTPException(status_code=404, detail="No Telegram link found for that user.")
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="telegram_unlink_account",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -1330,7 +1357,7 @@ async def admin_ops_prediction_lab_issue_status(
         note=patch.note,
         last_seen_at=patch.last_seen_at,
     )
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="prediction_lab_triage_status",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -1362,7 +1389,7 @@ async def admin_ops_storage_protocol_run(
     from app.storage_protocol_v61 import enforce_storage_protocol
 
     report = await asyncio.to_thread(enforce_storage_protocol)
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="run_storage_protocol",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -1429,7 +1456,7 @@ async def admin_prune_stale_push_devices(
     ctx: AuthContext = Depends(require_admin_csrf),
 ) -> dict[str, Any]:
     removed = await v7_db.aexecute("DELETE FROM push_subscriptions WHERE is_active = 0 OR fail_count >= 5")
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="admin_prune_push_devices",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -1447,6 +1474,7 @@ async def admin_list_nodes(
     online_only: bool | None = Query(default=None),
     _: AuthContext = Depends(require_admin),
 ) -> dict[str, Any]:
+    await relay_hub.mark_silent_offline()
     where: list[str] = []
     params: list[Any] = []
     if q.strip():
@@ -1482,7 +1510,7 @@ async def admin_delete_node(
     if removed == 0:
         raise HTTPException(status_code=404, detail="Paired node not found.")
     await relay_hub.disconnect_node(node_id, reason="Revoked by administrator")
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="admin_revoke_node",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -1499,7 +1527,7 @@ async def admin_list_email_providers(_: AuthContext = Depends(require_admin)) ->
         "SELECT * FROM email_providers WHERE owner_user_id IS NULL ORDER BY priority ASC, created_at ASC"
     )
     return {
-        "active_email_mode": v7_db.get_setting("active_email_mode", "local_smtp"),
+        "active_email_mode": await v7_db.aget_setting("active_email_mode", "local_smtp"),
         "providers": [_safe_provider_row(r) for r in rows],
     }
 
@@ -1543,7 +1571,7 @@ async def admin_create_email_provider(
             now,
         ),
     )
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="admin_create_email_provider",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -1603,12 +1631,13 @@ async def admin_update_email_provider(
         params.append(int(values["daily_limit"]))
 
     if sets:
+        sets.append("paused_until = ''")
         sets.append("updated_at = ?")
         params.append(utc_now_iso())
         params.append(provider_id)
         await v7_db.aexecute(f"UPDATE email_providers SET {', '.join(sets)} WHERE id = ?", tuple(params))
 
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="admin_update_email_provider",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -1634,7 +1663,7 @@ async def admin_delete_email_provider(
     )
     if removed == 0:
         raise HTTPException(status_code=404, detail="Global email provider not found.")
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="admin_delete_email_provider",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,

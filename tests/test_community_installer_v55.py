@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -17,6 +18,10 @@ def _installer():
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    # Never the services or the data of the machine that runs the tests.
+    nowhere = Path(tempfile.gettempdir()) / "plane-alerts-no-such-folder"
+    module.UNITS = nowhere
+    module.old_default_places = lambda: nowhere
     return module
 
 
@@ -459,7 +464,7 @@ def test_uninstall_keep_data_preserves_configuration_metadata_checkpoint_and_sql
     assert metadata_path.exists()
     assert checkpoint_path.exists()
     assert db_path.read_bytes() == b"sqlite-fixture"
-    assert len(commands) == 2
+    assert [command[1] for command in commands] == ["/End", "/Delete", "/Delete"]
     assert all(command[0] == "schtasks" for command in commands)
 
 
@@ -501,49 +506,62 @@ def test_linux_service_registration_sets_restart_and_boot_autostart(tmp_path: Pa
     from types import SimpleNamespace
 
     installer = _installer()
-    writes: dict[str, str] = {}
+    units, root = tmp_path / "units", tmp_path / "install"
+    units.mkdir(), root.mkdir()
     commands: list[list[str]] = []
-
-    def capture_write(path: Path, data: str, *args, **kwargs):
-        writes[path.name] = data
-        return len(data)
 
     # Exercise the Linux systemd branch even when this shared test file runs on Windows.
     monkeypatch.setattr(installer, "os", SimpleNamespace(name="posix"))
-    monkeypatch.setattr(Path, "write_text", capture_write)
+    monkeypatch.setattr(installer, "UNITS", units)
     monkeypatch.setattr(installer, "run", lambda command, **_kwargs: commands.append(command))
 
-    installer.install_service(tmp_path, {"update_policy": "automatic"})
+    installer.install_service(root, {"update_policy": "automatic"})
 
-    service_unit = writes["plane-alerts-community.service"]
-    update_service = writes["plane-alerts-community-update.service"]
-    update_timer = writes["plane-alerts-community-update.timer"]
+    service_unit = (units / "plane-alerts-community.service").read_text(encoding="utf-8")
+    update_service = (units / "plane-alerts-community-update.service").read_text(encoding="utf-8")
+    update_timer = (units / "plane-alerts-community-update.timer").read_text(encoding="utf-8")
     assert "Restart=always" in service_unit
     assert "WantedBy=multi-user.target" in service_unit
     assert "planealerts" in service_unit or "uvicorn app.community_main_v55:app" in service_unit
-    assert "OnCalendar=*-*-* 04:15:00" in update_timer
+    assert "OnCalendar=*-*-* *:15:00" in update_timer  # the settings decide at which hour it does something
     assert "Persistent=true" in update_timer
-    assert "community_installer_v55.py --update" in update_service
+    assert "community_installer_v55.py" in update_service and "--update" in update_service
     assert commands == [
         ["systemctl", "daemon-reload"],
-        ["systemctl", "enable", "--now", "plane-alerts-community.service"],
-        ["systemctl", "enable", "--now", "plane-alerts-community-update.timer"],
+        ["systemctl", "enable", "plane-alerts-community.service", "plane-alerts-community-update.timer"],
+        ["systemctl", "restart", "plane-alerts-community.service"],
+        ["systemctl", "start", "plane-alerts-community-update.timer"],
     ]
 
 
 def test_windows_service_registration_uses_boot_task_and_optional_stable_update_task(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from types import SimpleNamespace
+    from xml.etree import ElementTree
+
     installer = _installer()
     commands: list[list[str]] = []
-    fake_os = type("FakeOS", (), {"name": "nt"})()
-    monkeypatch.setattr(installer, "os", fake_os)
-    monkeypatch.setattr(installer, "run", lambda command, **_kwargs: commands.append(command))
+    tasks: dict[str, ElementTree.Element] = {}
 
-    installer.install_service(tmp_path, {"update_policy": "automatic"})
+    def capture(command: list[str], **_kwargs):
+        commands.append(command)
+        if "/XML" in command:
+            tasks[command[command.index("/TN") + 1]] = ElementTree.parse(command[command.index("/XML") + 1]).getroot()
+        return SimpleNamespace(returncode=0)
 
-    assert commands[0][:6] == ["schtasks", "/Create", "/TN", "Plane Alerts Community", "/SC", "ONSTART"]
-    assert "/RU" in commands[0] and "SYSTEM" in commands[0]
-    assert commands[1][:6] == ["schtasks", "/Create", "/TN", "Plane Alerts Community Updater", "/SC", "DAILY"]
-    assert "--update" in " ".join(commands[1])
-    assert commands[2] == ["schtasks", "/Run", "/TN", "Plane Alerts Community"]
+    monkeypatch.setattr(installer, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(installer, "run", capture)
+    monkeypatch.setattr(installer.time, "sleep", lambda _seconds: None)
+
+    installer.install_service(tmp_path / "Plane & Alerts", {"update_policy": "automatic"})
+
+    def text(task: ElementTree.Element, tag: str) -> str:
+        return next(element.text or "" for element in task.iter() if element.tag.endswith("}" + tag))
+
+    server, updater = tasks["Plane Alerts Community"], tasks["Plane Alerts Community Updater"]
+    assert any(element.tag.endswith("}BootTrigger") for element in server.iter())
+    assert text(server, "UserId") == "S-1-5-18" and text(server, "ExecutionTimeLimit") == "PT0S"
+    assert text(server, "WorkingDirectory").endswith("Plane & Alerts")
+    assert "--update" in text(updater, "Arguments")
+    assert commands[-1] == ["schtasks", "/Run", "/TN", "Plane Alerts Community"]

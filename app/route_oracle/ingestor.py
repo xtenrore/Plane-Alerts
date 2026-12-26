@@ -14,10 +14,10 @@ import time
 from typing import Any, Callable
 
 from .discovery import AdsbLolArchiveDiscovery
-from .geo_math import bbox_for_radius
 from .index_store import RouteIndexStore
 from .leg_segmenter import segment_readsb_trace
 from .models import DiscoveredRelease, FlightLeg
+from .regions import Regions
 from .stream_reader import stream_release_traces
 
 logger = logging.getLogger(__name__)
@@ -32,18 +32,18 @@ class StreamingArchiveIngestor:
         discovery: AdsbLolArchiveDiscovery | None = None,
         *,
         github_token: str = "",
-        spatial_center: tuple[float, float] | None = None,
-        spatial_radius_km: float | None = None,
+        regions: Callable[[], Regions] | None = None,
+        may_run: Callable[[], bool] | None = None,
         poll_interval_s: float = 1800.0,
         max_days_per_cycle: int = 3,
         max_backfill_days: int | None = None,
     ) -> None:
+        """``regions`` is asked before each day is downloaded; without it the whole world is kept."""
         self.store = store
         self.discovery = discovery or AdsbLolArchiveDiscovery(github_token=github_token)
         self._github_token = github_token or getattr(self.discovery, "_token", "")
-        self._spatial_bbox: tuple[float, float, float, float] | None = None
-        if spatial_center is not None and spatial_radius_km is not None:
-            self._spatial_bbox = bbox_for_radius(spatial_center[0], spatial_center[1], spatial_radius_km)
+        self._regions = regions
+        self._may_run = may_run
 
         self.poll_interval_s = max(60.0, float(poll_interval_s))
         self.max_days_per_cycle = max(1, int(max_days_per_cycle))
@@ -56,16 +56,12 @@ class StreamingArchiveIngestor:
         self._last_error: str = ""
         self._last_completed_at: float = 0.0
 
-    def update_spatial_region(self, center_lat: float, center_lon: float, radius_km: float = 450.0) -> None:
-        """Update bounding box for regional community fallback mode."""
-        self._spatial_bbox = bbox_for_radius(center_lat, center_lon, radius_km)
-
     def current_status(self) -> dict[str, Any]:
         with self._state_lock:
             return {
                 "running": bool(self._thread is not None and self._thread.is_alive()),
-                "mode": "regional_fallback" if self._spatial_bbox is not None else "global_homelab",
-                "spatial_bbox": list(self._spatial_bbox) if self._spatial_bbox is not None else None,
+                "mode": "regional_fallback" if self._regions is not None else "global_homelab",
+                "regions": len(self._regions().all) if self._regions is not None else None,
                 "current_job": dict(self._current_job) if self._current_job else None,
                 "last_completed_at": self._last_completed_at or None,
                 "last_error": self._last_error or None,
@@ -104,6 +100,7 @@ class StreamingArchiveIngestor:
     ) -> dict[str, Any]:
         """Stream a resolved DiscoveredRelease through memory and write its SQLite partition."""
         started = time.monotonic()
+        regions = self._regions() if self._regions is not None else None  # the same ones for the whole day
         self.store.mark_day_in_progress(release)
         trace_counter = {"traces": 0, "legs": 0, "bytes": 0}
 
@@ -140,7 +137,7 @@ class StreamingArchiveIngestor:
                 legs: list[FlightLeg] = segment_readsb_trace(
                     payload,
                     utc_date=release.utc_date,
-                    spatial_bbox=self._spatial_bbox,
+                    regions=regions,
                 )
                 for leg in legs:
                     trace_counter["legs"] += 1
@@ -152,6 +149,7 @@ class StreamingArchiveIngestor:
                 _leg_generator(),
                 release=release,
                 trace_count=trace_counter["traces"],
+                regions=regions,
             )
             result["elapsed_s"] = round(time.monotonic() - started, 2)
             result["repo"] = release.repo_full_name
@@ -186,19 +184,24 @@ class StreamingArchiveIngestor:
     def _run_loop(self) -> None:
         logger.info(
             "route_oracle_ingestor_started mode=%s cap_gb=%.2f rolling_days=%d",
-            "regional_fallback" if self._spatial_bbox else "global_homelab",
+            "regional_fallback" if self._regions is not None else "global_homelab",
             self.store.max_bytes / (1024**3),
             self.store.rolling_days,
         )
         while not self._stop_event.is_set():
             try:
+                if self._may_run is not None and not self._may_run():
+                    self._stop_event.wait(60.0)
+                    continue
                 now_utc = datetime.now(timezone.utc)
                 self.store.enforce_retention_and_cap(reference_utc=now_utc)
                 queue = self.store.priority_backfill_queue(
                     reference_utc=now_utc,
                     max_days=self.max_backfill_days,
+                    regions=self._regions() if self._regions is not None else None,
                 )
                 if not queue:
+                    self._convert_old_days()
                     self._stop_event.wait(self.poll_interval_s)
                     continue
 
@@ -238,6 +241,11 @@ class StreamingArchiveIngestor:
                 logger.exception("route_oracle_ingestor_loop_error")
                 self._stop_event.wait(60.0)
 
+    def _convert_old_days(self) -> None:
+        while not self._stop_event.is_set() and (day := self.store.convert_old_day()) is not None:
+            logger.info("route_oracle_day_converted date=%s", day)
+            self._stop_event.wait(2.0)
+
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
@@ -250,6 +258,7 @@ class StreamingArchiveIngestor:
         self._thread.start()
 
     def stop(self, timeout_s: float = 10.0) -> None:
+        """Ask the thread to end. With ``timeout_s=0`` nobody waits for it, which is a must on the event loop."""
         self._stop_event.set()
-        if self._thread is not None and self._thread.is_alive():
+        if timeout_s > 0.0 and self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=timeout_s)

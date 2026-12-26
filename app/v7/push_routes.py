@@ -1,6 +1,8 @@
 """Plane Alerts v7.0 Native Web Push subscription, test, legacy Telegram toggle & admin broadcast routes."""
 from __future__ import annotations
 
+import asyncio
+import hmac
 import logging
 from typing import Any
 from uuid import uuid4
@@ -101,7 +103,7 @@ def _infer_browser(requested: str, user_agent: str) -> str:
 @router.get("/vapid-public-key")
 async def get_vapid_public_key() -> dict[str, Any]:
     """Return the active URL-safe base64 VAPID public key for browser PushManager.subscribe()."""
-    pair = vapid_manager.get_or_create()
+    pair = await asyncio.to_thread(vapid_manager.get_or_create)
     return {
         "key_id": pair.key_id,
         "public_key": pair.public_key_b64url,
@@ -165,26 +167,18 @@ async def subscribe_push_device(
     now = utc_now_iso()
 
     existing = await v7_db.afetch_one("SELECT * FROM push_subscriptions WHERE endpoint = ?", (endpoint,))
-    if existing is not None:
-        if str(existing["user_id"]) != ctx.user_id:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="This browser push endpoint is already bound to another account.",
-            )
-        await v7_db.aexecute(
-            """
-            UPDATE push_subscriptions
-            SET p256dh = ?, auth = ?, device_label = ?, platform = ?, browser = ?,
-                is_active = 1, fail_count = 0, last_error = '', updated_at = ?
-            WHERE id = ?
-            """,
-            (p256dh, auth_b64, device_label, plat, browser, now, existing["id"]),
+    is_mine = existing is not None and str(existing["user_id"]) == ctx.user_id
+    if existing is not None and not is_mine and not (
+        hmac.compare_digest(str(existing["p256dh"]), p256dh) and hmac.compare_digest(str(existing["auth"]), auth_b64)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This browser push endpoint is already bound to another account.",
         )
-        sub_id = str(existing["id"])
-    else:
+    if not is_mine:
         max_devices = int(
             ctx.user.get("max_push_devices_override")
-            or v7_db.get_setting("max_push_devices_per_user", 10)
+            or await v7_db.aget_setting("max_push_devices_per_user", 10)
             or 10
         )
         current_count = int(
@@ -200,6 +194,20 @@ async def subscribe_push_device(
                 status_code=403,
                 detail=f"Maximum active push device limit ({max_devices}) reached. Remove an old device first.",
             )
+    if existing is not None:
+        # A browser has one push address per site. Whoever signs in on it now gets the alerts there, and the
+        # account before no longer does. Its secret keys have shown that the request comes from that browser.
+        await v7_db.aexecute(
+            """
+            UPDATE push_subscriptions
+            SET user_id = ?, p256dh = ?, auth = ?, device_label = ?, platform = ?, browser = ?,
+                is_active = 1, fail_count = 0, last_error = '', updated_at = ?
+            WHERE id = ?
+            """,
+            (ctx.user_id, p256dh, auth_b64, device_label, plat, browser, now, existing["id"]),
+        )
+        sub_id = str(existing["id"])
+    else:
         sub_id = uuid4().hex
         await v7_db.aexecute(
             """
@@ -337,19 +345,18 @@ async def admin_broadcast_push(
         urgency="normal",
         ttl_seconds=3600,
     )
-    delivered = 0
-    expired = 0
-    failed = 0
-    for sub in subs:
-        outcome = await webpush_channel.send_to_subscription(sub, alert)
-        if outcome["status"] == "sent":
-            delivered += 1
-        elif outcome["status"] == "expired":
-            expired += 1
-        else:
-            failed += 1
+    # A dozen at a time, so that aircraft alerts still find room at the push services.
+    room = asyncio.Semaphore(12)
 
-    v7_db.write_audit(
+    async def send(sub: dict[str, Any]) -> str:
+        async with room:
+            return (await webpush_channel.send_to_subscription(sub, alert))["status"]
+
+    statuses = await asyncio.gather(*(send(sub) for sub in subs))
+    delivered, expired = statuses.count("sent"), statuses.count("expired")
+    failed = len(statuses) - delivered - expired
+
+    await v7_db.awrite_audit(
         action="admin_broadcast_push",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,

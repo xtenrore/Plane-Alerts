@@ -61,7 +61,7 @@ def test_route_check_still_returns_pending_and_keeps_searching_on_timeout():
         client = _slow_client()
         result = await client.poll_or_start_evaluation(user_id=1, query=_query("4bb002"), inline_wait_s=0.02)
         assert result.status == "PENDING"
-        search = client._inflight[(1, "4bb002")].task
+        search = next(iter(client._inflight.values())).task
         assert not search.done()
         search.cancel()
 

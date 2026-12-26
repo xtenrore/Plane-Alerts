@@ -8,6 +8,7 @@ from typing import Any
 from uuid import uuid4
 
 from app.aircraft.categories import AIRCRAFT_CATEGORIES
+from app.v7.alert_books import OneConnection
 from app.v7.db import V7Database, utc_now_iso, v7_db
 
 ULTRA_RARE_TYPES: set[str] = {
@@ -72,7 +73,7 @@ class RarityAssessment:
     qualifies: bool = False
 
 
-def get_user_rarity_config(user_id: str, db: V7Database = v7_db) -> dict[str, Any]:
+def get_user_rarity_config(user_id: str, db: V7Database | OneConnection = v7_db) -> dict[str, Any]:
     row = db.fetch_one("SELECT * FROM user_rarity_settings WHERE user_id = ?", (user_id,))
     if not row:
         return {
@@ -116,7 +117,7 @@ def evaluate_pass_rarity(
     is_gov: bool = False,
     cpa_km: float | None = None,
     max_elevation_deg: float | None = None,
-    db: V7Database = v7_db,
+    db: V7Database | OneConnection = v7_db,
 ) -> RarityAssessment:
     """Compute a transparent 0..100 rarity score tailored to the specific user's rules & history."""
     cfg = get_user_rarity_config(user_id, db=db)
@@ -193,8 +194,8 @@ def evaluate_pass_rarity(
     if hex_id:
         seen_hex = int(
             db.fetch_scalar(
-                "SELECT COUNT(*) FROM spotted_passes WHERE user_id = ? AND LOWER(icao_hex) = ? AND spotted_at_utc >= ?",
-                (user_id, hex_id, cutoff),
+                "SELECT COUNT(*) FROM spotted_passes WHERE user_id = ? AND UPPER(icao_hex) = ? AND spotted_at_utc >= ?",
+                (user_id, hex_id.upper(), cutoff),
                 0,
             )
             or 0
@@ -228,13 +229,13 @@ def evaluate_pass_rarity(
 
 
 def _find_recorded_pass(
-    db: V7Database, *, user_id: str, icao_hex: str, notification_id: str, window_s: float
+    db: OneConnection, *, user_id: str, icao_hex: str, notification_id: str, window_s: float
 ) -> dict[str, Any] | None:
-    columns = "id, rarity_score, rarity_reasons_json, category, spotted_at_utc"
+    columns = "id, rarity_score, rarity_reasons_json, category, spotted_at_utc, notification_id, notified_at"
     row = None
     if notification_id:
         row = db.fetch_one(
-            f"SELECT {columns} FROM spotted_passes WHERE user_id = ? AND notification_id = ?",
+            f"SELECT {columns} FROM spotted_passes WHERE user_id = ? AND notification_id = ? AND notification_id != ''",
             (user_id, str(notification_id)[:128]),
         )
     hex_id = str(icao_hex or "").strip().lower()[:16]
@@ -255,10 +256,23 @@ def _find_recorded_pass(
         "category": row.get("category") or "",
         "qualifies": score >= int(get_user_rarity_config(user_id, db=db)["min_rarity_score"]),
         "spotted_at_utc": row["spotted_at_utc"],
+        "notification_id": row.get("notification_id") or "",
+        "notified_at": row.get("notified_at"),
     }
 
 
-def record_spotted_pass(
+INSERT_PASS_SQL = """
+    INSERT OR IGNORE INTO spotted_passes (
+        id, user_id, profile_id, node_id, icao_hex, callsign, registration,
+        aircraft_type, operator, category, is_military, is_gov,
+        cpa_km, min_alt_ft, max_elevation_deg, rarity_score, rarity_reasons_json, spotted_at_utc,
+        notification_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+
+def prepare_spotted_pass(
+    db: OneConnection,
     *,
     user_id: str,
     icao_hex: str,
@@ -277,18 +291,13 @@ def record_spotted_pass(
     spotted_at_utc: str | None = None,
     notification_id: str = "",
     same_pass_window_s: float = 0.0,
-    db: V7Database = v7_db,
-) -> dict[str, Any]:
-    """Score and persist an overhead pass into ``spotted_passes`` for daily rarity summaries.
-
-    With ``notification_id`` or ``same_pass_window_s`` the call is idempotent: a restart or a
-    callsign change in the middle of a pass returns the row already stored.
-    """
+) -> tuple[dict[str, Any], tuple[Any, ...] | None]:
+    """The pass as already stored, or a newly scored one with the values for INSERT_PASS_SQL. Only reads."""
     known = _find_recorded_pass(
         db, user_id=user_id, icao_hex=icao_hex, notification_id=notification_id, window_s=same_pass_window_s
     )
     if known is not None:
-        return known
+        return known, None
     assessment = evaluate_pass_rarity(
         user_id=user_id,
         icao_hex=icao_hex,
@@ -305,36 +314,26 @@ def record_spotted_pass(
     )
     pass_id = uuid4().hex
     ts = spotted_at_utc or utc_now_iso()
-    db.execute(
-        """
-        INSERT OR IGNORE INTO spotted_passes (
-            id, user_id, profile_id, node_id, icao_hex, callsign, registration,
-            aircraft_type, operator, category, is_military, is_gov,
-            cpa_km, min_alt_ft, max_elevation_deg, rarity_score, rarity_reasons_json, spotted_at_utc,
-            notification_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            pass_id,
-            user_id,
-            profile_id,
-            node_id,
-            str(icao_hex or "").strip().lower()[:16],
-            str(callsign or "").strip().upper()[:24],
-            str(registration or "").strip().upper()[:24],
-            str(aircraft_type or "").strip().upper()[:24],
-            str(operator or "").strip()[:80],
-            assessment.category[:40],
-            1 if is_military else 0,
-            1 if is_gov else 0,
-            cpa_km,
-            min_alt_ft,
-            max_elevation_deg,
-            assessment.score,
-            json.dumps(assessment.reasons, separators=(",", ":")),
-            ts,
-            str(notification_id or "")[:128],
-        ),
+    row = (
+        pass_id,
+        user_id,
+        profile_id,
+        node_id,
+        str(icao_hex or "").strip().lower()[:16],
+        str(callsign or "").strip().upper()[:24],
+        str(registration or "").strip().upper()[:24],
+        str(aircraft_type or "").strip().upper()[:24],
+        str(operator or "").strip()[:80],
+        assessment.category[:40],
+        1 if is_military else 0,
+        1 if is_gov else 0,
+        cpa_km,
+        min_alt_ft,
+        max_elevation_deg,
+        assessment.score,
+        json.dumps(assessment.reasons, separators=(",", ":")),
+        ts,
+        str(notification_id or "")[:128],
     )
     return {
         "id": pass_id,
@@ -343,4 +342,18 @@ def record_spotted_pass(
         "category": assessment.category,
         "qualifies": assessment.qualifies,
         "spotted_at_utc": ts,
-    }
+    }, row
+
+
+def record_spotted_pass(*, db: V7Database = v7_db, **observed: Any) -> dict[str, Any]:
+    """Score and persist an overhead pass into ``spotted_passes`` for daily rarity summaries.
+
+    Takes the arguments of ``prepare_spotted_pass``. With ``notification_id`` or ``same_pass_window_s``
+    the call is idempotent: a restart or a callsign change in the middle of a pass returns the row already
+    stored. It blocks on the database: call it from a worker thread.
+    """
+    with db.connection() as conn:
+        spotted, row = prepare_spotted_pass(OneConnection(conn), **observed)
+    if row is not None:
+        db.execute(INSERT_PASS_SQL, row)
+    return spotted

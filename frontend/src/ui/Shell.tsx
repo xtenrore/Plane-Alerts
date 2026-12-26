@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Ellipsis, LogOut, Monitor, Moon, Sun } from "lucide-react";
+import { Sources } from "./Sources";
 import { Brand, Button, Dialog, Segmented, useTheme } from "./kit";
 
 export interface NavItem<T extends string> { id: T; label: string; icon: React.ComponentType<{ "aria-hidden"?: boolean }> }
@@ -19,7 +20,7 @@ export function Shell<T extends string>({ items, active, onPick, who, extra, onL
       <a className="skip" href="#main">Skip to content</a>
       <aside className="rail"><Link to="/" className="brand"><Brand /></Link><nav aria-label="Sections">{items.map((i) => nav(i))}</nav><div className="rail-foot">{extra}{foot}</div></aside>
       <header className="mob-head"><Link to="/" className="brand"><Brand /></Link><button type="button" className="icon-btn" aria-label={`Theme: ${theme}. Change`} onClick={() => setTheme(theme === "auto" ? "light" : theme === "light" ? "dark" : "auto")}>{theme === "auto" ? <Monitor aria-hidden /> : theme === "light" ? <Sun aria-hidden /> : <Moon aria-hidden />}</button></header>
-      <main id="main" ref={main} tabIndex={-1}><div className="view" key={active}>{children}</div></main>
+      <main id="main" ref={main} tabIndex={-1}><div className="view" key={active}>{children}</div><Sources /></main>
       <nav className="mob-bar" aria-label="Sections">{bar.map((i) => nav(i))}{rest.length ? <button type="button" className="nav-i" aria-current={rest.some((r) => r.id === active) ? "page" : undefined} onClick={() => setMore(true)}><Ellipsis aria-hidden /><span>More</span></button> : null}</nav>
       <Dialog open={more} onClose={() => setMore(false)} title="More" kind="sheet"><div className="more-list">{rest.map((i) => nav(i, true))}{extra}<Button variant="line" wide onClick={onLogout}><LogOut aria-hidden />Sign out</Button></div></Dialog>
     </div>

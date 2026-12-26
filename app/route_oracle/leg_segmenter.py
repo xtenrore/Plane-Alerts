@@ -14,7 +14,6 @@ from typing import Any, Callable, Sequence
 from .anomaly_detector import AirportLookupFn, detect_historical_anomalies, fast_airport_lookup
 from .geo_math import (
     abs_angle_diff_deg,
-    bbox_intersects,
     heading_sector,
     haversine_km,
     iata_season_for_ts,
@@ -25,6 +24,7 @@ from .models import (
     FlightLeg,
     TracePoint,
 )
+from .regions import Regions
 from .track_codec import simplify_leg_points
 
 _CALLSIGN_CLEAN_RE = re.compile(r"[^A-Z0-9]")
@@ -99,12 +99,11 @@ def _float_or_none(val: Any) -> float | None:
 def parse_readsb_trace_points(
     payload: dict[str, Any],
     *,
-    spatial_bbox: tuple[float, float, float, float] | None = None,
+    regions: Regions | None = None,
 ) -> tuple[str, list[tuple[TracePoint, str]]]:
     """Parse a readsb `trace_full_<hex>.json` object into `(icao24, [(TracePoint, callsign)])`.
 
-    If `spatial_bbox` is given `(min_lat, max_lat, min_lon, max_lon)`, performs a fast
-    pre-scan so traces that never intersect the regional box are skipped immediately.
+    With ``regions``, traces that never touch one of them are skipped after a quick look at every eighth position.
     """
     icao24 = str(payload.get("icao") or "").strip().lower()
     base_ts = _float_or_none(payload.get("timestamp"))
@@ -112,24 +111,11 @@ def parse_readsb_trace_points(
     if base_ts is None or not isinstance(raw_trace, list) or len(raw_trace) < _MIN_LEG_POINTS:
         return (icao24, [])
 
-    if spatial_bbox is not None:
-        b_min_lat, b_max_lat, b_min_lon, b_max_lon = spatial_bbox
-        hits_box = False
-        for row in raw_trace:
-            if not isinstance(row, list) or len(row) < 3:
-                continue
-            lat = row[1]
-            lon = row[2]
-            if (
-                isinstance(lat, (int, float))
-                and isinstance(lon, (int, float))
-                and b_min_lat <= lat <= b_max_lat
-                and b_min_lon <= lon <= b_max_lon
-            ):
-                hits_box = True
-                break
-        if not hits_box:
-            return (icao24, [])
+    if regions is not None and not regions.touched_by(
+        (row[1], row[2]) for row in (*raw_trace[::8], raw_trace[-1])
+        if isinstance(row, list) and len(row) > 2 and _float_or_none(row[1]) is not None and _float_or_none(row[2]) is not None
+    ):
+        return (icao24, [])
 
     out: list[tuple[TracePoint, str]] = []
     last_cs = ""
@@ -323,11 +309,11 @@ def segment_readsb_trace(
     payload: dict[str, Any],
     *,
     utc_date: str,
-    spatial_bbox: tuple[float, float, float, float] | None = None,
+    regions: Regions | None = None,
     airport_lookup: AirportLookupFn | None = None,
 ) -> list[FlightLeg]:
     """Segment a single aircraft's daily readsb trace JSON into 0..N callsign-keyed FlightLegs."""
-    icao24, tagged = parse_readsb_trace_points(payload, spatial_bbox=spatial_bbox)
+    icao24, tagged = parse_readsb_trace_points(payload, regions=regions)
     if not tagged:
         return []
 
@@ -388,13 +374,8 @@ def segment_readsb_trace(
             continue
         callsign = cs_votes.most_common(1)[0][0]
         pts = [tp for tp, _ in seg]
-        if spatial_bbox is not None:
-            min_lat = min(p.latitude for p in pts)
-            max_lat = max(p.latitude for p in pts)
-            min_lon = min(p.longitude for p in pts)
-            max_lon = max(p.longitude for p in pts)
-            if not bbox_intersects(min_lat, max_lat, min_lon, max_lon, *spatial_bbox):
-                continue
+        if regions is not None and not regions.touched_by((p.latitude, p.longitude) for p in pts):
+            continue
         leg = build_flight_leg(
             utc_date=utc_date,
             callsign=callsign,

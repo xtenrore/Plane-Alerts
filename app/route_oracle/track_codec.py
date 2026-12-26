@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import struct
 import zlib
-from typing import Sequence
+from typing import Iterator, Sequence
 
 from .geo_math import abs_angle_diff_deg, haversine_km, point_to_segment_distance_km
 from .models import TracePoint
@@ -199,35 +199,43 @@ def encode_track_blob(points: Sequence[TracePoint]) -> bytes:
     return zlib.compress(bytes(buf), level=6)
 
 
-def decode_track_blob(blob: bytes) -> list[TracePoint]:
-    """Decode a compact binary blob produced by `encode_track_blob` back into TracePoints."""
-    if not blob:
-        return []
+def _records(blob: bytes) -> tuple[float, Iterator[tuple[int, ...]]]:
+    """Start time and raw point records of a blob."""
     raw = zlib.decompress(blob)
     if len(raw) < _HEADER_STRUCT.size:
         raise ValueError("Corrupted track blob header")
     magic, base_ts, count = _HEADER_STRUCT.unpack_from(raw, 0)
     if magic != _CODEC_MAGIC:
         raise ValueError(f"Unsupported track blob magic: {magic!r}")
-    expected_len = _HEADER_STRUCT.size + count * _POINT_STRUCT.size
-    if len(raw) < expected_len:
+    end = _HEADER_STRUCT.size + count * _POINT_STRUCT.size
+    if len(raw) < end:
         raise ValueError("Truncated track blob payload")
-    out: list[TracePoint] = []
-    offset = _HEADER_STRUCT.size
-    for _ in range(count):
-        dt_ds, lat_e5, lon_e5, alt_i, gs_u, trk_i, vr_i, flags = _POINT_STRUCT.unpack_from(raw, offset)
-        offset += _POINT_STRUCT.size
-        out.append(
-            TracePoint(
-                timestamp=base_ts + (dt_ds * 0.1),
-                latitude=lat_e5 / 100000.0,
-                longitude=lon_e5 / 100000.0,
-                altitude_ft=None if alt_i == _ALT_NONE else float(alt_i),
-                ground_speed_kt=None if gs_u == _GS_NONE else float(gs_u) / 10.0,
-                track_deg=None if trk_i == _TRK_NONE else float(trk_i) / 10.0,
-                vertical_rate_fpm=None if vr_i == _VR_NONE else float(vr_i),
-                on_ground=bool(flags & 1),
-                stale=bool(flags & 2),
-            )
+    return base_ts, _POINT_STRUCT.iter_unpack(memoryview(raw)[_HEADER_STRUCT.size : end])
+
+
+def decode_track_blob(blob: bytes) -> list[TracePoint]:
+    """Decode a compact binary blob produced by `encode_track_blob` back into TracePoints."""
+    if not blob:
+        return []
+    base_ts, records = _records(blob)
+    return [
+        TracePoint(
+            base_ts + dt_ds * 0.1,
+            lat_e5 / 100000.0,
+            lon_e5 / 100000.0,
+            None if alt_i == _ALT_NONE else float(alt_i),
+            None if gs_u == _GS_NONE else gs_u / 10.0,
+            None if trk_i == _TRK_NONE else trk_i / 10.0,
+            None if vr_i == _VR_NONE else float(vr_i),
+            bool(flags & 1),
+            bool(flags & 2),
         )
-    return out
+        for dt_ds, lat_e5, lon_e5, alt_i, gs_u, trk_i, vr_i, flags in records
+    ]
+
+
+def decode_positions(blob: bytes, from_ts: float, to_ts: float) -> list[tuple[float, float, float]]:
+    """Only time, latitude and longitude, and only between two moments: a small part of the work for a long flight."""
+    base_ts, records = _records(blob)
+    first, last = (from_ts - base_ts) * 10.0, (to_ts - base_ts) * 10.0
+    return [(base_ts + r[0] * 0.1, r[1] / 100000.0, r[2] / 100000.0) for r in records if first <= r[0] <= last]

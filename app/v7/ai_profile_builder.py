@@ -23,6 +23,7 @@ from typing import Any
 
 from app.aircraft.categories import AIRCRAFT_CATEGORIES, validate_icao_code
 from app.v7.live_bridge import normalize_profile_filter
+from app.v7.profile_rules import coerce_profile_rules
 
 logger = logging.getLogger(__name__)
 
@@ -465,6 +466,117 @@ async def _try_free_ai_compile(prompt: str, profile_name: str | None = None) -> 
     except Exception:
         logger.debug("ai_profile_builder_gemini_fallback", exc_info=True)
         return None
+
+
+def find_target_profile(prompt: str, profiles: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str]:
+    """The saved profile somebody means with "add A380s to my main profile", and the wish without those words.
+
+    The words have to go: a profile called "Military" must not add military aircraft to itself.
+    """
+    if re.search(r"\b(?:new|another|separate)\s+profile\b|\byeni\s+(?:bir\s+)?profil", prompt, re.I):
+        return None, prompt
+    quote, ending = "[\"'“”‘’«»]", r"(?:['’]?\w{1,4})?"  # "Main'e" is Turkish for "to Main"
+    lead = r"\b(?:in\s?to|to|in|on|for|of)\s+(?:my\s+|the\s+)?"
+    word = r"(?:profil\w*)"
+    for profile in sorted(profiles, key=lambda p: -len(str(p["name"]))):
+        name = str(profile["name"] or "").strip()
+        if not name:
+            continue
+        n = r"\s+".join(map(re.escape, name.split()))
+        for pattern in (
+            rf"(?:{lead})?(?:{word}\s+)?(?:named\s+|called\s+)?{quote}{n}{quote}{ending}(?:\s+(?:named\s+|called\s+)?{word})?",
+            rf"(?:{lead})?\b{word}\s+(?:is\s+)?(?:named\s+|called\s+)?{n}\b",
+            rf"(?:{lead}|\bmy\s+)?\b{n}\b{ending}\s+(?:named\s+|called\s+)?{word}",
+            rf"{lead}{n}\b(?!\s+(?:aircraft|planes?|jets?|flights?))",
+        ):
+            if found := re.search(pattern, prompt, re.I):
+                rest = f"{prompt[:found.start()]} {prompt[found.end():]}"
+                return profile, re.sub(r"\s+", " ", rest).strip(" ,.;:") or prompt
+    if found := re.search(rf"{lead}(?:(?:this|current|active|main|existing)\s+)*{word}", prompt, re.I):
+        in_use = next((p for p in profiles if p["is_active"]), None)
+        if in_use is not None:
+            return in_use, re.sub(r"\s+", " ", f"{prompt[:found.start()]} {prompt[found.end():]}").strip(" ,.;:") or prompt
+    return None, prompt
+
+
+def _asks_for_everything(prompt: str) -> bool:
+    return bool(re.search(r"\b(?:all|every|any)\s+(?:aircraft|airplanes?|planes?|flights?)\b|\beverything\b", prompt, re.I))
+
+
+def as_an_addition(draft: dict[str, Any], prompt: str) -> dict[str, Any]:
+    """A draft always names some aircraft. For a profile that exists, what nobody asked for has to go again."""
+    flt = dict(draft["filter"])
+    if flt["selected_categories"] == ["All Aircraft"] and not _asks_for_everything(prompt):
+        flt["selected_categories"] = []
+    only = re.search(r"\b(?:only|just)\b", prompt, re.I) and not re.search(r"\b(?:add|also|too|as\s+well|plus)\b", prompt, re.I)
+    return {**draft, "filter": flt, "replace_aircraft": bool(only and (flt["selected_categories"] or flt["custom_aircraft"]))}
+
+
+def add_to_profile(profile: dict[str, Any], draft: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """What the profile becomes with the draft added, and what changes, in words. Place, name and alerts stay as they are."""
+    old = normalize_profile_filter(profile["filter"], default_all=True)
+    new = normalize_profile_filter(draft.get("filter") if isinstance(draft.get("filter"), dict) else {})
+    rules, more = coerce_profile_rules(profile["rules"]), coerce_profile_rules(draft.get("rules"))
+    changes: list[str] = []
+
+    def union(have: list[str], extra: list[str]) -> tuple[list[str], list[str]]:
+        fresh = [item for item in extra if item not in have]
+        return [*have, *fresh], fresh
+
+    cats, types, muted = old["selected_categories"], old["custom_aircraft"], old["disabled_types"]
+    if draft.get("replace_aircraft") and (new["selected_categories"] or new["custom_aircraft"]):
+        if (set(cats), set(types)) != (set(new["selected_categories"]), set(new["custom_aircraft"])):
+            changes.append(f"Only these from now on: {', '.join([*new['selected_categories'], *new['custom_aircraft']])}")
+        cats, types = new["selected_categories"], new["custom_aircraft"]
+    elif "All Aircraft" not in cats:
+        if "All Aircraft" in new["selected_categories"]:
+            cats, fresh = ["All Aircraft"], ["All Aircraft"]
+        else:
+            cats, fresh = union(cats, new["selected_categories"])
+        types, codes = union(types, new["custom_aircraft"])
+        if fresh or codes:
+            changes.append(f"Also alert for: {', '.join([*fresh, *codes])}")
+    wanted_again = [code for code in new["custom_aircraft"] if code in muted]
+    muted = [code for code in muted if code not in wanted_again]
+    if wanted_again:
+        changes.append(f"No longer muted: {', '.join(wanted_again)}")
+    muted, fresh = union(muted, new["disabled_types"])
+    types = [code for code in types if code not in new["disabled_types"]]
+    if fresh:
+        changes.append(f"Never alert for: {', '.join(fresh)}")
+
+    airlines, fresh = union(rules["excluded_airlines"], more["excluded_airlines"])
+    if fresh:
+        changes.append(f"Mute airlines: {', '.join(fresh)}")
+    by_type = dict(rules["excluded_airlines_by_type"])
+    for code, names in more["excluded_airlines_by_type"].items():
+        by_type[code], fresh = union(by_type.get(code, []), names)
+        if fresh:
+            changes.append(f"Mute {', '.join(fresh)} on {code}")
+    predicates = [*rules["custom_predicates"]]
+    for item in more["custom_predicates"]:
+        if item not in predicates:
+            predicates.append(item)
+            changes.append(str(item.get("label") or f"{item['action'].title()} rule"))
+    if more["poor_conditions_mode"] == "suppress" != rules["poor_conditions_mode"]:
+        rules["poor_conditions_mode"] = "suppress"
+        changes.append("No alerts in cloud or darkness")
+    rules.update(excluded_airlines=airlines, excluded_airlines_by_type=by_type, custom_predicates=predicates)
+    rules["is_custom_profile"] = bool(airlines or by_type or predicates or rules.get("is_custom_profile"))
+    rules["custom_summary"] = [
+        *(str(item.get("label") or f"{item['action'].title()} custom rule") for item in predicates),
+        *(f"Mute {', '.join(names)} on {code}" for code, names in by_type.items()),
+        *([f"Mute airlines: {', '.join(airlines)}"] if airlines else []),
+        *(["Suppress alerts in poor weather / darkness"] if rules["poor_conditions_mode"] == "suppress" else []),
+    ]
+
+    after = {"filter": {**old, "selected_categories": cats, "custom_aircraft": types, "disabled_types": muted}, "rules": rules}
+    for key, text in (("radius_km", "Radius: {:g} km"), ("min_alt_ft", "Lowest height: {:g} ft"), ("max_alt_ft", "Highest height: {:g} ft")):
+        value = draft.get(key)
+        after[key] = profile[key] if value is None else value
+        if value is not None and value != profile[key]:
+            changes.append(text.format(value))
+    return after, changes
 
 
 async def build_ai_profile_draft(

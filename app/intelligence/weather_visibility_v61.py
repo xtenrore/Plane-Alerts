@@ -11,11 +11,11 @@ import asyncio
 import logging
 import math
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from typing import Any
 
-import httpx
-
+from app.aircraft.providers import get_http_client
 from app.config import settings
 from .airport_repository import airport_repository
 from .trajectory import ProjectedPoint, TrajectoryPrediction, bearing_deg
@@ -25,8 +25,17 @@ logger = logging.getLogger(__name__)
 AVIATION_WEATHER_METAR_URL = "https://aviationweather.gov/api/data/metar"
 METAR_USER_AGENT = "PlaneAlerts/6.1 (https://github.com/xtenrore/Plane-Alerts; spotting-weather)"
 
-CELL_WEATHER_TTL_S = 600.0   # 10 min per 0.1° cell (~11 km)
 METAR_CACHE_TTL_S = 600.0    # 10 min per nearest ICAO airport
+SKY_TTL_S = 900.0            # how long the picture of a 0.1° cell (~11 km) is used
+SKY_TTL_NOTHING_S = 120.0
+FORECAST_HOURS = 12          # asked for at once, so that one call serves a cell for hours
+RENEW_FORECAST_S = 3 * 3600.0
+LAST_KNOWN_S = 6 * 3600.0    # old clouds are better than none
+_CELLS_IN_MEMORY = 1000
+_SKY_VARIABLES = (
+    "weather_code", "precipitation", "visibility", "cloud_cover", "cloud_cover_low", "cloud_cover_mid", "cloud_cover_high",
+    "wind_speed_10m", "wind_direction_10m",
+)
 
 
 @dataclass(slots=True)
@@ -74,8 +83,10 @@ class SpottingSkyAdvisory:
 
 
 _CELL_CACHE: dict[tuple[float, float], tuple[float, CellSkySnapshot]] = {}
+_FORECASTS: dict[tuple[float, float], tuple[float, dict[int, CellSkySnapshot]]] = {}  # fetched at, sky by hour
+_LOOKING: dict[tuple[float, float], asyncio.Task] = {}
+_STATIONS: dict[tuple[float, float], str | None] = {}
 _METAR_CACHE: dict[str, tuple[float, MetarObservation | None]] = {}
-_LOCK = asyncio.Lock()
 
 COVER_FRACTIONS = {
     "FEW": 0.18,
@@ -89,10 +100,18 @@ COVER_FRACTIONS = {
 
 def seed_cell_sky_cache(latitude: float, longitude: float, snap: CellSkySnapshot, ttl_s: float = 900.0) -> None:
     """Share a freshly fetched sky snapshot from conditions.py to avoid duplicate Open-Meteo calls."""
-    key = (round(float(latitude), 1), round(float(longitude), 1))
-    _CELL_CACHE[key] = (time.monotonic() + max(60.0, float(ttl_s)), snap)
-    while len(_CELL_CACHE) > 256:
-        _CELL_CACHE.pop(next(iter(_CELL_CACHE)))
+    _keep(_CELL_CACHE, _cell(latitude, longitude), (time.monotonic() + max(60.0, float(ttl_s)), snap))
+
+
+def _cell(latitude: float, longitude: float) -> tuple[float, float]:
+    return round(float(latitude), 1), round(float(longitude), 1)
+
+
+def _keep(memory: dict, key: Any, value: Any) -> None:
+    memory.pop(key, None)
+    memory[key] = value
+    while len(memory) > _CELLS_IN_MEMORY:
+        memory.pop(next(iter(memory)))
 
 
 def _num(v: Any) -> float | None:
@@ -138,11 +157,10 @@ async def fetch_metar_observation(station_icao: str) -> MetarObservation | None:
 
     obs: MetarObservation | None = None
     try:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(4.5),
-            headers={"User-Agent": METAR_USER_AGENT},
-        ) as client:
-            resp = await client.get(AVIATION_WEATHER_METAR_URL, params={"ids": code, "format": "json"})
+        client = await get_http_client()
+        resp = await client.get(
+            AVIATION_WEATHER_METAR_URL, params={"ids": code, "format": "json"}, headers={"User-Agent": METAR_USER_AGENT}, timeout=4.5
+        )
         if resp.status_code == 200:
             payload = resp.json()
             if isinstance(payload, list) and payload:
@@ -179,99 +197,87 @@ async def fetch_metar_observation(station_icao: str) -> MetarObservation | None:
     except Exception as exc:
         logger.debug("metar_fetch_failed station=%s error=%s", code, type(exc).__name__)
 
-    _METAR_CACHE[code] = (now + METAR_CACHE_TTL_S, obs)
-    if len(_METAR_CACHE) > 256:
-        _METAR_CACHE.pop(next(iter(_METAR_CACHE)))
+    _keep(_METAR_CACHE, code, (now + METAR_CACHE_TTL_S, obs))
     return obs
 
 
-async def get_cell_sky_snapshot(latitude: float, longitude: float) -> CellSkySnapshot:
-    """Fetch 0.1°-cell cached multi-layer sky conditions + nearest METAR with 429 fallback."""
-    from .open_meteo_guard_v62 import (
-        fetch_fallback_weather,
-        is_open_meteo_rate_limited,
-        record_open_meteo_429,
-        record_open_meteo_ok,
-    )
+async def _fetch_sky_forecast(key: tuple[float, float]) -> dict[int, CellSkySnapshot] | None:
+    """The sky over a cell for the next hours, by hours since 1970. None when Open-Meteo cannot be asked or does not answer."""
+    from .open_meteo_guard_v62 import is_open_meteo_rate_limited, record_open_meteo_429, record_open_meteo_ok
 
-    key = (round(float(latitude), 1), round(float(longitude), 1))
-    now = time.monotonic()
-    async with _LOCK:
-        cached = _CELL_CACHE.get(key)
-        if cached and cached[0] > now:
-            return cached[1]
+    if is_open_meteo_rate_limited():
+        return None
+    try:
+        client = await get_http_client()
+        resp = await client.get(settings.open_meteo_forecast_url, params={
+            "latitude": key[0], "longitude": key[1], "timezone": "UTC", "hourly": ",".join(_SKY_VARIABLES),
+            "forecast_hours": FORECAST_HOURS, "past_hours": 1,
+        }, timeout=min(6.0, float(settings.photography_http_timeout_seconds)))
+        if resp.status_code == 429:
+            record_open_meteo_429(resp.headers.get("Retry-After"))
+            return None
+        if resp.status_code != 200:
+            return None
+        record_open_meteo_ok()
+        hourly = (resp.json() or {}).get("hourly") or {}
+        hours: dict[int, CellSkySnapshot] = {}
+        for i, stamp in enumerate(hourly.get("time") or []):
+            moment = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+            moment = moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+            code, *rest = (_num(values[i]) if i < len(values := hourly.get(name) or []) else None for name in _SKY_VARIABLES)
+            if any(value is not None for value in rest):
+                hours[round(moment.timestamp() / 3600.0)] = CellSkySnapshot(int(code) if code is not None else None, *rest)
+        return hours or None
+    except Exception as exc:
+        logger.debug("cell_sky_forecast_failed error=%s", type(exc).__name__)
+        return None
 
-    snap = CellSkySnapshot()
-    need_fallback = is_open_meteo_rate_limited()
-    station = nearest_metar_station_icao(latitude, longitude)
 
-    if not need_fallback:
-        params = {
-            "latitude": key[0],
-            "longitude": key[1],
-            "timezone": "UTC",
-            "current": ",".join([
-                "weather_code",
-                "precipitation",
-                "visibility",
-                "cloud_cover",
-                "cloud_cover_low",
-                "cloud_cover_mid",
-                "cloud_cover_high",
-                "wind_speed_10m",
-                "wind_direction_10m",
-            ]),
-        }
-        try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(min(6.0, float(settings.photography_http_timeout_seconds)))) as client:
-                om_task = client.get(settings.open_meteo_forecast_url, params=params)
-                metar_task = fetch_metar_observation(station) if station else asyncio.sleep(0, result=None)
-                om_resp, metar_obs = await asyncio.gather(om_task, metar_task, return_exceptions=True)
+async def _look_at_the_sky(key: tuple[float, float], latitude: float, longitude: float) -> CellSkySnapshot:
+    from .open_meteo_guard_v62 import fetch_fallback_weather
 
-            if not isinstance(om_resp, Exception) and om_resp.status_code == 200:
-                record_open_meteo_ok()
-                cur = (om_resp.json() or {}).get("current") or {}
-                wcode = _num(cur.get("weather_code"))
-                snap.weather_code = int(wcode) if wcode is not None else None
-                snap.precipitation_mm = _num(cur.get("precipitation"))
-                snap.visibility_m = _num(cur.get("visibility"))
-                snap.cloud_cover_total_pct = _num(cur.get("cloud_cover"))
-                snap.cloud_cover_low_pct = _num(cur.get("cloud_cover_low"))
-                snap.cloud_cover_mid_pct = _num(cur.get("cloud_cover_mid"))
-                snap.cloud_cover_high_pct = _num(cur.get("cloud_cover_high"))
-                snap.wind_speed_kmh = _num(cur.get("wind_speed_10m"))
-                snap.wind_direction_deg = _num(cur.get("wind_direction_10m"))
-            else:
-                if not isinstance(om_resp, Exception) and om_resp.status_code == 429:
-                    record_open_meteo_429(om_resp.headers.get("Retry-After"))
-                need_fallback = True
-            if isinstance(metar_obs, MetarObservation):
-                snap.metar = metar_obs
-        except Exception as exc:
-            logger.debug("cell_sky_snapshot_failed error=%s", type(exc).__name__)
-            need_fallback = True
-
-    if need_fallback:
+    now, hour = time.monotonic(), round(time.time() / 3600.0)
+    fetched_at, hours = _FORECASTS.get(key, (-math.inf, {}))
+    if now - fetched_at >= RENEW_FORECAST_S or hour not in hours:
+        fresh = await _fetch_sky_forecast(key)
+        if fresh is not None:
+            hours = fresh
+            _keep(_FORECASTS, key, (now, hours))
+    if hour in hours:
+        if key not in _STATIONS:
+            _keep(_STATIONS, key, await asyncio.to_thread(nearest_metar_station_icao, latitude, longitude))
+        station = _STATIONS[key]
+        snap = replace(hours[hour], metar=await fetch_metar_observation(station) if station else None)
+    else:
         fb = await fetch_fallback_weather(latitude, longitude)
-        if fb.get("sources_ok"):
-            snap.weather_code = fb.get("weather_code")
-            snap.precipitation_mm = fb.get("precipitation_mm")
-            snap.visibility_m = fb.get("visibility_m")
-            snap.cloud_cover_total_pct = fb.get("cloud_cover_pct")
-            snap.cloud_cover_low_pct = fb.get("cloud_cover_low_pct")
-            snap.cloud_cover_mid_pct = fb.get("cloud_cover_mid_pct")
-            snap.cloud_cover_high_pct = fb.get("cloud_cover_high_pct")
-            snap.wind_speed_kmh = fb.get("wind_speed_kmh")
-            snap.wind_direction_deg = fb.get("wind_direction_deg")
-            if isinstance(fb.get("metar"), MetarObservation):
-                snap.metar = fb["metar"]
-
-    ttl = 900.0 if (snap.cloud_cover_total_pct is not None or snap.metar is not None) else 120.0
-    async with _LOCK:
-        _CELL_CACHE[key] = (time.monotonic() + ttl, snap)
-        while len(_CELL_CACHE) > 256:
-            _CELL_CACHE.pop(next(iter(_CELL_CACHE)))
+        last = _CELL_CACHE.get(key)
+        if not fb.get("sources_ok") and last is not None and now - last[0] < LAST_KNOWN_S:
+            snap = last[1]
+        else:
+            metar = fb.get("metar")
+            snap = CellSkySnapshot(
+                *(fb.get(name) for name in (
+                    "weather_code", "precipitation_mm", "visibility_m", "cloud_cover_pct", "cloud_cover_low_pct", "cloud_cover_mid_pct",
+                    "cloud_cover_high_pct", "wind_speed_kmh", "wind_direction_deg",
+                )),
+                metar=metar if isinstance(metar, MetarObservation) else None,
+            )
+    known = snap.cloud_cover_total_pct is not None or snap.metar is not None
+    _keep(_CELL_CACHE, key, (time.monotonic() + (SKY_TTL_S if known else SKY_TTL_NOTHING_S), snap))
     return snap
+
+
+async def get_cell_sky_snapshot(latitude: float, longitude: float) -> CellSkySnapshot:
+    """The sky over a 0.1° cell with the nearest METAR, looked up once for everybody who lives there."""
+    key = _cell(latitude, longitude)
+    cached = _CELL_CACHE.get(key)
+    if cached and cached[0] > time.monotonic():
+        return cached[1]
+    task = _LOOKING.get(key)
+    if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
+        task = _LOOKING[key] = asyncio.create_task(_look_at_the_sky(key, latitude, longitude), name="sky-look-up")
+        task.add_done_callback(lambda done: _LOOKING.pop(key, None) if _LOOKING.get(key) is done else None)
+    return await asyncio.shield(task)
 
 
 def _anchor_clear_probability(

@@ -23,13 +23,9 @@ from app.intelligence.contrails_v61 import (
     should_display_contrail_on_alert,
 )
 from app.intelligence.environment import FlightLevelAtmosphere
-from app.intelligence.next60_engine_v61 import (
-    build_seasonal_learned_docs,
-    iata_season,
-    record_observed_pass_sync,
-    wind_runway_regime,
-    _load_spatial_route_passes_sync,
-)
+from app.intelligence.next60_engine_v61 import _season_began, usual_flights
+from app.intelligence.next60_likelihood import PassHistory
+from app.intelligence.next60_passes import Pass, passes_from_book, save_passes, spot_key, wind_runway_regime
 from app.intelligence.terrain_horizon_v61 import (
     HorizonMask,
     check_horizon_mask_los,
@@ -280,35 +276,23 @@ def test_google_contrails_primary_and_sac_local_fallback() -> None:
 
 def test_next60_seasonal_and_wind_runway_route_learning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PREDICTION_LAB_ROOT", str(tmp_path))
-    jan_dt = datetime(2026, 1, 15, 14, 0, tzinfo=timezone.utc)
-    jul_dt = datetime(2026, 7, 15, 14, 0, tzinfo=timezone.utc)
-    assert iata_season(jan_dt) == "winter"
-    assert iata_season(jul_dt) == "summer"
+    winter, summer = datetime(2026, 1, 15, 14, 0, tzinfo=timezone.utc), datetime(2026, 7, 15, 14, 0, tzinfo=timezone.utc)
+    assert _season_began(winter.timestamp()) == datetime(2025, 10, 26, 1, 0, tzinfo=timezone.utc).timestamp()
+    assert _season_began(summer.timestamp()) == datetime(2026, 3, 29, 1, 0, tzinfo=timezone.utc).timestamp()
     assert wind_runway_regime(15.0, 22.0) == "N"
     assert wind_runway_regime(180.0, 4.0) == "CALM"
 
     # Record 3 recent summer N-wind passes ~25 minutes after 14:00 UTC
     now = datetime(2026, 7, 20, 14, 0, tzinfo=timezone.utc)
-    for days_ago in (1, 2, 3):
-        ts = (now - timedelta(days=days_ago) + timedelta(minutes=25)).timestamp()
-        record_observed_pass_sync(
-            callsign="THY401",
-            observer_lat=41.02,
-            observer_lon=28.98,
-            pass_lat=41.04,
-            pass_lon=28.99,
-            closest_km=3.1,
-            observed_at=ts,
-            track_deg=185.0,
-            altitude_m=2400.0,
-            aircraft_type="A321",
-            wind_regime="N",
-        )
-
-    cutoff = (now.date() - timedelta(days=28)).isoformat()
-    loaded = _load_spatial_route_passes_sync(41.02, 28.98, 15.0, cutoff)
+    save_passes(
+        (spot_key(41.02, 28.98), Pass(
+            "THY401", (now - timedelta(days=days_ago) + timedelta(minutes=25)).timestamp(), 3.1, 41.04, 28.99, 185.0, 2400.0, "A321", "N",
+        ))
+        for days_ago in (1, 2, 3)
+    )
+    loaded = passes_from_book(41.02, 28.98, 15.0, now.timestamp())
     assert len(loaded) == 3
-    docs = build_seasonal_learned_docs(loaded, now=now, active_wind_regime="N")
+    docs = usual_flights(PassHistory(loaded, now=now), radius_km=15.0, wind="N")
     assert len(docs) == 1
     assert docs[0]["callsign"] == "THY401"
     assert docs[0]["source"] == "seasonal_pattern"

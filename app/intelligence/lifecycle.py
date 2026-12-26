@@ -5,7 +5,9 @@ from dataclasses import dataclass
 
 CANCELLATION_CONFIRMATIONS_REQUIRED = 3
 INITIAL_ALERT_CONFIRMATIONS_REQUIRED = 3
-INITIAL_ALERT_MAX_OBSERVATION_GAP_S = 18.0
+INITIAL_ALERT_MAX_OBSERVATION_GAP_S = 75.0
+INITIAL_ALERT_MIN_EVIDENCE_S = 9.0
+INITIAL_ALERT_LONG_EVIDENCE_S = 20.0
 INITIAL_ALERT_ACTIVE_TURN_RATE_DPS = 0.45
 INITIAL_ALERT_DESCENDING_VR_MPS = -2.0
 INITIAL_ALERT_DESCENDING_COMMIT_ETA_S = 150.0
@@ -105,6 +107,7 @@ def resolve_initial_alert_confirmation(
     prediction,
     alert_radius_km: float,
     observation_gap_s: float | None = None,
+    evidence_span_s: float | None = None,
     required: int = INITIAL_ALERT_CONFIRMATIONS_REQUIRED,
     vertical_rate_mps: float | None = None,
 ) -> tuple[bool, int, float | None, float | None]:
@@ -117,9 +120,15 @@ def resolve_initial_alert_confirmation(
     geometry and never delays an aircraft that is already physically observed
     inside the configured radius.
 
-    Repeated/stale observations do not advance the confirmation run. A long feed
-    gap or a material CPA/ETA jump restarts it so evidence from disconnected
-    provider snapshots cannot be stitched together into a new alert.
+    What counts is the evidence, not the number of rounds. Enough are three reports
+    of the aircraft that agree and lie at least nine seconds apart, or two that are
+    twenty seconds apart: a flight that kept its course that long is as sure as
+    three quick looks. So it works with a picture every five seconds and with one
+    every forty.
+
+    Repeated/stale observations do not advance the run. A material CPA jump, a time
+    to CPA that does not run down with the clock, or minutes without a report
+    restart it, so unrelated snapshots cannot be stitched together into a new alert.
     """
     required = max(1, int(required))
     count = max(0, int(previous_count))
@@ -179,14 +188,15 @@ def resolve_initial_alert_confirmation(
 
     if observation_gap_s is not None:
         try:
-            if float(observation_gap_s) > INITIAL_ALERT_MAX_OBSERVATION_GAP_S:
-                count = 0
-                previous_cpa_km = None
-                previous_time_to_cpa_s = None
+            gap_s = float(observation_gap_s)
         except (TypeError, ValueError):
+            gap_s = float("inf")
+        if gap_s > INITIAL_ALERT_MAX_OBSERVATION_GAP_S:
             count = 0
             previous_cpa_km = None
             previous_time_to_cpa_s = None
+        elif previous_time_to_cpa_s is not None:
+            previous_time_to_cpa_s = max(0.0, float(previous_time_to_cpa_s) - max(0.0, gap_s))
 
     stable = True
     if count > 0 and previous_cpa_km is not None:
@@ -205,7 +215,12 @@ def resolve_initial_alert_confirmation(
         count = 0
 
     count = min(required, count + 1)
-    return count >= required, count, new_cpa, new_eta
+    if evidence_span_s is None:
+        return count >= required, count, new_cpa, new_eta
+    span_s = float(evidence_span_s) if count > 1 else 0.0
+    ready = count >= required and span_s >= (INITIAL_ALERT_MIN_EVIDENCE_S if required > 1 else 0.0)
+    ready = ready or (count >= 2 and span_s >= INITIAL_ALERT_LONG_EVIDENCE_S)
+    return ready, count, new_cpa, new_eta
 
 
 def prediction_changed(previous_cpa_km: float | None, new_cpa_km: float, alert_radius_km: float) -> bool:

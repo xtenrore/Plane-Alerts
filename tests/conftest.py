@@ -16,6 +16,16 @@ os.environ["V7_SQLITE_PATH"] = os.path.join(_DATA_DIR, "v7.db")
 os.environ["SQLITE_PATH"] = os.path.join(_DATA_DIR, "planealerts.db")
 os.environ["PREDICTION_LAB_ROOT"] = os.path.join(_DATA_DIR, "prediction_lab")
 
+# The app finds the owner's mail key on the computer by itself. The result must be the same where there is none.
+os.environ["RESEND_API_KEY"] = ""
+os.environ["RESEND_API_KEY_FILE"] = os.path.join(_DATA_DIR, "no-such-key")
+
+# No test reaches a real service, not even from the processes that some tests start: whatever is not mocked
+# ends at a proxy that does not exist.
+for _name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+    os.environ[_name] = os.environ[_name.lower()] = "http://127.0.0.1:9"
+os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1,localhost,::1,testserver"
+
 
 import httpx  # noqa: E402
 import pytest  # noqa: E402

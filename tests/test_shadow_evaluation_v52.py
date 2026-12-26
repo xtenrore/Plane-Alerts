@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -260,16 +261,7 @@ async def test_live_evaluation_uses_one_bounded_bulk_write():
     assert ordered is False
 
 
-@pytest.mark.asyncio
-async def test_prediction_lab_marks_pass_scoreable_but_cancellation_unresolved(monkeypatch, tmp_path):
-    written = []
-
-    async def _append(doc, **_kwargs):
-        written.append(dict(doc))
-        return tmp_path / "evidence.json"
-
-    monkeypatch.setattr(prediction_lab_audit, "append_evidence", _append)
-    monkeypatch.setattr(prediction_lab_audit, "migration_verified", lambda: True)
+def test_prediction_lab_marks_pass_scoreable_but_cancellation_unresolved(monkeypatch):
     monkeypatch.setattr(prediction_lab_audit, "observer_ref", lambda user_id: f"observer-test-{user_id}")
     aircraft = SimpleNamespace(icao24="abc123", callsign="TEST1", aircraft_type="A320")
     prediction = SimpleNamespace(
@@ -282,13 +274,13 @@ async def test_prediction_lab_marks_pass_scoreable_but_cancellation_unresolved(m
         confidence="High",
         altitude_relevance_applied=False,
     )
-    await prediction_lab_audit.record_prediction_outcome(user_id=1, aircraft=aircraft, outcome="passed", observed_closest_km=4.1, final_prediction=prediction)
+    now = datetime.now(timezone.utc)
+    written = prediction_lab_audit.outcome_documents(user_id=1, aircraft=aircraft, outcome="passed", observed_closest_km=4.1, final_prediction=prediction, now=now)
     passed = next(doc for doc in written if doc.get("kind") == "outcome")
     assert passed["scoreable"] is True
     assert passed["outcome_basis"] == "observed_in_radius_pass"
 
-    written.clear()
-    await prediction_lab_audit.record_prediction_outcome(user_id=1, aircraft=aircraft, outcome="cancelled", observed_closest_km=12.0, final_prediction=prediction)
+    written = prediction_lab_audit.outcome_documents(user_id=1, aircraft=aircraft, outcome="cancelled", observed_closest_km=12.0, final_prediction=prediction, now=now)
     cancelled = next(doc for doc in written if doc.get("kind") == "outcome")
     assert cancelled["scoreable"] is False
     assert cancelled["outcome_basis"] == "lifecycle_transition_only"
@@ -304,5 +296,5 @@ def test_database_retires_high_volume_prediction_lab_indexes():
 
 def test_operator_cli_routes_shadow_eval_without_touching_doctor():
     source = Path("scripts/planealerts").read_text(encoding="utf-8")
-    assert 'sys.argv[1] == "shadow-eval"' in source
+    assert 'command == "shadow-eval"' in source
     assert "app.shadow_report_v52" in source

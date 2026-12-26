@@ -17,16 +17,18 @@ import secrets
 import threading
 import time
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from cryptography.exceptions import InvalidKey, InvalidTag
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from fastapi import HTTPException, Request, Response, status
 
 from app.config import settings
-from app.v7.db import V7Database, utc_now_iso, v7_db
+from app.front_door import members
+from app.v7.db import OneConnection, V7Database, v7_db
+from app.v7.password_desk import argon2
 
 logger = logging.getLogger(__name__)
 
@@ -36,13 +38,6 @@ CSRF_HEADER_NAME = "x-csrf-token"
 
 _EMAIL_RE = re.compile(r"^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$")
 _USERNAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{2,31}$")
-
-# OWASP-recommended Argon2id parameters (64 MiB, 2 iterations, 2 lanes).
-_ARGON2_MEMORY_COST = 65536
-_ARGON2_ITERATIONS = 2
-_ARGON2_LANES = 2
-_ARGON2_LENGTH = 32
-_ARGON2_SALT_LEN = 16
 
 # Precomputed dummy Argon2id hash used to equalize login timing when a user does not exist.
 _DUMMY_PASSWORD_HASH: str | None = None
@@ -99,27 +94,15 @@ def validate_timezone(raw: str) -> str:
 
 
 def hash_password(password: str) -> str:
-    """Hash a password with Argon2id (PHC format, 16-byte random salt)."""
-    raw = password.encode("utf-8")
-    kdf = Argon2id(
-        salt=os.urandom(_ARGON2_SALT_LEN),
-        length=_ARGON2_LENGTH,
-        iterations=_ARGON2_ITERATIONS,
-        lanes=_ARGON2_LANES,
-        memory_cost=_ARGON2_MEMORY_COST,
-    )
-    return kdf.derive_phc_encoded(raw)
+    """Hash a password with Argon2id (PHC format, 16-byte random salt). Async code goes through `password_desk`."""
+    return str(argon2({"password": password}))
 
 
 def verify_password(password: str, phc_hash: str) -> bool:
-    """Constant-time Argon2id PHC verification."""
+    """Constant-time Argon2id PHC verification. Async code goes through `password_desk`."""
     if not password or not phc_hash or not phc_hash.startswith("$argon2id$"):
         return False
-    try:
-        Argon2id.verify_phc_encoded(password.encode("utf-8"), phc_hash)
-        return True
-    except (InvalidKey, ValueError, TypeError):
-        return False
+    return bool(argon2({"password": password, "phc": phc_hash}))
 
 
 def dummy_password_verify(password: str) -> None:
@@ -258,34 +241,41 @@ secret_vault = SecretVault(v7_db)
 class SlidingWindowRateLimiter:
     """Thread-safe in-memory sliding-window rate limiter for auth & security endpoints."""
 
+    _SWEEP_EVERY_S = 60.0
+
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._buckets: dict[str, deque[float]] = {}
+        self._used_until: dict[str, float] = {}
+        self._swept = 0.0
 
     def clear(self) -> None:
         with self._lock:
             self._buckets.clear()
+            self._used_until.clear()
 
     def check(self, key: str, *, limit: int, window_seconds: int) -> tuple[bool, int]:
         now = time.monotonic()
-        cutoff = now - float(window_seconds)
+        with self._lock:
+            if now - self._swept > self._SWEEP_EVERY_S:
+                self._swept = now
+                for idle in [k for k, until in self._used_until.items() if until <= now]:
+                    del self._buckets[idle], self._used_until[idle]
+            bucket = self._buckets.setdefault(key, deque())
+            while bucket and bucket[0] <= now - window_seconds:
+                bucket.popleft()
+            self._used_until[key] = now + window_seconds
+            if len(bucket) >= limit:
+                return False, max(1, int(bucket[0] + window_seconds - now) + 1)
+            bucket.append(now)
+            return True, 0
+
+    def give_back(self, key: str) -> None:
+        """Forget the newest use of `key`, because it turned out to be a good one."""
         with self._lock:
             bucket = self._buckets.get(key)
-            if bucket is None:
-                bucket = deque()
-                self._buckets[key] = bucket
-            while bucket and bucket[0] <= cutoff:
-                bucket.popleft()
-            if len(bucket) >= limit:
-                retry_after = max(1, int(bucket[0] + window_seconds - now) + 1)
-                return False, retry_after
-            bucket.append(now)
-            # Periodic memory bound
-            if len(self._buckets) > 4096:
-                stale = [k for k, q in self._buckets.items() if not q or q[-1] <= cutoff]
-                for k in stale[:1024]:
-                    self._buckets.pop(k, None)
-            return True, 0
+            if bucket:
+                bucket.pop()
 
     def enforce(self, key: str, *, limit: int, window_seconds: int, detail: str = "Too many requests. Please slow down.") -> None:
         allowed, retry_after = self.check(key, limit=limit, window_seconds=window_seconds)
@@ -336,6 +326,62 @@ def client_ip(request: Request) -> str:
         if hops:
             return str(hops[0])
     return peer[:64] or "unknown"
+
+
+def _networks(address: str) -> tuple[str, str | None]:
+    """The home or office an address belongs to, and with IPv6 also the wider range one provider line may hold."""
+    ip = _parse_ip(address)
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    if ip is None or ip.version == 4:
+        return str(ip or address), None
+    return tuple(str(ipaddress.ip_network((ip, bits), strict=False)) for bits in (64, 48))  # type: ignore[return-value]
+
+
+def network_of(address: str) -> str:
+    """Who is counted together: with IPv6 every device can use any address of its home network."""
+    return _networks(address)[0]
+
+
+def client_network(request: Request) -> str:
+    return network_of(client_ip(request))
+
+
+def limit_network(
+    request: Request, action: str, *, limit: int, window_seconds: int, detail: str = "Too many requests. Please slow down."
+) -> None:
+    """Limit what one network may do. Whole schools and phone networks share one, so leave room for many people."""
+    address = client_ip(request)
+    if _is_proxy_address(address):
+        limit *= 10  # maybe a proxy that does not say for whom it asks: then this is everybody
+    network, wide = _networks(address)
+    auth_rate_limiter.enforce(f"{action}:{network}", limit=limit, window_seconds=window_seconds, detail=detail)
+    if wide is not None:
+        auth_rate_limiter.enforce(f"{action}:{wide}", limit=4 * limit, window_seconds=window_seconds, detail=detail)
+
+
+_HOME_NAMES = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".fritz.box", ".ts.net")
+
+
+def from_home_network(request: Request) -> bool:
+    """Whether the caller sits in the server's own network: every address on the way is private, and so is the name used.
+
+    The name counts as well, because not every proxy says for whom it asks.
+    """
+    headers = request.headers
+    named = [headers.get(name, "") for name in ("cf-connecting-ip", "true-client-ip", "x-real-ip")]
+    named += headers.get("x-forwarded-for", "").split(",")
+    if "forwarded" in headers or any(hop.strip() and not _is_proxy_address(hop) for hop in named):
+        return False
+    peer = request.client.host if request.client else ""
+    if _parse_ip(peer) is not None and not _is_proxy_address(peer):
+        return False
+    try:
+        host = urlsplit(f"//{headers.get('host', '')}").hostname or ""
+    except ValueError:
+        return False
+    if _parse_ip(host) is not None:
+        return _is_proxy_address(host)
+    return bool(host) and ("." not in host or host.endswith(_HOME_NAMES))
 
 
 def is_https_request(request: Request) -> bool:
@@ -427,62 +473,66 @@ def clear_auth_cookies(response: Response, request: Request) -> None:
         )
 
 
-def create_user_session(
-    *,
-    user_id: str,
-    request: Request,
-    response: Response,
-    db: V7Database = v7_db,
-) -> dict[str, Any]:
-    """Create a SQL-backed session and attach HttpOnly session + CSRF cookies."""
-    session_id = uuid4().hex
-    raw_token = generate_session_token()
-    raw_csrf = generate_csrf_token()
-    now_dt = datetime.now(timezone.utc)
-    ttl_days = max(1, min(365, int(settings.v7_session_ttl_days)))
-    expires_dt = now_dt + timedelta(days=ttl_days)
-    ua = request.headers.get("user-agent", "")[:256]
-    ip = client_ip(request)
-    label = parse_device_label(ua)
+@dataclass(slots=True)
+class NewSession:
+    """A sign-in. It is saved in the same transaction as whatever made it possible."""
 
-    db.execute(
-        """
-        INSERT INTO sessions (
-            id, user_id, token_hash, csrf_token_hash,
-            ip_address, user_agent, device_label,
-            created_at, last_seen_at, expires_at, revoked_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-        """,
-        (
-            session_id,
-            user_id,
-            sha256_hex(raw_token),
-            sha256_hex(raw_csrf),
-            ip,
-            ua,
-            label,
-            now_dt.isoformat(),
-            now_dt.isoformat(),
-            expires_dt.isoformat(),
-        ),
-    )
-    db.execute(
-        "UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?",
-        (now_dt.isoformat(), now_dt.isoformat(), user_id),
-    )
-    set_auth_cookies(
-        response,
-        request,
-        session_token=raw_token,
-        csrf_token=raw_csrf,
-        max_age_seconds=ttl_days * 86400,
-    )
-    return {
-        "session_id": session_id,
-        "csrf_token": raw_csrf,
-        "expires_at": expires_dt.isoformat(),
-        "device_label": label,
-    }
+    id: str
+    token: str
+    csrf_token: str
+    ip_address: str
+    user_agent: str
+    device_label: str
+    created_at: str
+    expires_at: str
+    max_age_seconds: int
+
+    @classmethod
+    def of(cls, request: Request) -> NewSession:
+        now, days = datetime.now(timezone.utc), max(1, min(365, int(settings.v7_session_ttl_days)))
+        user_agent = request.headers.get("user-agent", "")[:256]
+        return cls(
+            id=uuid4().hex,
+            token=generate_session_token(),
+            csrf_token=generate_csrf_token(),
+            ip_address=client_ip(request),
+            user_agent=user_agent,
+            device_label=parse_device_label(user_agent),
+            created_at=now.isoformat(),
+            expires_at=(now + timedelta(days=days)).isoformat(),
+            max_age_seconds=days * 86400,
+        )
+
+    def save(self, books: OneConnection, user_id: str) -> None:
+        books.execute(
+            """
+            INSERT INTO sessions (
+                id, user_id, token_hash, csrf_token_hash,
+                ip_address, user_agent, device_label,
+                created_at, last_seen_at, expires_at, revoked_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+            """,
+            (
+                self.id,
+                user_id,
+                sha256_hex(self.token),
+                sha256_hex(self.csrf_token),
+                self.ip_address,
+                self.user_agent,
+                self.device_label,
+                self.created_at,
+                self.created_at,
+                self.expires_at,
+            ),
+        )
+        books.execute("UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?", (self.created_at, self.created_at, user_id))
+
+    def hand_over(self, request: Request, response: Response) -> dict[str, Any]:
+        """Set the cookies. What it returns belongs into the answer."""
+        set_auth_cookies(
+            response, request, session_token=self.token, csrf_token=self.csrf_token, max_age_seconds=self.max_age_seconds
+        )
+        return {"session_id": self.id, "csrf_token": self.csrf_token, "expires_at": self.expires_at}
 
 
 @dataclass(slots=True)
@@ -532,66 +582,45 @@ def sanitize_user(user: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_SESSION_SQL = """
+    SELECT
+        s.id AS s_id, s.user_id AS s_user_id, s.csrf_token_hash AS s_csrf_token_hash,
+        s.ip_address AS s_ip_address, s.user_agent AS s_user_agent, s.device_label AS s_device_label,
+        s.created_at AS s_created_at, s.last_seen_at AS s_last_seen_at, s.expires_at AS s_expires_at,
+        u.id, u.email, u.username, u.display_name, u.role,
+        u.is_verified, u.is_suspended, u.suspended_reason, u.timezone,
+        u.max_profiles_override, u.max_push_devices_override, u.max_nodes_override,
+        u.created_at, u.updated_at, u.last_login_at
+    FROM sessions s
+    JOIN users u ON u.id = s.user_id
+    WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > ? AND u.is_suspended = 0
+"""
+
+
+async def _is_signed_in(token_hash: str) -> bool:
+    return await v7_db.afetch_one(_SESSION_SQL, (token_hash, datetime.now(timezone.utc).isoformat())) is not None
+
+
+members.look_up = _is_signed_in
+
+
 async def get_optional_auth(request: Request) -> AuthContext | None:
     raw_token = request.cookies.get(SESSION_COOKIE_NAME, "").strip()
     if not raw_token:
         return None
     token_hash = sha256_hex(raw_token)
-    row = await v7_db.afetch_one(
-        """
-        SELECT
-            s.id AS s_id, s.user_id AS s_user_id, s.csrf_token_hash AS s_csrf_token_hash,
-            s.ip_address AS s_ip, s.user_agent AS s_ua, s.device_label AS s_device_label,
-            s.created_at AS s_created_at, s.last_seen_at AS s_last_seen_at,
-            s.expires_at AS s_expires_at, s.revoked_at AS s_revoked_at,
-            u.id, u.email, u.username, u.display_name, u.role,
-            u.is_verified, u.is_suspended, u.suspended_reason, u.timezone,
-            u.max_profiles_override, u.max_push_devices_override, u.max_nodes_override,
-            u.created_at, u.updated_at, u.last_login_at
-        FROM sessions s
-        JOIN users u ON u.id = s.user_id
-        WHERE s.token_hash = ?
-        """,
-        (token_hash,),
-    )
-    if not row or row["s_revoked_at"] is not None:
-        return None
-
     now = datetime.now(timezone.utc)
-    try:
-        expires = datetime.fromisoformat(str(row["s_expires_at"]).replace("Z", "+00:00"))
-    except ValueError:
+    row = await v7_db.afetch_one(_SESSION_SQL, (token_hash, now.isoformat()))
+    if row is None:
+        members.forget(token_hash)
         return None
-    if expires <= now:
-        return None
-
-    if bool(row["is_suspended"]):
-        return None
-
-    # Best-effort last_seen touch (throttled to >60s to avoid write amplification)
-    try:
-        last_seen = datetime.fromisoformat(str(row["s_last_seen_at"]).replace("Z", "+00:00"))
-        if (now - last_seen).total_seconds() >= 60:
-            await v7_db.aexecute(
-                "UPDATE sessions SET last_seen_at = ? WHERE id = ?",
-                (now.isoformat(), row["s_id"]),
-            )
-    except Exception:
-        pass
-
-    session_info = {
-        "id": row["s_id"],
-        "user_id": row["s_user_id"],
-        "csrf_token_hash": row["s_csrf_token_hash"],
-        "ip_address": row["s_ip"],
-        "user_agent": row["s_ua"],
-        "device_label": row["s_device_label"],
-        "created_at": row["s_created_at"],
-        "last_seen_at": row["s_last_seen_at"],
-        "expires_at": row["s_expires_at"],
-    }
-    user_info = {k: v for k, v in row.items() if not k.startswith("s_")}
-    return AuthContext(user=user_info, session=session_info)
+    members.remember(token_hash)
+    if str(row["s_last_seen_at"]) < (now - timedelta(seconds=60)).isoformat():
+        v7_db.write_soon(lambda books: books.execute("UPDATE sessions SET last_seen_at = ? WHERE id = ?", (now.isoformat(), row["s_id"])))
+    return AuthContext(
+        user={key: value for key, value in row.items() if not key.startswith("s_")},
+        session={key[2:]: value for key, value in row.items() if key.startswith("s_")},
+    )
 
 
 async def require_auth(request: Request) -> AuthContext:
@@ -613,7 +642,7 @@ def verify_csrf_token(request: Request, ctx: AuthContext) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Missing CSRF token.",
         )
-    if not hmac.compare_digest(cookie_csrf, header_csrf):
+    if not hmac.compare_digest(cookie_csrf.encode(), header_csrf.encode()):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="CSRF token mismatch.",
@@ -629,7 +658,7 @@ def verify_csrf_token(request: Request, ctx: AuthContext) -> None:
 async def require_auth_csrf(request: Request) -> AuthContext:
     ctx = await require_auth(request)
     verify_csrf_token(request, ctx)
-    if not ctx.is_admin and bool(v7_db.get_setting("read_only_lockdown", False)):
+    if not ctx.is_admin and bool(await v7_db.aget_setting("read_only_lockdown", False)):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Platform is temporarily in read-only maintenance lockdown.",

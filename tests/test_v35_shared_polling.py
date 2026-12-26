@@ -1,12 +1,20 @@
-"""Plane? v3.5 shared-polling regression tests."""
+"""Shared flight data: many people, few questions."""
 from __future__ import annotations
 
-from types import SimpleNamespace
+import asyncio
+import time
 
+import httpx
 import pytest
 
-from app.aircraft.models import NormalizedAircraft
-from app.worker import v35
+from app.aircraft import providers
+from app.intelligence.trajectory import TrajectoryHistoryStore
+from app.worker import lookout as lookout_module
+from app.worker import monitor
+from app.worker.areas import AreaMap
+from app.worker.lookout import Lookout
+from app.worker.sky import Sky
+from tests.virtual_time import run_virtually
 
 
 def _user(uid: int, lat: float, lon: float, radius_km: float = 15.0) -> dict:
@@ -16,36 +24,63 @@ def _user(uid: int, lat: float, lon: float, radius_km: float = 15.0) -> dict:
             "latitude": lat,
             "longitude": lon,
             "radius_km": radius_km,
-            # Deliberately allow different legacy geohashes: v3.5 must not use
-            # cell boundaries as a provider-request boundary.
+            # Deliberately different legacy geohashes: cell boundaries are not
+            # a boundary for provider requests.
             "geohash": f"legacy-{uid}",
         },
         "preferences": {},
     }
 
 
-def _aircraft(lat: float = 41.02, lon: float = 29.01) -> NormalizedAircraft:
-    return NormalizedAircraft(
-        icao24="4bb123",
-        callsign="THY1017",
-        latitude=lat,
-        longitude=lon,
-        altitude=3500.0,
-        velocity=205.0,
-        heading=180.0,
-        position_age_s=1.0,
-        aircraft_type="A321",
-    )
+def _row(lat: float = 41.02, lon: float = 29.01) -> dict:
+    return {"hex": "4bb123", "flight": "THY1017", "lat": lat, "lon": lon, "alt_baro": 11500, "gs": 398, "track": 180, "seen_pos": 1.0, "t": "A321"}
+
+
+@pytest.fixture
+def sources(monkeypatch):
+    """Every flight-data source answers what ``answers`` says; ``asked`` lists the questions."""
+
+    class Sources:
+        asked: list[tuple[float, str]] = []
+        answers: dict[str, list[dict] | int] = {"adsb.fi": [_row()], "adsb.lol": [_row()], "airplanes.live": 403, "adsb.one": 403}
+
+        def names(self) -> list[str]:
+            return [name for _, name in self.asked]
+
+    state = Sources()
+    state.asked, state.answers = [], dict(Sources.answers)
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        name = next(n for n in state.answers if request.url.host.endswith(n))
+        state.asked.append((time.monotonic(), name))
+        rows = state.answers[name]
+        return httpx.Response(rows) if isinstance(rows, int) else httpx.Response(200, json={"now": time.time(), "ac": rows})
+
+    monkeypatch.setattr(providers, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+    monkeypatch.setattr(monitor, "_history", TrajectoryHistoryStore())
+    monkeypatch.setattr(lookout_module, "remember_passes", lambda *_a: asyncio.sleep(0))
+    return state
+
+
+def _watch(monkeypatch, *users: dict, close: bool = False, busy: bool = False) -> Lookout:
+    monkeypatch.setattr(monitor, "_provider_manager", providers.ProviderManager())
+    lookout = Lookout(Sky())
+    lookout.watch(list(users))
+    for _ in range(20):  # the traffic of the last pictures counts, not of one alone
+        for key in lookout.watched:
+            lookout.set_need(key, close=close, aircraft=5 if busy else 0)
+    lookout.ensure_running()
+    return lookout
 
 
 def test_nearby_users_share_one_region_even_across_legacy_geohashes():
     users = [_user(i, 41.0 + (i % 10) * 0.002, 29.0 + (i // 10) * 0.002) for i in range(1, 101)]
 
-    regions = v35.build_shared_regions(users)
+    areas = AreaMap().update(users)
 
-    assert len(regions) == 1
-    assert len(regions[0].users) == 100
-    assert regions[0].radius_nm <= 250
+    assert len(areas) == 1
+    assert len(areas[0].users) == 100
+    assert areas[0].radius_nm <= 250
 
 
 def test_distant_users_are_split_into_safe_provider_regions():
@@ -54,154 +89,75 @@ def test_distant_users_are_split_into_safe_provider_regions():
         _user(2, 51.5074, -0.1278),  # London
     ]
 
-    regions = v35.build_shared_regions(users)
+    areas = AreaMap().update(users)
 
-    assert len(regions) == 2
-    assert all(region.radius_nm <= 250 for region in regions)
-
-
-def test_region_key_changes_when_saved_location_moves():
-    before = v35.build_shared_regions([_user(1, 41.0, 29.0)])[0]
-    after = v35.build_shared_regions([_user(1, 41.25, 29.0)])[0]
-
-    assert before.key != after.key
+    assert len(areas) == 2
+    assert all(area.radius_nm <= 250 for area in areas)
 
 
-@pytest.mark.asyncio
-async def test_successful_region_poll_uses_one_public_provider_and_cache(monkeypatch):
-    calls: list[tuple[str, ...]] = []
-    ac = _aircraft()
+def test_moving_to_another_city_does_not_reuse_the_old_picture(monkeypatch, sources):
+    async def scenario():
+        lookout = _watch(monkeypatch, _user(1, 41.0, 29.0))
+        await asyncio.sleep(1.0)
+        (before,) = lookout.watched.values()
+        assert before.looked_at is not None
+        lookout.watch([_user(1, 51.5, -0.1)])
+        (after,) = lookout.watched.values()
+        assert after.area.key != before.area.key
+        assert after.looked_at is None
+        assert lookout.picture(51.5, -0.1, 100) is None
 
-    class FakeManager:
-        opensky = SimpleNamespace(can_request_now=lambda: False)
-
-        async def query_providers(self, **kwargs):
-            names = tuple(kwargs.get("provider_names") or ())
-            calls.append(names)
-            return [ac], {names[0]: [ac]}
-
-    monkeypatch.setattr(v35.monitor, "_provider_manager", FakeManager())
-    poller = v35.SharedRegionPoller()
-    region = v35.build_shared_regions([_user(1, 41.0, 29.0)])[0]
-
-    first = await poller.poll(region, cycle_number=0, stagger_new_regions=False)
-    second = await poller.poll(region, cycle_number=1, stagger_new_regions=False)
-
-    assert first.fresh is True
-    assert first.provider_queries == 1
-    assert len(calls) == 1
-    assert calls[0][0] in v35.PUBLIC_PROVIDERS
-    assert second.cache_hit is True
-    assert second.provider_queries == 0
+    run_virtually(scenario())
 
 
-@pytest.mark.asyncio
-async def test_quiet_region_reuses_snapshot_for_discovery_interval(monkeypatch):
-    calls = 0
-    # Far enough from the user to keep the region in 15-second discovery mode.
-    ac = _aircraft(lat=42.0, lon=29.0)
+def test_successful_region_poll_uses_one_public_provider_and_cache(monkeypatch, sources):
+    async def scenario():
+        lookout = _watch(monkeypatch, _user(1, 41.0, 29.0), busy=True)
+        await asyncio.sleep(10.0)
+        assert sources.names() == ["adsb.fi"]
+        assert [ac.icao24 for ac in lookout.picture(41.0, 29.0, 100)] == ["4bb123"]
 
-    class FakeManager:
-        opensky = SimpleNamespace(can_request_now=lambda: False)
-
-        async def query_providers(self, **kwargs):
-            nonlocal calls
-            calls += 1
-            name = (kwargs.get("provider_names") or ["unknown"])[0]
-            return [ac], {name: [ac]}
-
-    monkeypatch.setattr(v35.monitor, "_provider_manager", FakeManager())
-    poller = v35.SharedRegionPoller()
-    region = v35.build_shared_regions([_user(1, 41.0, 29.0)])[0]
-
-    first = await poller.poll(region, cycle_number=0, stagger_new_regions=False)
-    poller._snapshots[region.key].fetched_mono -= 6.0
-    second = await poller.poll(region, cycle_number=1, stagger_new_regions=False)
-
-    assert first.fresh is True
-    assert second.cache_hit is True
-    assert second.provider_queries == 0
-    assert calls == 1
+    run_virtually(scenario())
 
 
-@pytest.mark.asyncio
-async def test_hot_region_returns_to_five_second_provider_polling(monkeypatch):
-    calls = 0
-    ac = _aircraft(lat=41.01, lon=29.0)
+def test_quiet_region_reuses_snapshot_for_discovery_interval(monkeypatch, sources):
+    async def scenario():
+        _watch(monkeypatch, _user(1, 41.0, 29.0), busy=True)
+        await asyncio.sleep(61.0)
 
-    class FakeManager:
-        opensky = SimpleNamespace(can_request_now=lambda: False)
-
-        async def query_providers(self, **kwargs):
-            nonlocal calls
-            calls += 1
-            name = (kwargs.get("provider_names") or ["unknown"])[0]
-            return [ac], {name: [ac]}
-
-    monkeypatch.setattr(v35.monitor, "_provider_manager", FakeManager())
-    poller = v35.SharedRegionPoller()
-    region = v35.build_shared_regions([_user(1, 41.0, 29.0)])[0]
-
-    first = await poller.poll(region, cycle_number=0, stagger_new_regions=False)
-    poller._snapshots[region.key].fetched_mono -= 6.0
-    second = await poller.poll(region, cycle_number=1, stagger_new_regions=False)
-
-    assert first.fresh is True
-    assert second.fresh is True
-    assert second.cache_hit is False
-    assert calls == 2
+    run_virtually(scenario())
+    assert 4 <= len(sources.asked) <= 5, "a quiet region is looked at every fifteen seconds"
 
 
-@pytest.mark.asyncio
-async def test_blank_primary_uses_fallback_instead_of_querying_every_provider(monkeypatch):
-    calls: list[str] = []
-    ac = _aircraft()
+def test_hot_region_returns_to_five_second_provider_polling(monkeypatch, sources):
+    async def scenario():
+        _watch(monkeypatch, _user(1, 41.0, 29.0), close=True, busy=True)
+        await asyncio.sleep(61.0)
 
-    class FakeManager:
-        opensky = SimpleNamespace(can_request_now=lambda: False)
-
-        async def query_providers(self, **kwargs):
-            name = (kwargs.get("provider_names") or ["unknown"])[0]
-            calls.append(name)
-            if len(calls) == 1:
-                return [], {name: []}
-            return [ac], {name: [ac]}
-
-    monkeypatch.setattr(v35.monitor, "_provider_manager", FakeManager())
-    poller = v35.SharedRegionPoller()
-    region = v35.build_shared_regions([_user(1, 41.0, 29.0)])[0]
-
-    result = await poller.poll(region, cycle_number=0, stagger_new_regions=False)
-
-    assert result.aircraft
-    assert result.provider_queries == 2
-    assert len(calls) == 2
-    assert calls[0] != calls[1]
-    assert all(name in v35.PUBLIC_PROVIDERS for name in calls)
+    run_virtually(scenario())
+    assert 11 <= len(sources.asked) <= 14, "with an aircraft close by the picture is renewed every five seconds"
 
 
-@pytest.mark.asyncio
-async def test_empty_region_is_cached_instead_of_retrying_each_five_second_tick(monkeypatch):
-    calls = 0
+def test_silent_primary_uses_one_backup_instead_of_every_provider(monkeypatch, sources):
+    sources.answers["adsb.fi"] = 503
 
-    class FakeManager:
-        opensky = SimpleNamespace(can_request_now=lambda: False)
+    async def scenario():
+        lookout = _watch(monkeypatch, _user(1, 41.0, 29.0), busy=True)
+        await asyncio.sleep(12.0)
+        return set(lookout.sky.known)
 
-        async def query_providers(self, **kwargs):
-            nonlocal calls
-            calls += 1
-            name = (kwargs.get("provider_names") or ["unknown"])[0]
-            return [], {name: []}
+    assert run_virtually(scenario()) == {"4bb123"}
+    assert sources.names().count("adsb.lol") == 1
+    assert "airplanes.live" not in sources.names() and "adsb.one" not in sources.names()
 
-    monkeypatch.setattr(v35.monitor, "_provider_manager", FakeManager())
-    poller = v35.SharedRegionPoller()
-    region = v35.build_shared_regions([_user(1, 41.0, 29.0)])[0]
 
-    first = await poller.poll(region, cycle_number=0, stagger_new_regions=False)
-    second = await poller.poll(region, cycle_number=1, stagger_new_regions=False)
+def test_empty_region_is_cached_instead_of_retrying_each_five_second_tick(monkeypatch, sources):
+    sources.answers["adsb.fi"] = []
 
-    assert first.fresh is True
-    assert first.provider_queries == 2
-    assert second.cache_hit is True
-    assert second.provider_queries == 0
-    assert calls == 2
+    async def scenario():
+        lookout = _watch(monkeypatch, _user(1, 41.0, 29.0))
+        await asyncio.sleep(25.0)
+        assert lookout.picture(41.0, 29.0, 100) == []
+
+    run_virtually(scenario())
+    assert sources.names() == ["adsb.fi"], "an empty sky is an answer: nobody else is asked, and not again right away"

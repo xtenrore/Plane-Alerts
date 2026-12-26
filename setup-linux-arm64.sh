@@ -70,10 +70,28 @@ else
   git clone --branch "$RELEASE_TAG" --single-branch --depth 1 "$REPO_URL" "$INSTALL_DIR"
 fi
 
-ORIGIN="$(git -C "$INSTALL_DIR" remote get-url origin)"
+# The folder may belong to a user while this runs as root. Git refuses that unless it is told.
+installed_git() { git -c "safe.directory=$INSTALL_DIR" -C "$INSTALL_DIR" "$@"; }
+
+ORIGIN="$(installed_git remote get-url origin)"
 if [[ "$ORIGIN" != *"github.com/xtenrore/Plane-Alerts"* ]]; then
   echo "ERROR: Repository identity check failed. Existing code will not be modified." >&2
   exit 10
 fi
-if [[ ! -x "$INSTALL_DIR/.venv/bin/python" ]]; then python3 -m venv "$INSTALL_DIR/.venv"; fi
-exec "$INSTALL_DIR/.venv/bin/python" "$INSTALL_DIR/scripts/community_installer_v55.py" --install-dir "$INSTALL_DIR"
+
+INSTALLER="$INSTALL_DIR/scripts/community_installer_v55.py"
+if [[ -z "${RELEASE_TAG:-}" ]]; then
+  # An older installer can have a fault that keeps this installation from updating, so the newest one does the work.
+  NEWEST_TAG="$(curl -fsSL -H 'Accept: application/vnd.github+json' "$API_URL" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])' || true)"
+  NEWEST_INSTALLER="$(mktemp)"
+  if [[ "$NEWEST_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    && installed_git fetch --quiet --force origin "refs/tags/$NEWEST_TAG:refs/tags/$NEWEST_TAG" \
+    && installed_git show "$NEWEST_TAG:scripts/community_installer_v55.py" >"$NEWEST_INSTALLER"; then
+    INSTALLER="$NEWEST_INSTALLER"
+  fi
+fi
+
+if [[ ! -x "$INSTALL_DIR/.venv/bin/python" ]]; then
+  python3 -m venv "$INSTALL_DIR/.venv"
+fi
+exec "$INSTALL_DIR/.venv/bin/python" "$INSTALLER" --install-dir "$INSTALL_DIR" "$@"

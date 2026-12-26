@@ -149,7 +149,6 @@ def test_notification_telemetry_auxiliary_timeout_does_not_fail_persist(monkeypa
         await asyncio.sleep(0.5)
 
     monkeypatch.setattr(notification_telemetry, "_persist_event", fake_persist)
-    monkeypatch.setattr(notification_telemetry, "_WORK_TIMEOUT_S", 1.0)
     monkeypatch.setattr(notification_telemetry, "_AUX_TIMEOUT_S", 0.05)
 
     # Must complete without raising TimeoutError even though auxiliary times out.

@@ -6,11 +6,16 @@ at $0 cost and zero extra binary dependencies beyond pinned ``cryptography`` & `
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+import hashlib
 import json
 import logging
 import os
+import sqlite3
 import struct
 import threading
 import time
@@ -25,8 +30,11 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 import httpx
 
+from app.v7.alert_books import alert_books, read
 from app.v7.channels.base import ChannelResult, FlightAlertPayload
+from app.v7.channels.reach import Reach, Unreachable
 from app.v7.db import V7Database, utc_now_iso, v7_db
+from app.v7.outside import InsideAddress, looks_inside, outside_transport
 from app.v7.security import SecretVault, secret_vault
 
 logger = logging.getLogger(__name__)
@@ -35,6 +43,15 @@ _DEFAULT_VAPID_SUBJECT = "mailto:noreply@mail.xtenrore.com"
 _WEBPUSH_INFO_PREFIX = b"WebPush: info\x00"
 _CEK_INFO = b"Content-Encoding: aes128gcm\x00"
 _NONCE_INFO = b"Content-Encoding: nonce\x00"
+
+# Each push service has its own lane, so one that hangs cannot hold up the others.
+_PUSH_SERVICES = ("googleapis.com", "push.apple.com", "mozilla.com", "notify.windows.com")
+_LANE_WIDTH = 64
+_OTHER_LANE_WIDTH = 16
+_PASSING_STATUS = frozenset({408, 425, 429})
+_SAME_ERROR_NOTED_AGAIN_S = 60.0
+_LOG_KEPT = timedelta(days=30)
+_LOG_TIDIED_EVERY_S = 3600.0
 
 
 def b64url_encode(data: bytes) -> str:
@@ -51,8 +68,8 @@ def validate_push_subscription_keys(endpoint: str, p256dh: str, auth: str) -> tu
     """Validate HTTPS push endpoint & RFC 8291 P-256/auth subscription keys."""
     ep = str(endpoint or "").strip()
     parsed = urlsplit(ep)
-    if parsed.scheme != "https" or not parsed.hostname:
-        raise ValueError("Push subscription endpoint must be a valid https:// URL.")
+    if parsed.scheme != "https" or not parsed.hostname or looks_inside(parsed.hostname):
+        raise ValueError("Push subscription endpoint must be a valid public https:// URL.")
     if len(ep) > 1024:
         raise ValueError("Push subscription endpoint URL is too long.")
 
@@ -190,6 +207,10 @@ class VapidKeyManager:
             self._cached = None
             self._cached_db_path = None
 
+    @property
+    def loaded(self) -> bool:
+        return self._cached is not None and self._cached_db_path == str(self._db.path)
+
     def get_or_create(self) -> VapidKeyPair:
         with self._lock:
             current_path = str(self._db.path)
@@ -263,6 +284,29 @@ class VapidKeyManager:
 vapid_manager = VapidKeyManager(v7_db, secret_vault)
 
 
+def _service_of(endpoint: str) -> str:
+    host = (urlsplit(endpoint).hostname or "").lower()
+    return next((name for name in _PUSH_SERVICES if host == name or host.endswith("." + name)), "other")
+
+
+def _topic(tag: str) -> str:
+    """A waiting push is replaced by the next one with the same topic (RFC 8030: at most 32 characters)."""
+    return b64url_encode(hashlib.sha256(tag.encode("utf-8")).digest()[:18])
+
+
+def _retry_after_s(header: str) -> float:
+    """Seconds to wait, from a number or a date; 0 when the service did not say."""
+    text = str(header or "").strip()
+    if not text:
+        return 0.0
+    try:
+        if text.isdigit():
+            return float(text)
+        return max(0.0, (parsedate_to_datetime(text) - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError):
+        return 0.0
+
+
 class WebPushChannel:
     """Primary native notification channel delivering RFC 8291/8292 pushes to iOS, Android & Desktop."""
 
@@ -280,23 +324,84 @@ class WebPushChannel:
         self._vapid = vapid
         self._transport = transport
         self._timeout = timeout_seconds
+        self._client: httpx.AsyncClient | None = None
+        self._lanes: dict[str, asyncio.Semaphore] = {}
+        self._reach: dict[str, Reach] = {}
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._noted: dict[str, tuple[str, float]] = {}
+        self._log_tidied = 0.0
 
     def set_transport(self, transport: httpx.AsyncBaseTransport | None) -> None:
         """Override HTTP transport (primarily for deterministic automated testing)."""
         self._transport = transport
+        self._client = None
+
+    async def close(self) -> None:
+        client, self._client = self._client, None
+        if client is not None and self._loop is asyncio.get_running_loop():
+            await client.aclose()
+
+    async def _post(self, endpoint: str, body: bytes, headers: dict[str, str]) -> tuple[int, str, str]:
+        """Status, start of the answer and Retry-After. The time limits hold for the request as a whole."""
+        loop = asyncio.get_running_loop()
+        if self._client is None or self._loop is not loop:
+            self._loop, self._lanes, self._reach = loop, {}, {}
+            limits = httpx.Limits(max_connections=None, max_keepalive_connections=64, keepalive_expiry=60.0)
+            # Browsers name the address, so it must not lead into our own network.
+            transport = self._transport or outside_transport(limits)
+            self._client = httpx.AsyncClient(transport=transport, timeout=self._timeout, limits=limits)
+        service = _service_of(endpoint)
+        lane = self._lanes.get(service)
+        if lane is None:
+            lane = self._lanes[service] = asyncio.Semaphore(_OTHER_LANE_WIDTH if service == "other" else _LANE_WIDTH)
+        try:
+            async with asyncio.timeout(self._timeout):
+                await lane.acquire()
+        except TimeoutError:
+            raise Unreachable from None
+        code, text, retry_after = 0, b"", ""
+        try:
+            with self._reach_of(endpoint).attempt(is_answer=lambda _exc: code > 0):
+                async with asyncio.timeout(self._timeout):
+                    async with self._client.stream("POST", endpoint, content=body, headers=headers) as answer:
+                        code, retry_after = answer.status_code, answer.headers.get("Retry-After", "")
+                        async for chunk in answer.aiter_bytes():
+                            text += chunk
+                            if len(text) > 2048:
+                                break
+        except Exception:
+            if not code:  # with a status the service has decided, whatever happens to the rest of its answer
+                raise
+        finally:
+            lane.release()
+        return code, text[:180].decode("utf-8", "replace"), retry_after
+
+    def _reach_of(self, endpoint: str) -> Reach:
+        host = urlsplit(endpoint).hostname or ""
+        reach = self._reach.get(host)
+        if reach is None:
+            while len(self._reach) >= 1000:
+                self._reach.pop(next(iter(self._reach)))
+            reach = self._reach[host] = Reach()
+        return reach
 
     async def send_to_subscription(
         self,
         sub: dict[str, Any],
         payload: FlightAlertPayload,
     ) -> dict[str, Any]:
-        sub_id = str(sub["id"])
-        user_id = str(sub["user_id"])
-        platform = str(sub.get("platform") or "desktop")
+        """Send to one device. Once the push service has accepted, the answer is "sent", whatever the database does."""
         endpoint = str(sub["endpoint"])
+        not_tried = {
+            "subscription_id": str(sub["id"]), "platform": str(sub.get("platform") or ""), "status": "failed", "http_status": None,
+            "error": "the push service cannot be reached at the moment", "again": True, "busy": True, "retry_after_s": 0.0,
+        }
+        if self._reach_of(endpoint).must_wait():
+            return not_tried
         body_bytes = json.dumps(payload.to_webpush_json(), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-
         try:
+            if not self._vapid.loaded:
+                await asyncio.to_thread(self._vapid.get_or_create)
             encrypted = encrypt_webpush_payload(
                 body_bytes,
                 ua_public_b64url=str(sub["p256dh"]),
@@ -304,9 +409,8 @@ class WebPushChannel:
             )
             auth_header = self._vapid.build_authorization_header(endpoint)
         except Exception as exc:
-            err = f"encrypt_error:{type(exc).__name__}:{exc}"[:300]
-            await self._record_failure(sub_id, user_id, platform, payload.title, None, err, deactivate=False)
-            return {"subscription_id": sub_id, "platform": platform, "status": "failed", "error": err}
+            again = isinstance(exc, sqlite3.OperationalError)
+            return await self._done(sub, payload, "failed", None, f"encrypt_error:{type(exc).__name__}:{exc}", again=again)
 
         headers = {
             "Authorization": auth_header,
@@ -315,111 +419,74 @@ class WebPushChannel:
             "TTL": str(max(0, min(86400, int(payload.ttl_seconds)))),
             "Urgency": payload.urgency if payload.urgency in {"very-low", "low", "normal", "high"} else "high",
         }
-        is_apple_endpoint = "push.apple.com" in endpoint.lower()
-        if payload.tag and not is_apple_endpoint:
-            clean_topic = "".join(ch for ch in payload.tag if ch.isalnum() or ch in "-_")[:32]
-            # RFC 8030 Topic must be valid URL-safe base64; len % 4 == 1 is invalid base64
-            if len(clean_topic) % 4 == 1:
-                clean_topic = clean_topic[:-1]
-            if clean_topic:
-                headers["Topic"] = clean_topic
+        if payload.tag and _service_of(endpoint) != "push.apple.com":
+            headers["Topic"] = _topic(payload.tag)
 
-        client_kwargs: dict[str, Any] = {"timeout": self._timeout}
-        if self._transport is not None:
-            client_kwargs["transport"] = self._transport
-
-        now = utc_now_iso()
         try:
-            async with httpx.AsyncClient(**client_kwargs) as client:
-                resp = await client.post(endpoint, content=encrypted, headers=headers)
+            code, text, retry_after = await self._post(endpoint, encrypted, headers)
+        except Unreachable:
+            return not_tried
+        except InsideAddress as exc:
+            return await self._done(sub, payload, "failed", None, f"address:{exc}")
         except Exception as exc:
-            err = f"network:{type(exc).__name__}:{exc}"[:300]
-            await self._record_failure(sub_id, user_id, platform, payload.title, None, err, deactivate=False)
-            return {"subscription_id": sub_id, "platform": platform, "status": "failed", "http_status": None, "error": err}
+            outcome = await self._done(sub, payload, "failed", None, f"network:{type(exc).__name__}:{exc}", again=True)
+            return outcome | {"busy": self._reach_of(endpoint).down}
 
-        code = int(resp.status_code)
         if 200 <= code < 300:
-            await self._db.aexecute(
-                "UPDATE push_subscriptions SET fail_count = 0, last_push_at = ?, last_error = '', updated_at = ? WHERE id = ?",
-                (now, now, sub_id),
-            )
-            await self._log_delivery(user_id, sub_id, platform, payload.title, "sent", code, "")
-            return {"subscription_id": sub_id, "platform": platform, "status": "sent", "http_status": code}
-
+            return await self._done(sub, payload, "sent", code, "")
         if code in {404, 410}:
-            err = f"HTTP {code} subscription gone"
-            await self._record_failure(sub_id, user_id, platform, payload.title, code, err, deactivate=True)
-            return {"subscription_id": sub_id, "platform": platform, "status": "expired", "http_status": code, "error": err}
+            return await self._done(sub, payload, "expired", code, f"HTTP {code} subscription gone")
+        # Everything else is our trouble or the push service's, never a reason to switch the device off.
+        return await self._done(
+            sub, payload, "failed", code, f"HTTP {code}: {text}",
+            again=code >= 500 or code in _PASSING_STATUS, retry_after_s=_retry_after_s(retry_after),
+        )
 
-        if code == 400:
-            # HTTP 400 is a request-formatting error, never an expired user subscription.
-            err = f"HTTP {code}: {(resp.text or '')[:180]}"
-            await self._record_failure(
-                sub_id, user_id, platform, payload.title, code, err, deactivate=False, count_toward_disable=False
-            )
-            return {"subscription_id": sub_id, "platform": platform, "status": "failed", "http_status": code, "error": err}
-
-        err = f"HTTP {code}: {(resp.text or '')[:180]}"
-        await self._record_failure(sub_id, user_id, platform, payload.title, code, err, deactivate=False)
-        return {"subscription_id": sub_id, "platform": platform, "status": "failed", "http_status": code, "error": err}
-
-    async def _record_failure(
+    async def _done(
         self,
-        sub_id: str,
-        user_id: str,
-        platform: str,
-        title: str,
+        sub: dict[str, Any],
+        payload: FlightAlertPayload,
+        status: str,
         http_status: int | None,
         error: str,
         *,
-        deactivate: bool,
-        count_toward_disable: bool = True,
-    ) -> None:
-        now = utc_now_iso()
-        if deactivate:
-            await self._db.aexecute(
-                "UPDATE push_subscriptions SET is_active = 0, fail_count = fail_count + 1, last_error = ?, updated_at = ? WHERE id = ?",
-                (error[:300], now, sub_id),
+        again: bool = False,
+        retry_after_s: float = 0.0,
+    ) -> dict[str, Any]:
+        """Hand the result to the books and return it."""
+        sub_id, platform, error = str(sub["id"]), str(sub.get("platform") or "desktop"), error[:300]
+        if not error or self._is_news(sub_id, error):
+            if error:
+                service = _service_of(str(sub["endpoint"]))
+                if self._is_news(service, error):
+                    logger.warning("push_not_accepted service=%s error=%s", service, error[:160])
+            entry = alert_books.add(
+                self._db, _book_push(sub_id, str(sub["user_id"]), platform, payload.title[:120], status, http_status, error)
             )
-            await self._log_delivery(user_id, sub_id, platform, title, "expired", http_status, error)
-        elif not count_toward_disable:
-            await self._db.aexecute(
-                "UPDATE push_subscriptions SET last_error = ?, updated_at = ? WHERE id = ?",
-                (error[:300], now, sub_id),
-            )
-            await self._log_delivery(user_id, sub_id, platform, title, "failed", http_status, error)
-        else:
-            await self._db.aexecute(
-                """
-                UPDATE push_subscriptions
-                SET fail_count = fail_count + 1,
-                    is_active = CASE WHEN fail_count + 1 >= 5 THEN 0 ELSE is_active END,
-                    last_error = ?,
-                    updated_at = ?
-                WHERE id = ?
-                """,
-                (error[:300], now, sub_id),
-            )
-            await self._log_delivery(user_id, sub_id, platform, title, "failed", http_status, error)
+            if time.monotonic() - self._log_tidied > _LOG_TIDIED_EVERY_S:
+                self._log_tidied = time.monotonic()
+                alert_books.add(self._db, _tidy_log)
+            # Whoever asked wants to see the result in the device list; an unavailable database is not waited for.
+            await alert_books.wait(entry, 0.5)
+        if not error:
+            self._noted.pop(sub_id, None)
+        outcome: dict[str, Any] = {"subscription_id": sub_id, "platform": platform, "status": status, "http_status": http_status}
+        if error:
+            outcome["error"] = error
+        if again:
+            outcome |= {"again": True, "retry_after_s": retry_after_s}
+        return outcome
 
-    async def _log_delivery(
-        self,
-        user_id: str,
-        sub_id: str,
-        platform: str,
-        title: str,
-        status_str: str,
-        http_status: int | None,
-        error: str,
-    ) -> None:
-        await self._db.aexecute(
-            """
-            INSERT INTO push_delivery_logs (
-                id, user_id, subscription_id, platform, title, status, http_status, error_message, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (uuid4().hex, user_id, sub_id, platform, title[:120], status_str, http_status, error[:300], utc_now_iso()),
-        )
+    def _is_news(self, who: str, error: str) -> bool:
+        """Whether this error is worth writing down; an outage repeats the same one with every try."""
+        kind, now = error[:40], time.monotonic()
+        last = self._noted.get(who)
+        if last is not None and last[0] == kind and now - last[1] < _SAME_ERROR_NOTED_AGAIN_S:
+            return False
+        while len(self._noted) >= 4096:
+            self._noted.pop(next(iter(self._noted)))
+        self._noted[who] = (kind, now)
+        return True
 
     async def send_to_user(
         self,
@@ -427,17 +494,16 @@ class WebPushChannel:
         payload: FlightAlertPayload,
         *,
         target_subscription_id: str | None = None,
+        skip: frozenset[str] = frozenset(),
     ) -> ChannelResult:
-        if target_subscription_id:
-            subs = await self._db.afetch_all(
-                "SELECT * FROM push_subscriptions WHERE id = ? AND user_id = ? AND is_active = 1",
-                (target_subscription_id, user_id),
-            )
-        else:
-            subs = await self._db.afetch_all(
-                "SELECT * FROM push_subscriptions WHERE user_id = ? AND is_active = 1 ORDER BY updated_at DESC",
-                (user_id,),
-            )
+        """Send to all devices of a user side by side."""
+        devices = await read(self._db, lambda reader: reader.fetch_all(
+            "SELECT * FROM push_subscriptions WHERE user_id = ? AND is_active = 1 ORDER BY updated_at DESC", (user_id,)
+        ))
+        subs = [
+            sub for sub in devices
+            if str(sub["id"]) not in skip and target_subscription_id in (None, "", str(sub["id"]))
+        ]
 
         res = ChannelResult(channel=self.name)
         if not subs:
@@ -445,16 +511,63 @@ class WebPushChannel:
             return res
 
         res.attempted = len(subs)
-        for sub in subs:
-            outcome = await self.send_to_subscription(sub, payload)
-            res.details.append(outcome)
+        res.details = list(await asyncio.gather(*(self.send_to_subscription(sub, payload) for sub in subs)))
+        for outcome in res.details:
             if outcome["status"] == "sent":
                 res.delivered += 1
+                res.served.append(outcome["subscription_id"])
             elif outcome["status"] == "expired":
                 res.expired += 1
             else:
                 res.failed += 1
+            res.again = res.again or bool(outcome.get("again"))
+            res.busy = res.busy or bool(outcome.get("busy"))
+            res.retry_after_s = max(res.retry_after_s, outcome.get("retry_after_s", 0.0))
         return res
+
+
+def _book_push(
+    sub_id: str, user_id: str, platform: str, title: str, status: str, http_status: int | None, error: str
+):
+    """The write that notes one push on the device and in the delivery log."""
+    now = utc_now_iso()
+
+    def write(conn: sqlite3.Connection) -> None:
+        if status == "sent":
+            conn.execute(
+                "UPDATE push_subscriptions SET fail_count = 0, last_push_at = ?, last_error = '', updated_at = ? WHERE id = ?",
+                (now, now, sub_id),
+            )
+        elif status == "expired":
+            conn.execute(
+                "UPDATE push_subscriptions SET is_active = 0, fail_count = fail_count + 1, last_error = ?, updated_at = ? WHERE id = ?",
+                (error, now, sub_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE push_subscriptions SET last_error = ?, updated_at = ? WHERE id = ?", (error, now, sub_id)
+            )
+        conn.execute(
+            """
+            INSERT INTO push_delivery_logs (
+                id, user_id, subscription_id, platform, title, status, http_status, error_message, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (uuid4().hex, user_id, sub_id, platform, title, status, http_status, error, now),
+        )
+
+    return write
+
+
+def _tidy_log(conn: sqlite3.Connection) -> None:
+    """Remove old log entries, a limited number at a time."""
+    before = (datetime.now(timezone.utc) - _LOG_KEPT).isoformat()
+    for status in ("sent", "expired", "failed"):
+        conn.execute(
+            "DELETE FROM push_delivery_logs WHERE id IN "
+            "(SELECT id FROM push_delivery_logs WHERE status = ? AND created_at < ? LIMIT 2000)",
+            (status, before),
+        )
 
 
 webpush_channel = WebPushChannel(db=v7_db, vapid=vapid_manager)

@@ -17,6 +17,8 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from app.storage_space import disk_space
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_ROOT = "/data/prediction_lab"
@@ -115,6 +117,8 @@ def purge_unverified_legacy_export(*, root: Path | None = None) -> dict[str, Any
         return {"removed": False, "files": 0, "bytes": 0, "reason": "verified_archive_protected"}
 
     files, total = _tree_stats(archive)
+    if not files:
+        return {"removed": False, "files": 0, "bytes": 0, "reason": "archive_empty"}
     try:
         shutil.rmtree(archive)
         archive.mkdir(parents=True, exist_ok=True)
@@ -240,15 +244,16 @@ def prune_acknowledged_evidence(
 
 
 def recover_critical_headroom(*, root: Path | None = None) -> dict[str, Any]:
-    """Run startup recovery before any operational SQLite store is opened."""
+    """Make room at the start when the disk is nearly full."""
     base = root or root_path()
+    space = disk_space(base)
+    nothing: dict[str, Any] = {"removed": False, "files": 0, "bytes": 0, "reason": "not_needed"}
+    before: dict[str, Any] = {"disk": {"free": space.free if space is not None else -1}}
+    if space is None or space.free >= CRITICAL_FREE_BYTES:
+        return {"before": before, "archive_cleanup": nothing, "synced_cleanup": prune_acknowledged_evidence(root=base), "after": before}
+
     before = volume_inventory(root=base)
-    free_before = int(before["disk"].get("free", -1))
-    archive_result: dict[str, Any] = {"removed": False, "files": 0, "bytes": 0, "reason": "not_needed"}
-
-    if 0 <= free_before < CRITICAL_FREE_BYTES:
-        archive_result = purge_unverified_legacy_export(root=base)
-
+    archive_result = purge_unverified_legacy_export(root=base)
     synced_result = prune_acknowledged_evidence(root=base)
     after = volume_inventory(root=base)
     logger.warning(

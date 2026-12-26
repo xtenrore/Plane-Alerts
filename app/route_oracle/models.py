@@ -333,3 +333,17 @@ class Next60CorridorCadence:
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
+class EarlierPass:
+    """One flight that came by a place at about the same time of day on an earlier day."""
+
+    callsign: str
+    days_ago: int
+    at: float
+    km: float
+    origin_icao: str
+    dest_icao: str
+    iata_season: str
+    wind_regime: str

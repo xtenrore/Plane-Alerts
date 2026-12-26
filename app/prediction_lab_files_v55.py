@@ -1,8 +1,8 @@
 """File-backed Prediction Lab evidence spool for Plane Alerts v5.5.
 
-The live prediction path never waits for GitHub or network synchronization. Evidence
-is written to a Railway/self-host persistent volume in small atomic files. A separate
-GitHub Actions sync job moves completed files to the prediction-lab-data branch.
+Evidence is written to a persistent volume in atomic files under raw/<day>/. Records from the alert round come
+in batches (app/prediction_lab_recorder.py): key-*.ndjson tells what happened to alerts, routine-*.ndjson holds
+samples. Records that a caller needs safely on disk are single .json files (append_evidence).
 """
 from __future__ import annotations
 
@@ -16,8 +16,9 @@ import secrets
 import tempfile
 import threading
 from datetime import date, datetime, timezone
+from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from app.prediction_lab_spool_v567 import compact_unsynced_raw, log_pressure, pressure_snapshot, should_write
 
@@ -35,6 +36,9 @@ MAX_ARCHIVE_CHUNK_RECORDS = 250
 MAX_ARCHIVE_CHUNK_BYTES = 2 * 1024 * 1024
 
 _lock = threading.Lock()
+_ready_roots: set[Path] = set()
+_salts: dict[Path, bytes] = {}
+_migration_states: dict[Path, dict[str, Any]] = {}
 _stats = {"written": 0, "deduplicated": 0, "write_failures": 0, "migrated_records": 0}
 
 
@@ -49,9 +53,12 @@ def _directories(root: Path | None = None) -> tuple[Path, ...]:
 
 
 def ensure_layout(root: Path | None = None) -> Path:
+    """Create the folders once per root. Whoever writes a file makes sure of its own folder again."""
     base = root or root_path()
-    for path in _directories(base):
-        path.mkdir(parents=True, exist_ok=True)
+    if base not in _ready_roots:
+        for path in _directories(base):
+            path.mkdir(parents=True, exist_ok=True)
+        _ready_roots.add(base)
     return base
 
 
@@ -108,23 +115,31 @@ def _read_json(path: Path) -> dict[str, Any] | None:
 
 
 def _privacy_salt(root: Path | None = None) -> bytes:
-    path = _state_file("privacy_salt", root)
+    """The secret that hides who a record is about. Read once; it never changes while the server runs."""
+    base = root or root_path()
+    known = _salts.get(base)
+    if known is not None:
+        return known
+    path = _state_file("privacy_salt", base)
     with _lock:
         try:
             value = path.read_bytes().strip()
-            if len(value) >= 32:
-                return value
-        except OSError:
-            pass
-        value = secrets.token_hex(32).encode("ascii")
-        _atomic_write(path, value + b"\n")
+        except FileNotFoundError:
+            value = b""
+        if len(value) < 32:
+            value = secrets.token_hex(32).encode("ascii")
+            _atomic_write(path, value + b"\n")
+        _salts[base] = value
         return value
 
 
+@lru_cache(maxsize=16_384)
+def _observer_digest(salt: bytes, user_id: str) -> str:
+    return f"observer-{hashlib.sha256(salt + b':' + user_id.encode('utf-8')).hexdigest()[:20]}"
+
+
 def observer_ref(user_id: Any, root: Path | None = None) -> str:
-    salt = _privacy_salt(root)
-    digest = hashlib.sha256(salt + b":" + str(user_id).encode("utf-8")).hexdigest()
-    return f"observer-{digest[:20]}"
+    return _observer_digest(_privacy_salt(root), str(user_id))
 
 
 _SECRET_KEYS = ("password", "secret", "token", "authorization", "api_key", "apikey", "mongo_uri", "mongodb_uri")
@@ -172,7 +187,15 @@ def sanitize_for_repository(value: Any, *, root: Path | None = None) -> Any:
 
 
 def migration_state(root: Path | None = None) -> dict[str, Any]:
-    return _read_json(_state_file("mongo_migration_v55.json", root)) or {}
+    base = root or root_path()
+    if base not in _migration_states:
+        _migration_states[base] = _read_json(base / "state" / "mongo_migration_v55.json") or {}
+    return dict(_migration_states[base])
+
+
+async def _save_migration_state(root: Path, state: dict[str, Any]) -> None:
+    await asyncio.to_thread(_atomic_write, root / "state" / "mongo_migration_v55.json", _canonical_json(state))
+    _migration_states[root] = dict(state)
 
 
 def migration_verified(root: Path | None = None) -> bool:
@@ -208,21 +231,27 @@ def _stable_event_id(doc: dict[str, Any], case_id: str) -> str:
     return "evt-" + hashlib.sha256(material).hexdigest()[:32]
 
 
-def write_evidence(doc: dict[str, Any], *, root: Path | None = None) -> Path:
-    """Atomically persist one sanitized raw evidence event with deterministic identity."""
-    base = ensure_layout(root)
+def _finished(doc: dict[str, Any], base: Path) -> dict[str, Any]:
+    """A record the way it is stored: no secrets or user ids, a fixed envelope and a stable identity."""
     clean = sanitize_for_repository(dict(doc), root=base)
-    clean.setdefault("schema", SCHEMA_VERSION)
+    supplied = clean.get("schema")
+    if supplied and supplied != SCHEMA_VERSION:
+        clean.setdefault("source_schema", str(supplied))
+    clean["schema"] = SCHEMA_VERSION
     clean.setdefault("pipeline_stage", "raw")
     clean.setdefault("captured_at", datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
     clean.setdefault("coverage_resolution", "inconclusive" if clean.get("coverage_missing") else "observed")
     clean.setdefault("shadow_only", False)
-    case_id = _stable_case_id(clean)
-    clean["case_id"] = case_id
-    event_id = _stable_event_id(clean, case_id)
-    clean["event_id"] = event_id
-    day = _captured_day(clean)
-    path = base / "raw" / day / f"{event_id}.json"
+    clean["case_id"] = _stable_case_id(clean)
+    clean["event_id"] = _stable_event_id(clean, clean["case_id"])
+    return clean
+
+
+def write_evidence(doc: dict[str, Any], *, root: Path | None = None) -> Path:
+    """Atomically persist one sanitized raw evidence event with deterministic identity."""
+    base = ensure_layout(root)
+    clean = _finished(doc, base)
+    path = base / "raw" / _captured_day(clean) / f"{clean['event_id']}.json"
     payload = _canonical_json(clean)
     with _lock:
         if path.exists():
@@ -239,6 +268,34 @@ def write_evidence(doc: dict[str, Any], *, root: Path | None = None) -> Path:
             _stats["write_failures"] += 1
             raise
     return path
+
+
+Row = tuple[str, bytes]  # the day it belongs to and the stored line
+
+
+def finished_rows(documents: Iterable[dict[str, Any]], root: Path) -> list[Row]:
+    rows = []
+    for doc in documents:
+        clean = _finished(doc, root)
+        rows.append((_captured_day(clean), _canonical_json(clean)))
+    return rows
+
+
+def write_rows(rows: Iterable[Row], *, routine: bool, root: Path) -> None:
+    """Write many records as one file per day. A file is there completely or not at all."""
+    days: dict[str, dict[bytes, None]] = {}
+    for day, line in rows:
+        days.setdefault(day, {})[line] = None  # the same record twice is one record
+    ensure_layout(root)
+    for day, lines in days.items():
+        data = b"".join(lines)
+        name = f"{'routine' if routine else 'key'}-{datetime.now(timezone.utc):%H%M%S}-{hashlib.sha256(data).hexdigest()[:12]}-{len(lines):05d}.ndjson"
+        try:
+            _atomic_write(root / "raw" / day / name, data)
+        except Exception:
+            _stats["write_failures"] += 1
+            raise
+        _stats["written"] += len(lines)
 
 
 async def append_evidence(doc: dict[str, Any], *, root: Path | None = None) -> Path | None:
@@ -364,14 +421,13 @@ def prune_synced(*, root: Path | None = None, older_than_hours: float = 24.0, ma
 async def migrate_prediction_lab_mongo(db: Any, *, root: Path | None = None) -> dict[str, Any]:
     """Export/verify legacy high-volume Mongo evidence, then retire only those collections."""
     base = ensure_layout(root)
-    state_path = _state_file("mongo_migration_v55.json", base)
     previous = migration_state(base)
     if previous.get("verified"):
         dropped = await _drop_legacy_collections(db)
         if dropped and not previous.get("legacy_collections_dropped"):
             previous["legacy_collections_dropped"] = True
             previous["drop_verified_at"] = datetime.now(timezone.utc)
-            await asyncio.to_thread(_atomic_write, state_path, _canonical_json(previous))
+            await _save_migration_state(base, previous)
         return previous
 
     collections: dict[str, Any] = {}
@@ -392,12 +448,12 @@ async def migrate_prediction_lab_mongo(db: Any, *, root: Path | None = None) -> 
     }
     manifest_path = base / "archive" / "mongo-import" / "manifest.json"
     await asyncio.to_thread(_atomic_write, manifest_path, _canonical_json(manifest))
-    await asyncio.to_thread(_atomic_write, state_path, _canonical_json(manifest))
+    await _save_migration_state(base, manifest)
 
     dropped = await _drop_legacy_collections(db)
     manifest["legacy_collections_dropped"] = dropped
     manifest["drop_verified_at"] = datetime.now(timezone.utc) if dropped else None
-    await asyncio.to_thread(_atomic_write, state_path, _canonical_json(manifest))
+    await _save_migration_state(base, manifest)
     await asyncio.to_thread(_atomic_write, manifest_path, _canonical_json(manifest))
     logger.info("prediction_lab_mongo_migration verified=true dropped=%s counts=%s", dropped, {name: details["source_count"] for name, details in collections.items()})
     return manifest

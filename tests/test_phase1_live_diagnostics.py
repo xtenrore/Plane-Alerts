@@ -91,7 +91,7 @@ def _strip_volatile_state(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     cleaned: list[dict[str, Any]] = []
     for raw in docs:
         item = dict(raw)
-        for volatile in ("_id", "notification_id", "updated_at", "expires_at", "prediction_at"):
+        for volatile in ("_id", "notification_id", "delivery_for", "updated_at", "expires_at", "prediction_at"):
             item.pop(volatile, None)
         cleaned.append(item)
     return cleaned
@@ -570,13 +570,13 @@ async def test_phase1_missing_stale_delivery_failure_and_5way_user_feedback(
 
     # Wait briefly for async spool tasks and confirm no coordinates/user_id leaked to disk
     from app.aircraft.providers import close_http_client
-    from app.prediction_lab_audit import audit_work
+    from app.prediction_lab_recorder import recorder
 
     await asyncio.sleep(0.1)
     await local_cache.close()
-    await audit_work.close()
+    await asyncio.to_thread(recorder.close)
     await close_http_client()
-    raw_files = list((lab_root / "raw").rglob("*.json"))
+    raw_files = [p for p in (lab_root / "raw").rglob("*") if p.is_file()]
     assert len(raw_files) >= 1
     for path in raw_files:
         content = path.read_text(encoding="utf-8")
@@ -596,7 +596,7 @@ from app.database import connect_db, close_db, users_col, locations_col, prefere
 from app.storage_runtime_v48 import storage_runtime
 from app.intelligence import route_guard
 from app.intelligence.diagnostics_v6 import DEFAULT_DIAGNOSTIC_COLLECTOR_V6
-from app.worker import monitor, notifications, v35, v36
+from app.worker import monitor, notifications, v36
 from app.aircraft.models import NormalizedAircraft
 
 async def main():
@@ -630,20 +630,16 @@ async def main():
     sim_now = {"t": t0 + 0.5}
     time.time = lambda: sim_now["t"]
 
-    async def fake_query(*, latitude, longitude, radius_nm, provider_names=None):
-        s = steps[min(idx["i"], len(steps) - 1)]
-        idx["i"] += 1
-        ac = NormalizedAircraft(icao24="4baa99", callsign="THY99", aircraft_type="B77W", latitude=s[1], longitude=s[2], altitude=3000.0, velocity=220*0.514444, ground_speed=220.0, heading=180.0, vertical_rate_mps=0.0, position_age_s=0.5, timestamp=s[0], source_provider="adsb.lol")
-        return [ac], {"adsb.lol": [ac]}
-
-    monitor._provider_manager.query_providers = fake_query
-    v35.HOT_INTERVAL_S = 0.0
-    v35.DISCOVERY_INTERVAL_S = 0.0
-
+    # Each round finds the next report, as if the background task had just fetched it.
+    v36.lookout.ensure_running = lambda: None
     for s in steps:
         sim_now["t"] = s[0] + 0.5
+        ac = NormalizedAircraft(icao24="4baa99", callsign="THY99", aircraft_type="B77W", latitude=s[1], longitude=s[2], altitude=3000.0, velocity=220*0.514444, heading=180.0, vertical_rate_mps=0.0, timestamp=s[0], source="adsb.lol")
+        v36.lookout.watch(await monitor._get_active_users())
+        v36.sky.take([ac], time.time(), v36.lookout.index)
         v36._last_user_processed_mono.clear()
         await v36.run_monitor_cycle_v36()
+        await asyncio.sleep(0.2)
 
     time.time = real_time
     snap = DEFAULT_DIAGNOSTIC_COLLECTOR_V6.summary_snapshot()

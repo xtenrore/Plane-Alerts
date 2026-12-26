@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from app.intelligence import next60_engine_v61 as engine
-from app.intelligence.pass_likelihood import PassHistory, learned_confidence_label, straight_track_probability
+from app.intelligence.next60_likelihood import PassHistory, learned_confidence_label, straight_track_probability
+from app.intelligence.next60_passes import LATELY_S, Pass
 from app.intelligence.trajectory import project_point
 
 NOW = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
@@ -15,20 +16,11 @@ NOW = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
 PLACES = [(51.4706, -0.4619), (-33.9461, 151.1772), (40.6398, -73.7789), (-23.4356, -46.4731)]
 
 
-def _pass(callsign: str, at: datetime, km: float = 5.0) -> dict:
-    return {
-        "callsign": callsign,
-        "utc_date": at.date().isoformat(),
-        "sod_seconds": at.hour * 3600.0 + at.minute * 60.0 + at.second,
-        "weekday": at.weekday(),
-        "iata_season": "winter",
-        "wind_regime": "CALM",
-        "closest_km": km,
-        "aircraft_type": "A321",
-    }
+def _pass(callsign: str, at: datetime, km: float = 5.0) -> Pass:
+    return Pass(callsign, at.timestamp(), km, 0.0, 0.0, aircraft_type="A321")
 
 
-def _ordinary_traffic(days: int = 4) -> list[dict]:
+def _ordinary_traffic(days: int = 4) -> list[Pass]:
     """The same six flights every day, three already past at this hour and three still to come."""
     rows = []
     for day in range(0, days + 1):
@@ -47,8 +39,14 @@ def _aircraft(place, *, bearing: float, distance: float, heading: float, callsig
     )
 
 
-def _shown(rows: list[dict]) -> set[str]:
-    return {doc["callsign"] for doc in engine.build_seasonal_learned_docs(rows, now=NOW, radius_km=15.0)}
+def _day(row: Pass) -> str:
+    return datetime.fromtimestamp(row.at, timezone.utc).date().isoformat()
+
+
+def _shown(rows: list[Pass]) -> set[str]:
+    """The usual flights that are listed, without those that have already been here today."""
+    lately = {row.callsign for row in rows if NOW.timestamp() - row.at <= LATELY_S}
+    return {doc["callsign"] for doc in engine.usual_flights(PassHistory(rows, now=NOW, radius_km=15.0), radius_km=15.0)} - lately
 
 
 def test_regular_flights_are_listed():
@@ -74,13 +72,13 @@ def test_a_flight_that_stays_outside_the_circle_is_not_listed():
 
 
 def test_days_without_reception_do_not_count_against_a_flight():
-    rows = [row for row in _ordinary_traffic(days=6) if row["utc_date"] not in {"2026-12-19", "2026-12-20"}]
-    likelihood = PassHistory(rows, now=NOW).likelihood("DAY3", 12 * 3600 + 900)
+    rows = [row for row in _ordinary_traffic(days=6) if _day(row) not in {"2026-12-19", "2026-12-20"}]
+    likelihood = PassHistory(rows, now=NOW).likelihood("DAY3", 900.0)
     assert (likelihood.days_passed, likelihood.days_covered) == (4, 4)
 
 
 def test_when_today_uses_another_runway_yesterdays_flights_are_doubted():
-    earlier = [row for row in _ordinary_traffic() if row["utc_date"] != NOW.date().isoformat()]
+    earlier = [row for row in _ordinary_traffic() if _day(row) != NOW.date().isoformat()]
     today = [_pass(f"NEW{i}", NOW - timedelta(minutes=30 * i + 10)) for i in range(4)]
     assert _shown(earlier + today) == set()
 
@@ -107,7 +105,9 @@ async def _live_rows(monkeypatch, place, traffic, passes=(), **kwargs):
     from app.intelligence.route_oracle_client_v68 import route_oracle_client
 
     monkeypatch.setattr(engine, "_regional_live_aircraft", regional)
-    monkeypatch.setattr(engine, "_load_spatial_route_passes_sync", lambda *_a: list(passes))
+    monkeypatch.setattr(engine, "passes_from_book", lambda *_a, **_k: list(passes))
+    monkeypatch.setattr(engine, "passed_lately", lambda *_a: {row.callsign: row for row in passes if NOW.timestamp() - row.at <= LATELY_S})
+    engine._places.clear()
     monkeypatch.setattr(engine.route_history_service, "resolve_route", no_route)
     monkeypatch.setattr(route_oracle_client, "project_next60", no_projection)
     return await engine.build_next60_engine_docs_for_location(

@@ -7,7 +7,8 @@ import { Brand, Button, Field, Input, Note, PlaneGlyph, Switch, useNotify } from
 import { MapPicker, whereAmI } from "@/ui/MapPicker";
 import { num } from "./profile";
 import { enablePush, standalone } from "./push";
-import type { Profile, ProfilesRes } from "./types";
+import type { Profile, ProfilesRes, Summary } from "./types";
+import { useResource } from "./useResource";
 import "./onboarding.css";
 
 const STEPS = ["place", "aircraft", "alerts"] as const;
@@ -18,8 +19,14 @@ const PICKS = [
   { id: "heavies_cargo", label: "Heavies and cargo", text: "A380s, 747s, 777s, Antonovs and freighters.", cats: ["Large Airliners", "Cargo"], show: ["B77W", "B748", "A388"], demo: ["SIA322", "A388", "11,200"] },
   { id: "biz_heli", label: "Business jets and helicopters", text: "Private jets and rotorcraft.", cats: ["Business Jets", "Helicopters"], show: ["EC35", "C56X", "GLF6"], demo: ["NJE512K", "C56X", "21,000"] },
 ];
+function chosen(p?: Profile) {
+  const { selected_categories: groups = [], custom_aircraft: types = [] } = p?.filter ?? {};
+  return groups.includes("All Aircraft") ? "every aircraft" : [...groups, ...types].join(", ") || "nothing yet";
+}
 export function Onboarding({ onClose, onDone, existing }: { onClose: () => void; onDone: () => Promise<void>; existing?: Profile }) {
-  const [i, setI] = useState(0), [lat, setLat] = useState(existing?.latitude?.toString() ?? ""), [lon, setLon] = useState(existing?.longitude?.toString() ?? ""), [rad, setRad] = useState(String(existing?.radius_km ?? 15)), [src, setSrc] = useState("map_pick"), [pick, setPick] = useState("heavies_cargo"), [daily, setDaily] = useState(true), [push, setPush] = useState<"" | "busy" | "on">(""), [busy, setBusy] = useState(""), [err, setErr] = useState(""), notify = useNotify();
+  const [i, setI] = useState(0), [lat, setLat] = useState(existing?.latitude?.toString() ?? ""), [lon, setLon] = useState(existing?.longitude?.toString() ?? ""), [rad, setRad] = useState(String(existing?.radius_km ?? 15)), [src, setSrc] = useState("map_pick"), [pick, setPick] = useState(existing ? "" : "heavies_cargo"), [daily, setDaily] = useState<boolean | null>(null), [push, setPush] = useState<"" | "busy" | "on">(""), [busy, setBusy] = useState(""), [err, setErr] = useState(""), notify = useNotify();
+  // Running it again starts from what is there now, and only what the person changes is saved.
+  const now = useResource<{ settings: Summary }>(existing ? "/api/v7/me/daily-summary" : null).data?.settings, wantDaily = daily ?? (existing ? Boolean(now?.enabled) : true);
   const a = num(lat), o = num(lon), r = num(rad), placed = a !== null && o !== null && Math.abs(a) <= 90 && Math.abs(o) <= 180 && r !== null && r >= 1 && r <= 250;
   const box = useRef<HTMLDialogElement>(null), view = useRef<HTMLDivElement>(null), secs = useRef<(HTMLElement | null)[]>([]), arc = useRef<SVGPathElement>(null), trail = useRef<SVGSVGElement>(null), craft = useRef<HTMLSpanElement>(null), still = useStill();
   const save = useRef<(n: number) => void>(() => {}), sent = useRef(0);
@@ -62,18 +69,18 @@ export function Onboarding({ onClose, onDone, existing }: { onClose: () => void;
     let tries = 0; const wait = () => { if (Math.abs(v.scrollTop - s.offsetTop) < 3 || v.scrollTop + v.clientHeight >= v.scrollHeight - 2) s.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true }); else if (tries++ < 90) requestAnimationFrame(wait); }; requestAnimationFrame(wait);
   };
   step.current = (d) => go(clamp(i + d, 0, STEPS.length - 1));
-  const demo = PICKS.find((p) => p.id === pick)!.demo, away = Math.max(0.8, Math.min(r ?? 15, 60) * 0.24).toFixed(1);
+  const demo = (PICKS.find((p) => p.id === pick) ?? PICKS[0]).demo, away = Math.max(0.8, Math.min(r ?? 15, 60) * 0.24).toFixed(1);
   const skip = async () => { setBusy("skip"); try { await apiPatch("/api/v7/me/onboarding", { step: "skipped", completed: true }); onClose(); } catch (e) { setErr(errText(e, "Could not skip.")); } finally { setBusy(""); } };
   const finish = async () => {
     setBusy("done"); setErr("");
     try {
-      const cats = PICKS.find((p) => p.id === pick)!.cats, filter = { selected_categories: cats, custom_aircraft: [], disabled_types: [] };
+      const cats = PICKS.find((p) => p.id === pick)?.cats, filter = { selected_categories: cats ?? [], custom_aircraft: [], disabled_types: [] };
       // Read the profiles again: a retry after a failure must not create a second one.
       const cur = existing ?? (await apiGet<ProfilesRes>("/api/v7/me/profiles")).profiles.find((p) => p.is_active);
-      if (cur) await apiPatch(`/api/v7/me/profiles/${cur.id}`, { latitude: a, longitude: o, radius_km: r, filter: { ...filter, custom_aircraft: cur.filter?.custom_aircraft ?? [], disabled_types: cur.filter?.disabled_types ?? [] } });
+      if (cur) await apiPatch(`/api/v7/me/profiles/${cur.id}`, { latitude: a, longitude: o, radius_km: r, ...(cats ? { filter: { ...filter, custom_aircraft: cur.filter?.custom_aircraft ?? [], disabled_types: cur.filter?.disabled_types ?? [] } } : {}) });
       else await apiPost("/api/v7/me/profiles", { name: "Home", latitude: a, longitude: o, radius_km: r, filter, rules: {}, activate: true });
-      await apiPatch("/api/v7/me/daily-summary", { enabled: daily, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" });
-      await apiPatch("/api/v7/me/onboarding", { step: "completed", pwa_acknowledged: standalone(), location_choice: src, profile_preset: pick, daily_summary_enabled: daily, completed: true });
+      if (!existing || (daily !== null && daily !== now?.enabled)) await apiPatch("/api/v7/me/daily-summary", { enabled: wantDaily, ...(existing ? {} : { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" }) });
+      await apiPatch("/api/v7/me/onboarding", { step: "completed", pwa_acknowledged: standalone(), location_choice: src, profile_preset: pick || undefined, completed: true });
       notify("success", "You are set. We are watching."); await onDone(); onClose();
     } catch (e) { setErr(errText(e, "Setup could not be saved. Try again.")); } finally { setBusy(""); }
   };
@@ -90,13 +97,13 @@ export function Onboarding({ onClose, onDone, existing }: { onClose: () => void;
           <div className="su-r"><MapPicker wheel={false} lat={a !== null && o !== null ? a : null} lon={o} radius={r && r >= 1 ? Math.min(r, 250) : 15} onPick={(x, y) => { setLat(String(x)); setLon(String(y)); setSrc("map_pick"); }} /></div>
         </div></section>
         <section ref={(e) => { secs.current[1] = e; }} hidden={!placed} inert={i !== 1} aria-label={HEADS[1]}><div className="su-step">
-          <div className="su-l"><h2 tabIndex={-1}>{HEADS[1]}</h2><p>A starting point. You can fine-tune it by type later.</p></div>
+          <div className="su-l"><h2 tabIndex={-1}>{HEADS[1]}</h2><p>{pick ? "A starting point. You can fine-tune it by type later." : `Now: ${chosen(existing)}. Pick one below to change it, or go on to keep it.`}</p>{existing && pick ? <Button size="sm" onClick={() => setPick("")}>Keep what I have</Button> : null}</div>
           <div className="su-r su-picks">{PICKS.map((p) => <button key={p.id} type="button" aria-pressed={pick === p.id} onClick={() => setPick(p.id)}><span><b>{p.label}</b><small>{p.text}</small></span><i aria-hidden>{p.show.map((t) => <PlaneGlyph key={t} type={t} metresPerPx={1.02} heading={-90} />)}</i></button>)}</div>
         </div></section>
         <section ref={(e) => { secs.current[2] = e; }} hidden={!placed} inert={i !== 2} aria-label={HEADS[2]}><div className="su-step">
           <div className="su-l"><h2 tabIndex={-1}>{HEADS[2]}</h2><p>{push === "on" ? "This device gets alerts now. Do the same on your phone if you are on a computer." : "Your browser will ask for permission. On iPhone, add Plane Alerts to the Home Screen first."}</p>
             {push === "on" ? <b className="su-ok">Notifications are on</b> : <Button variant="ink" size="lg" busy={push === "busy"} onClick={async () => { setPush("busy"); setErr(""); try { await enablePush(); setPush("on"); } catch (e) { setPush(""); setErr(errText(e, "Notifications could not be turned on.")); } }}>Turn on notifications</Button>}
-            <Switch checked={daily} onChange={setDaily} label="Send a daily summary" hint="One message with the rarest aircraft of the day." /></div>
+            <Switch checked={wantDaily} disabled={Boolean(existing && !now)} onChange={setDaily} label="Send a daily summary" hint="One message with the rarest aircraft of the day." /></div>
           <div className="su-r su-demo"><p>With what you chose, one looks like this:</p><div className="su-note"><img src="/icons/icon-192.png?v=fin" alt="" width={46} height={46} /><div><b>{demo[0]} ({demo[1]}) approaching</b><span>CPA {away} km · ETA 4m 10s · {demo[2]} ft · Profile: {existing?.name ?? "Home"}</span></div></div></div>
         </div></section>
       </div></div>

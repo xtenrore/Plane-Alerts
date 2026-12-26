@@ -1,4 +1,4 @@
-"""Production recovery for ADS-B source handoffs and Next60 route history.
+"""Production recovery for Next60 route history.
 
 This module is deliberately narrow. It does not change deterministic trajectory,
 CPA, ETA, destination authority, alert radius, or confidence thresholds.
@@ -17,127 +17,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from app.aircraft.providers import ProviderManager
 from app.bot.replay_history import build_history_doc, history_day_keys
 from app.operational_volume_v561 import route_db_path
 
 logger = logging.getLogger(__name__)
 
-SOURCE_SWITCH_CONFIRMATIONS = 3
-SOURCE_GUARD_RETENTION_S = 1800.0
-SOURCE_GUARD_MAX_AIRCRAFT = 8192
 NEXT60_CORRIDOR_MARGIN_KM = 40.0
 
 _INSTALLED = False
-
-
-def _position_source(ac: Any) -> str:
-    provenance = getattr(ac, "field_provenance", None) or {}
-    return str(provenance.get("latitude") or getattr(ac, "source", "") or "").strip().lower()
-
-
-def _guard_source_switches(manager: Any, merged: list[Any], *, now: float | None = None) -> list[Any]:
-    """Hold a replacement public position source until continuity is established.
-
-    The current canonical source remains immediate. A different public source must
-    be selected for three consecutive merged observations before becoming
-    canonical. Local receiver data remains immediate. This prevents fast
-    adsb.lol/adsb.fi oscillation from feeding alternating motion vectors into the
-    trajectory engine while still allowing a healthy failover after a short gap.
-    """
-    current_time = time.time() if now is None else float(now)
-    states: dict[str, dict[str, Any]] = getattr(manager, "_position_source_guard_v589", None)
-    if states is None:
-        states = {}
-        setattr(manager, "_position_source_guard_v589", states)
-
-    accepted: list[Any] = []
-    for ac in merged:
-        key = str(getattr(ac, "icao24", "") or "").lower().strip()
-        if not key:
-            accepted.append(ac)
-            continue
-        source = _position_source(ac)
-        state = states.get(key)
-
-        if not source:
-            accepted.append(ac)
-            continue
-
-        if state is None:
-            states[key] = {
-                "stable_source": source,
-                "pending_source": "",
-                "pending_count": 0,
-                "last_seen": current_time,
-            }
-            accepted.append(ac)
-            continue
-
-        state["last_seen"] = current_time
-        stable = str(state.get("stable_source") or "")
-
-        if source == "local":
-            state.update(stable_source=source, pending_source="", pending_count=0)
-            accepted.append(ac)
-            continue
-
-        if not stable or source == stable:
-            state.update(stable_source=source, pending_source="", pending_count=0)
-            accepted.append(ac)
-            continue
-
-        pending_source = str(state.get("pending_source") or "")
-        pending_count = int(state.get("pending_count") or 0)
-        if pending_source == source:
-            pending_count += 1
-        else:
-            pending_source = source
-            pending_count = 1
-        state["pending_source"] = pending_source
-        state["pending_count"] = pending_count
-
-        if pending_count >= SOURCE_SWITCH_CONFIRMATIONS:
-            state.update(stable_source=source, pending_source="", pending_count=0)
-            logger.info(
-                "adsb_source_switch_confirmed icao=%s previous=%s selected=%s confirmations=%d",
-                key,
-                stable,
-                source,
-                pending_count,
-            )
-            accepted.append(ac)
-        else:
-            logger.info(
-                "adsb_source_switch_held icao=%s stable=%s candidate=%s confirmation=%d/%d",
-                key,
-                stable,
-                source,
-                pending_count,
-                SOURCE_SWITCH_CONFIRMATIONS,
-            )
-
-    cutoff = current_time - SOURCE_GUARD_RETENTION_S
-    for key in list(states):
-        if float(states[key].get("last_seen") or 0.0) < cutoff:
-            states.pop(key, None)
-    while len(states) > SOURCE_GUARD_MAX_AIRCRAFT:
-        oldest = min(states, key=lambda item: float(states[item].get("last_seen") or 0.0))
-        states.pop(oldest, None)
-
-    return accepted
-
-
-def _install_provider_source_guard() -> None:
-    if getattr(ProviderManager, "_plane_source_guard_v589", False):
-        return
-    original = ProviderManager._merge_results
-
-    def guarded_merge(self: ProviderManager, results_by_provider: dict[str, list[Any]]) -> list[Any]:
-        return _guard_source_switches(self, original(self, results_by_provider))
-
-    ProviderManager._merge_results = guarded_merge
-    ProviderManager._plane_source_guard_v589 = True
 
 
 def _volume_route_rows(
@@ -363,13 +250,10 @@ def install_runtime_recovery_hotfix() -> None:
     global _INSTALLED
     if _INSTALLED:
         return
-    _install_provider_source_guard()
     patched_next60 = _install_next60_recovery()
     _INSTALLED = True
     logger.info(
-        "Runtime recovery enabled provider_switch_confirmations=%d "
-        "next60_volume_history=%s next60_route_veto_filter=%s",
-        SOURCE_SWITCH_CONFIRMATIONS,
+        "Runtime recovery enabled next60_volume_history=%s next60_route_veto_filter=%s",
         patched_next60,
         patched_next60,
     )

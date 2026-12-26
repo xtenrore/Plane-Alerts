@@ -185,7 +185,7 @@ def test_scheduled_updater_honors_disable_and_interval(tmp_path: Path) -> None:
 
     # 2. Enabled with 7-day interval, checked 2 days ago -> skip
     (tmp_path / ".env").write_text(
-        "PLANE_ALERTS_AUTO_UPDATE=true\nPLANE_ALERTS_UPDATE_INTERVAL_DAYS=7\n",
+        "PLANE_ALERTS_AUTO_UPDATE=true\nPLANE_ALERTS_UPDATE_INTERVAL_DAYS=7\nPLANE_ALERTS_UPDATE_HOUR=22\n",
         encoding="utf-8",
     )
     (tmp_path / ".community" / "installation.json").write_text(
@@ -218,7 +218,7 @@ async def test_eula_terms_disclosure_and_command() -> None:
 
 def test_publish_release_documentation_sync_gate() -> None:
     repo = Path(__file__).resolve().parent.parent
-    assert VERSION == "8.7.0"
+    assert VERSION == "8.8.0"
     tag = f"v{VERSION}"
     notes = (repo / "docs" / "releases" / f"{tag}.md").read_text(encoding="utf-8")
     assert f"Plane Alerts v{VERSION}" in (repo / "README.md").read_text(encoding="utf-8")

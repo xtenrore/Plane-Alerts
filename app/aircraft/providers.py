@@ -4,23 +4,41 @@ from __future__ import annotations
 import abc
 import asyncio
 from collections import deque
+import heapq
+import itertools
 import logging
 import math
+import os
 import time
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 import httpx
 
+from app.aircraft.airframe_age import parse_built_year
 from app.aircraft.api_keys import opensky_key_manager
 from app.aircraft.models import NormalizedAircraft
 from app.config import settings
+from app.version import VERSION
 
 logger = logging.getLogger(__name__)
 _http_client: httpx.AsyncClient | None = None
+
+# Who goes first when several want to ask the same source: alerts, somebody looking at a page,
+# look-ups of single flights and routes, and last the Prediction Lab.
+ALERTS, PAGES, LOOKUPS, LAB = range(4)
+_KEPT_BACK = (0.0, 0.25, 0.4, 0.9)  # share of a daily allowance that each of them leaves to the ones before
+_tickets = itertools.count()
+TURN_WAIT_S = 2.0
+REGION_SHARED_S = 10.0
+_PARSE_IN_THREAD_BYTES = 40_000
 _PUBLIC_PROVIDER_NAMES = ("adsb.lol", "adsb.fi", "airplanes.live", "adsb.one")
 _STALE_POSITION_S = 30.0
 _DYNAMIC_FIELD_SKEW_S = 8.0
 _METADATA_MAX_AGE_S = 120.0
+
+
+def _switched_on(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 class ProviderRateLimited(RuntimeError):
@@ -36,7 +54,7 @@ class MalformedProviderResponse(RuntimeError):
 async def get_http_client() -> httpx.AsyncClient:
     global _http_client
     if _http_client is None or _http_client.is_closed:
-        _http_client = httpx.AsyncClient(headers={"User-Agent": "Plane-Alerts/4.5", "Accept": "application/json, text/plain, */*"}, timeout=httpx.Timeout(connect=2.0, read=2.0, write=2.0, pool=2.0), follow_redirects=True)
+        _http_client = httpx.AsyncClient(headers={"User-Agent": f"Plane-Alerts/{VERSION}", "Accept": "application/json, text/plain, */*"}, timeout=httpx.Timeout(connect=2.0, read=2.0, write=2.0, pool=2.0), limits=httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=60.0), follow_redirects=True)
     return _http_client
 
 
@@ -55,17 +73,39 @@ def _percentile(values: list[float], q: float) -> float | None:
     return round(ordered[index], 1)
 
 
+class DailyAllowance:
+    """So many requests a day, spent evenly: a small store for bad moments that fills up again all day long."""
+
+    def __init__(self, per_day: int) -> None:
+        self.per_day = max(1, int(per_day))
+        self.size = max(1.0, min(20.0, self.per_day / 24.0))
+        self.left = self.size / 2.0
+        self._at = time.monotonic()
+
+    def wait_s(self, priority: int = ALERTS) -> float:
+        """Seconds until a caller of this importance may take one."""
+        now = time.monotonic()
+        self.left = min(self.size, self.left + (now - self._at) * self.per_day / 86400.0)
+        self._at = now
+        missing = min(self.size, 1.0 + self.size * _KEPT_BACK[priority]) - self.left
+        return missing * 86400.0 / self.per_day if missing > 1e-6 else 0.0
+
+
 class AircraftDataProvider(abc.ABC):
+    """One flight-data source and its gate. Whoever wants to ask books a turn first, and there is no way around it."""
+
     name = "base"
     is_unlimited = True
+    enabled = True
     _min_interval = 0.0
     failure_threshold = 3
     base_cooldown_s = 10.0
     max_cooldown_s = 120.0
-    auth_base_cooldown_s = 60.0
-    auth_extended_cooldown_s = 300.0
-    auth_max_cooldown_s = 1800.0
-    request_timeout_s = 1.7
+    outage_cooldown_s = 10.0
+    auth_base_cooldown_s = 600.0
+    auth_max_cooldown_s = 6 * 3600.0
+    request_timeout_s = 8.0
+    slowest_interval_s = 1.5
 
     def __init__(self) -> None:
         self.request_count = 0
@@ -80,8 +120,12 @@ class AircraftDataProvider(abc.ABC):
         self.last_aircraft_count = 0
         self.consecutive_failures = 0
         self.circuit_state = "closed"
+        self.allowance: DailyAllowance | None = None
         self._last_request_mono = 0.0
         self._cooldown_until_mono = 0.0
+        self._probe_until_mono = 0.0
+        self._unsent: object | None = None
+        self._line: list[tuple[int, int]] = []
         self._latencies_ms: deque[float] = deque(maxlen=64)
         self._recent_requests: deque[bool] = deque(maxlen=64)
         self._recent_position_stale: deque[bool] = deque(maxlen=512)
@@ -96,22 +140,49 @@ class AircraftDataProvider(abc.ABC):
             if now < self._cooldown_until_mono:
                 return False
             self.circuit_state = "half_open"
-        return True
+        # After trouble one question tries the way; the others wait for its answer.
+        return self.circuit_state != "half_open" or now >= self._probe_until_mono
 
-    def can_request_now(self) -> bool:
-        if not self._health_allows_request():
-            return False
-        if self._min_interval and self._last_request_mono:
-            return time.monotonic() - self._last_request_mono >= self._min_interval
-        return True
+    def can_request_now(self, priority: int = ALERTS) -> bool:
+        return self.time_until_ready_s(priority) <= 0.0
 
-    def time_until_ready_s(self) -> float:
-        """Return seconds until this provider can accept a request, or inf if circuit-open."""
-        if not self._health_allows_request():
+    def time_until_ready_s(self, priority: int = ALERTS) -> float:
+        """Seconds until this source may be asked, or inf while it is switched off, refusing or out of order."""
+        if not self.enabled or not self._health_allows_request():
             return math.inf
+        wait = 0.0
         if self._min_interval and self._last_request_mono:
-            return max(0.0, float(self._min_interval) - (time.monotonic() - self._last_request_mono))
-        return 0.0
+            wait = max(0.05 if self._unsent else 0.0, float(self._min_interval) - (time.monotonic() - self._last_request_mono))
+        return max(wait, self.allowance.wait_s(priority)) if self.allowance is not None else wait
+
+    def reserve(self, priority: int = ALERTS) -> bool:
+        """Book the next turn if it is free. Checking and booking are one step, so two callers never go at once."""
+        if not self.can_request_now(priority):
+            return False
+        if self.allowance is not None:
+            self.allowance.left -= 1.0
+        if self.circuit_state == "half_open":
+            self._probe_until_mono = time.monotonic() + self.request_timeout_s
+        self._record_request_started()
+        return True
+
+    async def take_turn(self, priority: int = ALERTS, max_wait_s: float = 2.0) -> bool:
+        """Stand in line for a turn: the most important caller goes first, then whoever came first. True: it is booked."""
+        ticket = (priority, next(_tickets))
+        heapq.heappush(self._line, ticket)
+        try:
+            waited = 0.0
+            while True:
+                if self._line[0] == ticket and self.reserve(priority):
+                    return True
+                pause = max(0.02, self.time_until_ready_s(priority) + 0.003)
+                if waited + pause > max_wait_s:
+                    return False
+                await asyncio.sleep(pause)
+                waited += pause
+        finally:
+            self._line.remove(ticket)
+            heapq.heapify(self._line)
 
     def _record_request_started(self) -> None:
         self.request_count += 1
@@ -126,6 +197,7 @@ class AircraftDataProvider(abc.ABC):
         self.consecutive_failures = 0
         self.circuit_state = "closed"
         self._cooldown_until_mono = 0.0
+        self._probe_until_mono = 0.0
         self._latencies_ms.append(latency_ms)
         self._recent_requests.append(True)
         for ac in aircraft:
@@ -148,20 +220,22 @@ class AircraftDataProvider(abc.ABC):
             self.malformed_response_count += 1
         if rate_limited:
             self.rate_limit_count += 1
+        self._probe_until_mono = 0.0
         should_open = rate_limited or auth_rejected or self.consecutive_failures >= self.failure_threshold
         if not should_open:
             return
+        # Refusals are answered with ever longer pauses. When the source just cannot be reached, a try
+        # every few seconds harms nobody and the picture is back as soon as the connection is.
         if auth_rejected:
-            if self.consecutive_failures <= 1:
-                cooldown = self.auth_base_cooldown_s
-            else:
-                cooldown = min(self.auth_max_cooldown_s, self.auth_extended_cooldown_s * (2 ** (self.consecutive_failures - 2)))
+            cap, base, times = self.auth_max_cooldown_s, self.auth_base_cooldown_s, self.consecutive_failures - 1
         else:
-            exponent = max(0, self.consecutive_failures - self.failure_threshold)
-            cooldown = min(self.max_cooldown_s, self.base_cooldown_s * (2**exponent))
+            cap = self.max_cooldown_s if rate_limited else self.outage_cooldown_s
+            base, times = self.base_cooldown_s, self.consecutive_failures - self.failure_threshold
+        cooldown = min(cap, base * 2 ** max(0, min(10, times)))
+        if rate_limited and 0.0 < self._min_interval < self.slowest_interval_s:
+            self._min_interval += 0.05  # requests can bunch up on the way, so what is allowed on paper may be too fast
         if retry_after_s is not None:
-            max_cap = self.auth_max_cooldown_s if auth_rejected else self.max_cooldown_s
-            cooldown = max(cooldown, min(max_cap, max(1.0, retry_after_s)))
+            cooldown = max(cooldown, min(max(cap, self.max_cooldown_s), max(1.0, retry_after_s)))
         self.circuit_state = "open"
         self._cooldown_until_mono = time.monotonic() + cooldown
 
@@ -175,45 +249,120 @@ class AircraftDataProvider(abc.ABC):
         return {"name": self.name, "is_unlimited": self.is_unlimited, "request_count": self.request_count, "error_count": self.error_count, "timeout_count": self.timeout_count, "rate_limit_count": self.rate_limit_count, "malformed_response_count": self.malformed_response_count, "last_request_time": self.last_request_time, "last_success_time": self.last_success_time, "last_error": self.last_error, "last_latency_ms": self.last_latency_ms, "latency_p50_ms": _percentile(list(self._latencies_ms), 0.50), "latency_p95_ms": _percentile(list(self._latencies_ms), 0.95), "last_aircraft_count": self.last_aircraft_count, "recent_requests": len(self._recent_requests), "recent_failures": recent_failures, "stale_position_rate": round(stale_rate, 4) if stale_rate is not None else None, "unknown_freshness_count": self.unknown_freshness_count, "consecutive_failures": self.consecutive_failures, "circuit_state": self.circuit_state, "cooldown_remaining_s": round(self.cooldown_remaining_s, 1), "can_request_now": self.can_request_now()}
 
 
+async def _parsed(parse: Callable[[Any], list[NormalizedAircraft]], response: httpx.Response, complaint: str) -> list[NormalizedAircraft]:
+    """Read an answer. A busy region has a thousand aircraft, too much to work through on the event loop."""
+
+    def read() -> list[NormalizedAircraft]:
+        try:
+            data = response.json()
+        except Exception as exc:
+            raise MalformedProviderResponse(f"invalid {complaint}JSON") from exc
+        if not isinstance(data, dict):
+            raise MalformedProviderResponse(f"{complaint}JSON root is not an object")
+        return parse(data)
+
+    return await asyncio.to_thread(read) if len(response.content) > _PARSE_IN_THREAD_BYTES else read()
+
+
 class _V2Provider(AircraftDataProvider):
     base_url_setting = ""
     path_style = "point"
 
-    async def get_aircraft_in_area(self, latitude: float, longitude: float, radius_nm: int = 250) -> list[NormalizedAircraft]:
-        client = await get_http_client()
-        base = str(getattr(settings, self.base_url_setting)).rstrip("/")
-        url = f"{base}/lat/{latitude}/lon/{longitude}/dist/{radius_nm}" if self.path_style == "latlon" else f"{base}/point/{latitude}/{longitude}/{radius_nm}"
-        resp = await client.get(url, timeout=self.request_timeout_s)
-        if self.name == "adsb.fi" and resp.status_code == 404:
-            resp = await client.get(f"https://opendata.adsb.fi/api/v3/lat/{latitude}/lon/{longitude}/dist/{radius_nm}", timeout=self.request_timeout_s)
-        if resp.status_code == 429:
-            raise ProviderRateLimited(_retry_after_seconds(resp))
-        resp.raise_for_status()
+    def _base_url(self) -> str:
+        return str(getattr(settings, self.base_url_setting)).rstrip("/")
+
+    def _headers(self) -> dict[str, str]:
+        return {}
+
+    async def fetch(self, url: str, timeout_s: float) -> httpx.Response:
+        """Send one request whose turn has been booked.
+
+        A source counts requests when they arrive. Connecting or a busy server can delay one, so the pause runs
+        from the moment it is really sent, and until then nobody else gets a turn.
+        """
+        this_one = self._unsent = object()
+
+        async def on_the_wire(event: str, _info: Any) -> None:
+            if event.endswith("send_request_headers.started") and self._unsent is this_one:
+                self._unsent, self._last_request_mono = None, time.monotonic()
+
         try:
-            data = resp.json()
-        except Exception as exc:
-            raise MalformedProviderResponse("invalid JSON") from exc
-        if not isinstance(data, dict):
-            raise MalformedProviderResponse("JSON root is not an object")
-        return parse_adsb_response(data, source=self.name)
+            client = await get_http_client()
+            return await client.get(url, headers=self._headers(), timeout=timeout_s, extensions={"trace": on_the_wire})
+        finally:
+            if self._unsent is this_one:
+                self._unsent = None
+
+    async def _get(self, path: str) -> list[NormalizedAircraft]:
+        response = await self.fetch(f"{self._base_url()}/{path}", self.request_timeout_s)
+        if response.status_code == 429:
+            raise ProviderRateLimited(_retry_after_seconds(response))
+        response.raise_for_status()
+        return await _parsed(lambda data: parse_adsb_response(data, source=self.name), response, "")
+
+    async def get_aircraft_in_area(self, latitude: float, longitude: float, radius_nm: int = 250) -> list[NormalizedAircraft]:
+        style = "lat/{}/lon/{}/dist/{}" if self.path_style == "latlon" else "point/{}/{}/{}"
+        return await self._get(style.format(latitude, longitude, radius_nm))
 
 
 class ADSBLolProvider(_V2Provider):
+    """Without a key adsb.lol takes 500 requests a day from one address: a small backup, not a second source."""
+
     name = "adsb.lol"
     base_url_setting = "adsb_lol_base_url"
+    _min_interval = 1.1
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._key = os.getenv("ADSB_LOL_API_KEY", "").strip()
+        self.allowance = DailyAllowance(int(os.getenv("ADSB_LOL_REQUESTS_PER_DAY", "").strip() or 500))
+
+    def _headers(self) -> dict[str, str]:
+        return {"api-auth": self._key} if self._key else {}
 
 
 class ADSBFiProvider(_V2Provider):
+    """The main source. adsb.fi takes one request a second from one address, whatever it is for."""
+
     name = "adsb.fi"
     base_url_setting = "adsb_fi_base_url"
     path_style = "latlon"
-    _min_interval = 2.0
+    base_cooldown_s = 5.0
+    auth_base_cooldown_s = 60.0
+    auth_max_cooldown_s = 1800.0
+    _min_interval = 1.1
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._newer_address = False
+
+    def _base_url(self) -> str:
+        base = super()._base_url()
+        return base.replace("/api/v2", "/api/v3") if self._newer_address else base
+
+    async def get_aircraft_in_area(self, latitude: float, longitude: float, radius_nm: int = 250) -> list[NormalizedAircraft]:
+        try:
+            return await super().get_aircraft_in_area(latitude, longitude, radius_nm)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:  # moved: the next question goes to the other address
+                self._newer_address = not self._newer_address
+            raise
+
+    async def get_flights(self, callsigns: list[str]) -> list[NormalizedAircraft]:
+        """Where are these flights? One question covers many, anywhere in the world."""
+        return await self._get(f"callsign/{','.join(callsigns)}")
 
 
 class AirplanesLiveProvider(_V2Provider):
+    """Off unless the owner switches it on: it refuses servers like ours, and its terms ask for users of 18 and over."""
+
     name = "airplanes.live"
     base_url_setting = "airplanes_live_base_url"
     _min_interval = 2.0
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.enabled = _switched_on("AIRPLANES_LIVE_ENABLED")
 
 
 class ADSBOneProvider(_V2Provider):
@@ -239,8 +388,8 @@ class LocalADSBProvider(AircraftDataProvider):
     def configured(self) -> bool:
         return bool(str(settings.local_adsb_url or "").strip())
 
-    def can_request_now(self) -> bool:
-        return self.configured and super().can_request_now()
+    def time_until_ready_s(self, priority: int = ALERTS) -> float:
+        return super().time_until_ready_s(priority) if self.configured else math.inf
 
     def _candidate_urls(self) -> list[str]:
         configured = str(settings.local_adsb_url or "").strip().rstrip("/")
@@ -269,14 +418,8 @@ class LocalADSBProvider(AircraftDataProvider):
             if resp.status_code == 429:
                 raise ProviderRateLimited(_retry_after_seconds(resp))
             resp.raise_for_status()
-            try:
-                data = resp.json()
-            except Exception as exc:
-                raise MalformedProviderResponse("invalid local receiver JSON") from exc
-            if not isinstance(data, dict):
-                raise MalformedProviderResponse("local receiver JSON root is not an object")
+            observations = await _parsed(lambda data: parse_local_receiver_response(data, source=self.name), resp, "local receiver ")
             self._resolved_url = url
-            observations = parse_local_receiver_response(data, source=self.name)
             radius_km = max(0.0, float(radius_nm)) * 1.852
             return [
                 ac
@@ -322,53 +465,61 @@ def opensky_bounding_boxes(latitude: float, longitude: float, radius_nm: int | f
     return [{"lamin": lamin, "lamax": lamax, "lomin": left + 360.0, "lomax": 180.0}, {"lamin": lamin, "lamax": lamax, "lomin": -180.0, "lomax": right}]
 
 
+def opensky_credits(box: dict[str, float]) -> int:
+    """What OpenSky charges for one question, by its size in square degrees. The whole world costs four."""
+    if not box:
+        return 4
+    size = (box["lamax"] - box["lamin"]) * (box["lomax"] - box["lomin"])
+    return 1 if size <= 25.0 else 2 if size <= 100.0 else 3 if size <= 400.0 else 4
+
+
 class OpenSkyProvider(AircraftDataProvider):
     name = "opensky"
     is_unlimited = False
     _min_interval = 5.0
     base_cooldown_s = 20.0
     max_cooldown_s = 180.0
+    request_timeout_s = 20.0
 
-    def can_request_now(self) -> bool:
+    def time_until_ready_s(self, priority: int = ALERTS) -> float:
         if opensky_key_manager.all_exhausted or not opensky_key_manager.has_keys:
-            return False
-        return super().can_request_now()
+            return math.inf
+        return super().time_until_ready_s(priority)
 
-    async def _request_box(self, client: httpx.AsyncClient, url: str, params: dict[str, float], token: str) -> dict[str, Any]:
+    async def _request_box(self, client: httpx.AsyncClient, url: str, params: dict[str, float], token: str) -> list[NormalizedAircraft]:
         resp = await client.get(url, params=params, headers={"Authorization": f"Bearer {token}"}, timeout=self.request_timeout_s)
         if resp.status_code == 401:
-            new_token = await opensky_key_manager.refresh_current_token()
+            new_token = await opensky_key_manager.refresh_current_token(token)
             if not new_token:
                 raise httpx.HTTPStatusError("OpenSky token refresh failed", request=resp.request, response=resp)
-            resp = await client.get(url, params=params, headers={"Authorization": f"Bearer {new_token}"}, timeout=self.request_timeout_s)
+            token = new_token
+            resp = await client.get(url, params=params, headers={"Authorization": f"Bearer {token}"}, timeout=self.request_timeout_s)
         if resp.status_code == 429:
-            opensky_key_manager.mark_rate_limited()
+            opensky_key_manager.mark_rate_limited(token)
             raise ProviderRateLimited(_retry_after_seconds(resp))
         resp.raise_for_status()
-        try:
-            payload = resp.json()
-        except Exception as exc:
-            raise MalformedProviderResponse("invalid OpenSky JSON") from exc
-        if not isinstance(payload, dict):
-            raise MalformedProviderResponse("OpenSky JSON root is not an object")
-        return payload
+        opensky_key_manager.record_request(token, opensky_credits(params))
+        return await _parsed(self._parse, resp, "OpenSky ")
 
-    async def get_aircraft_in_area(self, latitude: float, longitude: float, radius_nm: int = 250) -> list[NormalizedAircraft]:
+    async def _ask_boxes(self, boxes: list[dict[str, float]]) -> list[NormalizedAircraft]:
         token = await opensky_key_manager.get_bearer_token()
         if token is None:
-            return []
+            raise ConnectionError("no OpenSky token")
         client = await get_http_client()
         url = f"{settings.opensky_base_url}/states/all"
-        payloads = await asyncio.gather(*(self._request_box(client, url, bbox, token) for bbox in opensky_bounding_boxes(latitude, longitude, radius_nm)))
-        for _ in payloads:
-            opensky_key_manager.record_request()
-        merged: dict[str, NormalizedAircraft] = {}
-        for payload in payloads:
-            for ac in self._parse(payload):
-                current = merged.get(ac.icao24)
+        newest: dict[str, NormalizedAircraft] = {}
+        for rows in await asyncio.gather(*(self._request_box(client, url, box, token) for box in boxes)):
+            for ac in rows:
+                current = newest.get(ac.icao24)
                 if current is None or _effective_age(ac) < _effective_age(current):
-                    merged[ac.icao24] = ac
-        return list(merged.values())
+                    newest[ac.icao24] = ac
+        return list(newest.values())
+
+    async def get_aircraft_in_area(self, latitude: float, longitude: float, radius_nm: int = 250) -> list[NormalizedAircraft]:
+        return await self._ask_boxes(opensky_bounding_boxes(latitude, longitude, radius_nm))
+
+    async def get_world(self) -> list[NormalizedAircraft]:
+        return await self._ask_boxes([{}])
 
     @staticmethod
     def _parse(data: dict[str, Any]) -> list[NormalizedAircraft]:
@@ -406,6 +557,8 @@ class ProviderManager:
         self._all_providers: list[AircraftDataProvider] = [self.local, *self._public_providers]
         self._provider_by_name = {p.name: p for p in [*self._all_providers, self.opensky]}
         self._type_cache: dict[str, tuple[str, str]] = {}
+        self._regions: dict[tuple[float, float, int], tuple[float, asyncio.Task]] = {}
+        self.shared_picture: Callable[..., list[NormalizedAircraft] | None] | None = None  # what the alert loop knows, see lookout.py
 
     def get_providers_by_names(self, names: list[str] | None = None) -> list[AircraftDataProvider]:
         if names is None:
@@ -417,50 +570,74 @@ class ProviderManager:
                 providers.insert(0, self.local)
         return providers
 
-    async def query_providers(self, latitude: float, longitude: float, radius_nm: int = 250, provider_names: list[str] | None = None) -> tuple[list[NormalizedAircraft], dict[str, list[NormalizedAircraft]]]:
-        providers = self.get_providers_by_names(provider_names)
-        runnable = [p for p in providers if p.can_request_now()]
-        if not runnable:
-            logger.warning("adsb_no_provider_available requested=%s", ",".join(provider_names or ["default"]))
-            return [], {}
-        results = await asyncio.gather(*(self._safe_query(p, latitude, longitude, radius_nm) for p in runnable))
-        by_provider = {p.name: result for p, result in zip(runnable, results)}
-        merged = self._merge_results(by_provider)
-        position_sources: dict[str, int] = {}
-        for ac in merged:
-            source = str(ac.field_provenance.get("latitude") or ac.source or "unknown")
-            position_sources[source] = position_sources.get(source, 0) + 1
-        logger.info("adsb_source_selection raw=%d providers=%s merged=%d position_sources=%s", sum(len(v) for v in by_provider.values()), ",".join(by_provider) or "none", len(merged), position_sources)
-        return merged, by_provider
+    async def query_providers(self, latitude: float, longitude: float, radius_nm: int = 250, provider_names: list[str] | None = None, *, priority: int = PAGES) -> tuple[list[NormalizedAircraft], dict[str, list[NormalizedAircraft]]]:
+        """One merged picture of a region, for pages and tools. ``([], {})`` means that nobody answered."""
+        if provider_names is not None:
+            answers = await self._ask_each(self.get_providers_by_names(provider_names), latitude, longitude, radius_nm, priority)
+            return self._merge_results(answers), answers
+        shared = self.shared_picture(latitude, longitude, radius_nm) if self.shared_picture is not None else None
+        if shared is not None:
+            return shared, {"shared": shared}
+        # Several people look at the same city at the same moment. They share one question, and it runs to
+        # its end even when the page that asked first has been closed.
+        key = (round(float(latitude), 1), round(float(longitude), 1), int(radius_nm))
+        known = self._regions.get(key)
+        if known is None or known[0] <= time.monotonic():
+            task = asyncio.create_task(self._ask_region(latitude, longitude, radius_nm, priority), name="region-picture")
+            known = self._regions[key] = (time.monotonic() + REGION_SHARED_S, task)
+            while len(self._regions) > 256:
+                del self._regions[next(iter(self._regions))]
+        merged, answers = await asyncio.shield(known[1])
+        if not answers:
+            self._regions.pop(key, None)
+        return list(merged), dict(answers)
 
-    async def _safe_query(self, provider: AircraftDataProvider, latitude: float, longitude: float, radius_nm: int) -> list[NormalizedAircraft]:
-        max_timeout = max(0.25, min(float(provider.request_timeout_s), max(0.5, min(float(settings.poll_interval_seconds) - 1.0, 4.0))))
-        provider._record_request_started(); started = time.monotonic()
+    async def _ask_region(self, latitude: float, longitude: float, radius_nm: int, priority: int) -> tuple[list[NormalizedAircraft], dict[str, list[NormalizedAircraft]]]:
+        answers = await self._ask_each([self.local], latitude, longitude, radius_nm, priority)
+        for provider in (self.adsb_fi, self.adsb_lol, self.adsb_one, self.airplanes_live, self.opensky):
+            answer = await self._ask_each([provider], latitude, longitude, radius_nm, priority)
+            if answer:
+                answers.update(answer)
+                break
+        if not answers:
+            logger.warning("adsb_no_provider_available requested=default")
+        return self._merge_results(answers), answers
+
+    async def _ask_each(self, providers: list[AircraftDataProvider], latitude: float, longitude: float, radius_nm: int, priority: int) -> dict[str, list[NormalizedAircraft]]:
+        async def ask(provider: AircraftDataProvider) -> list[NormalizedAircraft] | None:
+            if not await provider.take_turn(priority, TURN_WAIT_S):
+                return None
+            return await self._safe_query(provider, latitude, longitude, radius_nm)
+
+        rows = await asyncio.gather(*(ask(provider) for provider in providers))
+        return {provider.name: row for provider, row in zip(providers, rows) if row is not None}
+
+    async def _safe_query(self, provider: AircraftDataProvider, latitude: float, longitude: float, radius_nm: int) -> list[NormalizedAircraft] | None:
+        return await self.answer(provider, provider.get_aircraft_in_area(latitude, longitude, radius_nm))
+
+    async def answer(self, provider: AircraftDataProvider, question: Awaitable[list[NormalizedAircraft]]) -> list[NormalizedAircraft] | None:
+        """Wait for the answer to one question and keep the books of its source. None: there was no answer."""
+        started = time.monotonic()
         try:
-            result = await asyncio.wait_for(provider.get_aircraft_in_area(latitude, longitude, radius_nm), timeout=max_timeout)
+            result = await asyncio.wait_for(question, timeout=provider.request_timeout_s)
+            provider.record_success((time.monotonic() - started) * 1000.0, result)
+            return result
         except asyncio.TimeoutError:
-            provider.record_failure(f"Timeout (>{max_timeout:.1f}s)", timeout=True); return []
+            provider.record_failure(f"Timeout (>{provider.request_timeout_s:.1f}s)", timeout=True)
         except ProviderRateLimited as exc:
             provider.record_failure("Rate limited", rate_limited=True, retry_after_s=exc.retry_after_s)
-            logger.warning("Provider %s rate limited: retry_after_s=%s cooldown_s=%.1f", provider.name, exc.retry_after_s, provider.cooldown_remaining_s)
-            return []
         except MalformedProviderResponse as exc:
-            provider.record_failure(str(exc), malformed=True); return []
+            provider.record_failure(str(exc), malformed=True)
         except httpx.HTTPStatusError as exc:
             status_code = exc.response.status_code
             provider.record_failure(f"HTTP {status_code}", auth_rejected=status_code in (401, 403))
-            logger.warning(
-                "Provider %s HTTP %d: circuit=%s cooldown_s=%.1f",
-                provider.name,
-                status_code,
-                provider.circuit_state,
-                provider.cooldown_remaining_s,
-            )
-            return []
         except Exception as exc:
-            provider.record_failure(type(exc).__name__); logger.warning("Provider %s failed: %s", provider.name, type(exc).__name__); return []
-        provider.record_success((time.monotonic() - started) * 1000.0, result)
-        return result
+            provider.record_failure(type(exc).__name__)
+        logger.warning(
+            "adsb_source_failed source=%s reason=%s failures=%d circuit=%s pause_s=%.1f",
+            provider.name, provider.last_error, provider.consecutive_failures, provider.circuit_state, provider.cooldown_remaining_s,
+        )
+        return None
 
     def _provider_rank(self, ac: NormalizedAircraft) -> tuple[Any, ...]:
         age = _effective_age(ac)
@@ -594,7 +771,7 @@ def _parse_readsb_records(records: list[Any], *, reference_time: float, received
             vertical_fpm = raw.get("baro_rate") if raw.get("baro_rate") is not None else raw.get("geom_rate")
             aircraft_type = str(raw.get("t") or "").strip().upper()
             values = {"callsign": raw.get("flight"), "latitude": latitude, "longitude": longitude, "altitude": raw_alt_baro, "on_ground": on_ground, "velocity": raw.get("gs"), "heading": raw.get("track"), "vertical_rate_mps": vertical_fpm, "aircraft_type": aircraft_type, "registration": raw.get("r"), "operator": raw.get("ownOp")}
-            out.append(NormalizedAircraft(icao24=str(raw.get("hex") or "").lower().strip(), callsign=str(raw.get("flight") or "").strip(), origin_country="", latitude=latitude, longitude=longitude, altitude=alt_baro_m, on_ground=on_ground, velocity=_knots_to_ms(raw.get("gs")), heading=_number(raw.get("track")), turn_rate=_number(raw.get("track_rate")) or 0.0, vertical_rate_mps=_fpm_to_mps(vertical_fpm), position_age_s=age, source_freshness_s=age, data_quality=_quality(age, raw.get("gs"), raw.get("track")), aircraft_type=aircraft_type, registration=str(raw.get("r") or "").strip().upper()[:16], operator=str(raw.get("ownOp") or "").strip()[:80], timestamp=observed_at, observed_at=observed_at, received_at=received_at, source=source, field_provenance=_provenance_for_values(source, values), source_candidates=[source]))
+            out.append(NormalizedAircraft(icao24=str(raw.get("hex") or "").lower().strip(), callsign=str(raw.get("flight") or "").strip(), origin_country="", latitude=latitude, longitude=longitude, altitude=alt_baro_m, on_ground=on_ground, velocity=_knots_to_ms(raw.get("gs")), heading=_number(raw.get("track")), turn_rate=_number(raw.get("track_rate")) or 0.0, vertical_rate_mps=_fpm_to_mps(vertical_fpm), position_age_s=age, source_freshness_s=age, data_quality=_quality(age, raw.get("gs"), raw.get("track")), aircraft_type=aircraft_type, registration=str(raw.get("r") or "").strip().upper()[:16], operator=str(raw.get("ownOp") or "").strip()[:80], built_year=parse_built_year(raw.get("year")), timestamp=observed_at, observed_at=observed_at, received_at=received_at, source=source, field_provenance=_provenance_for_values(source, values), source_candidates=[source]))
         except Exception:
             logger.debug("Skipping malformed aircraft record: %s", raw)
     return out

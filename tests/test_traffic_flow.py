@@ -12,6 +12,7 @@ import pytest
 
 from app.intelligence import estimated_path, flight_positions as positions_module, next60_engine_v61 as engine
 from app.intelligence.flight_positions import FlightPosition, FlightPositions
+from app.intelligence.next60_clock import LocalClock
 from app.intelligence.route_point_index import RoutePointIndex
 from app.intelligence.traffic_flow import LiveFlow, forecast
 from app.intelligence.trajectory import KNOTS_TO_KM_S, HistorySample, haversine_km, predict_trajectory, project_point
@@ -136,6 +137,9 @@ def test_new_positions_are_added_without_reading_everything_again(tmp_path):
     assert (grown.tracks, round(grown.eta_s), round(grown.closest_km, 2)) == (fresh.tracks, round(fresh.eta_s), round(fresh.closest_km, 2))
 
 
+CLOCK = LocalClock(51.4706, -0.4619, NOW, 28)
+
+
 def _doc(callsign="ABC1", in_s=1200.0, **more):
     at = datetime.fromtimestamp(NOW + in_s, timezone.utc)
     return {"callsign": callsign, "predicted_cpa_at": at, "window_start": at, "window_end": at, "prediction_horizon_s": in_s, "predicted_closest_km": 3.0, "source_detail": "Usual time", **more}
@@ -143,7 +147,7 @@ def _doc(callsign="ABC1", in_s=1200.0, **more):
 
 def test_the_usual_time_is_the_middle_of_four_weeks():
     archive = {"ABC1": [{"at": NOW - 86400.0 * d + s, "km": 3.0} for d, s in enumerate((1800, 1860, 1750, 1810, 9000), start=1)]}
-    (doc,) = engine.usual_time_docs([_doc()], archive, now=datetime.fromtimestamp(NOW, timezone.utc))
+    (doc,) = engine.settle_times([_doc()], archive, now=datetime.fromtimestamp(NOW, timezone.utc), clock=CLOCK)
     assert doc["prediction_horizon_s"] == pytest.approx(1810.0, abs=10.0)
     assert doc["window_start"] < doc["predicted_cpa_at"] < doc["window_end"]
 
@@ -151,9 +155,9 @@ def test_the_usual_time_is_the_middle_of_four_weeks():
 def test_a_flight_that_should_be_on_the_radar_by_now_is_late():
     now = datetime.fromtimestamp(NOW, timezone.utc)
     archive = {"ABC1": [{"at": NOW - 86400.0 * d + s, "km": 3.0} for d, s in enumerate((120, 150, 180, 1500, 1560), start=1)]}
-    (doc,) = engine.usual_time_docs([_doc(in_s=150.0, usual_lead_s=600.0)], archive, now=now)
+    (doc,) = engine.settle_times([_doc(in_s=150.0, usual_lead_s=600.0)], archive, now=now, clock=CLOCK)
     assert 1490.0 <= doc["prediction_horizon_s"] <= 1570.0
-    (doc,) = engine.usual_time_docs([_doc(in_s=150.0, usual_lead_s=600.0)], {}, now=now)
+    (doc,) = engine.settle_times([_doc(in_s=150.0, usual_lead_s=600.0)], {}, now=now, clock=CLOCK)
     assert doc["prediction_horizon_s"] == 600.0
 
 
@@ -161,10 +165,11 @@ def test_a_flight_that_should_be_on_the_radar_by_now_is_late():
 def test_a_flight_far_away_gets_the_time_it_needs(place):
     lat, lon = project_point(*place, 600.0, 300.0)
     far = FlightPosition("ABC1", "abc123", "A321", lat, lon, 11000.0, 450.0, 120.0)
-    (doc,) = engine.reconcile_schedule_with_live([_doc()], [far], observer_lat=place[0], observer_lon=place[1], turned_away=set())
+    here, now = engine.Place(*place, 15.0), datetime.fromtimestamp(NOW, timezone.utc)
+    doc = engine._where_it_is_now(here, _doc(), far, now)
     assert doc["prediction_horizon_s"] == pytest.approx(60.0 + 597.0 / (450.0 * KNOTS_TO_KM_S), rel=0.01)
     leaving = FlightPosition("ABC1", "abc123", "A321", lat, lon, 11000.0, 450.0, 300.0)
-    assert engine.reconcile_schedule_with_live([_doc()], [leaving], observer_lat=place[0], observer_lon=place[1], turned_away=set()) == []
+    assert engine._where_it_is_now(here, _doc(), leaving, now) is None
 
 
 def _turns(monkeypatch, allowed=True):
@@ -172,6 +177,7 @@ def _turns(monkeypatch, allowed=True):
         return allowed
 
     monkeypatch.setattr(positions_module, "_take_turn", take)
+    monkeypatch.setattr(positions_module, "_tell_the_others", lambda: None)
 
 
 @pytest.mark.asyncio

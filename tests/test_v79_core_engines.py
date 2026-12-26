@@ -354,7 +354,6 @@ def test_public_api_v1_generous_rate_limits_and_endpoints(tmp_path: Path, monkey
             """,
             (now,),
         )
-    monkeypatch.setattr("app.v7.public_api_v1.v7_db", db)
     monkeypatch.setattr("app.v7.node_routes.v7_db", db)
 
     test_limiter = PublicIPRateLimiter(per_minute=3, per_day=10)
@@ -382,9 +381,14 @@ def test_public_api_v1_generous_rate_limits_and_endpoints(tmp_path: Path, monkey
     assert r4.status_code == 429
     assert "Retry-After" in r4.headers
 
-    # Different IP is unaffected
+    # Different IP is unaffected. What is known about an aircraft comes from the public register, not from a user's pass.
+    async def register(url, _allowance):
+        return {"ICAOTypeCode": "A388", "Registration": "TC-XYZ"} if url.endswith("/4ba999") else {}
+
+    monkeypatch.setattr("app.v7.public_api_v1._ask_register", register)
     r_other = client.get("/api/v1/aircraft/4BA999", headers={"CF-Connecting-IP": "203.0.113.11"})
     assert r_other.status_code == 200
     assert r_other.json()["aircraft_type"] == "A388"
+    assert "THY999" not in r_other.text
 
     public_rate_limiter.reset()

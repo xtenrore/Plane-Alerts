@@ -24,13 +24,13 @@ export function Overview({ onOpen, goProfiles, notReady }: { onOpen: (p: PlaneSe
   const refresh = async () => { setSpin(true); await Promise.all([hour.reload(), passes.reload()]); setSpin(false); };
   return (
     <>
-      <PageHead title={next ? <>{next.r.callsign} in {eta((next.at - now) / 1000)}.</> : hour.loading ? "Checking your sky." : prof ? "Quiet sky." : "Where should we look?"}
+      <PageHead title={next ? <>{next.r.callsign} in {eta((next.at - now) / 1000)}.</> : hour.loading ? "Checking your sky." : !hour.data ? "Your sky did not load." : !prof ? "Where should we look?" : hour.data.incomplete ? "Nothing followed right now." : "Quiet sky."}
         actions={<Button size="sm" onClick={() => void refresh()} busy={spin}>{spin ? null : <RefreshCw aria-hidden />}Refresh</Button>}>
-        {next ? <>{typeName(next.r.aircraft_type) || next.r.aircraft_type || "Type not known"}, passing {km(next.r.closest_km)} from {prof?.name || "you"}{next.r.altitude_ft ? ` at ${feet(next.r.altitude_ft)}` : ""}.</> : prof ? <>Nothing is expected near {prof.name} in the next hour. This page checks again every 30 seconds.</> : hour.loading ? null : "Add a place and we will list what is about to cross it."}
+        {next ? <>{typeName(next.r.aircraft_type) || next.r.aircraft_type || "Type not known"}, passing {km(next.r.closest_km)} from {prof?.name || "you"}{next.r.altitude_ft ? ` at ${feet(next.r.altitude_ft)}` : ""}.</> : !hour.data ? null : prof ? hour.data.incomplete ? null : <>Nothing is expected near {prof.name} in the next hour. This page checks again every 30 seconds.</> : "Add a place and we will list what is about to cross it."}
       </PageHead>
       {notReady}
-      {hour.error ? <Note tone="bad">{hour.error} {hour.data ? "Showing the last list we got." : ""}</Note> : null}
-      {hour.loading ? <Skeleton rows={1} height={320} /> : !prof ? <Empty title="No active profile" action={<Button variant="sign" onClick={goProfiles}>Create a profile</Button>}>A profile is a place, a radius and the aircraft you want to hear about.</Empty> : <>
+      {hour.error ? <Note tone="warn">{hour.error}{hour.data ? " This is the last list we got." : ""}</Note> : hour.data?.incomplete ? <Note tone="warn">The forecast is not ready. For now you only see aircraft that your alerts already follow.</Note> : null}
+      {hour.loading ? <Skeleton rows={1} height={320} /> : !hour.data ? null : !prof ? <Empty title="No active profile" action={<Button variant="sign" onClick={goProfiles}>Create a profile</Button>}>A profile is a place, a radius and the aircraft you want to hear about.</Empty> : <>
         <HourChart items={rows.map((x) => ({ key: x.r.id, callsign: x.r.callsign, type: x.r.aircraft_type, category: x.r.category, at: x.at, closest: x.r.closest_km, confidence: x.r.confidence }))} radius={prof.radius_km} onPick={(k) => { const h = rows.find((x) => x.r.id === k); if (h) onOpen(seedOf(h.r)); }} />
         <div className="list-h"><h2>Coming up</h2><Segmented label="Time window" value={win} onChange={setWin} options={[{ id: "15", label: "15 min", count: count(15) }, { id: "30", label: "30 min", count: count(30) }, { id: "60", label: "60 min", count: count(60) }]} /></div>
         {shown.length ? <ul className="flights">{shown.map(({ r, at }) => <li key={r.id}><button type="button" onClick={() => onOpen(seedOf(r))}>
@@ -43,8 +43,8 @@ export function Overview({ onOpen, goProfiles, notReady }: { onOpen: (p: PlaneSe
         </button></li>)}</ul> : <Empty title={`Nothing in the next ${win} minutes`}>{rows.length ? `${plural(rows.length, "aircraft", "aircraft")} later in the hour.` : "The list fills in as flights come within reach."}</Empty>}
       </>}
       <div className="list-h"><h2>{full ? "Passes recorded" : "Just passed"}</h2><Segmented label="Pass history" value={full ? "all" : "now"} onChange={(v) => setFull(v === "all")} options={[{ id: "now", label: "Last 20 min" }, { id: "all", label: "History" }]} /></div>
-      {passes.error ? <Note tone="bad">{passes.error}</Note> : null}
-      {passes.loading ? <Skeleton rows={3} /> : seen.length ? <ul className="flights past">{seen.map((p) => <li key={p.id}><button type="button" onClick={() => onOpen(seedOfPass(p))}>
+      {passes.error && passes.error !== hour.error ? <Note tone="warn">{passes.error}</Note> : null}
+      {passes.loading ? <Skeleton rows={3} /> : !passes.data ? null : seen.length ? <ul className="flights past">{seen.map((p) => <li key={p.id}><button type="button" onClick={() => onOpen(seedOfPass(p))}>
         <PlaneGlyph type={p.aircraft_type} category={p.category} size={32} />
         <span className="fl-id"><b className="mono">{p.callsign || p.icao_hex.toUpperCase()}</b><span>{typeName(p.aircraft_type) || p.aircraft_type || p.category}</span></span>
         <span className="fl-n"><b className="num">{clock(p.spotted_at_utc)}</b><span>{ago(p.spotted_at_utc)}</span></span>

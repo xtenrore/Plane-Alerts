@@ -2,6 +2,15 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v8.8.0 — Ready for Many Users
+
+- **Security fixes. Please update soon.**
+- **Alerts That Do Not Wait (`app/worker/lookout.py`, `app/worker/v36.py`, `app/worker/alert_delivery.py`):** Flight data is fetched in the background, every person is matched separately, and failed messages are tried again until the aircraft has passed. With 100 users in 30 places the slowest rounds fall from 62 s to 0.3 s.
+- **Next 60 Lists Fewer Flights That Do Not Come (`app/intelligence/next60_likelihood.py`, `app/intelligence/next60_engine_v61.py`):** 68% of the listed flights came on recorded traffic, 64% before, and a forecast takes a third of the time.
+- **iPad Windows, Late Notifications and Written Rules (`frontend/`, `app/v7/ai_profile_builder.py`):** Windows show all of their text in Safari 18, a notification opened late no longer counts down from the start, and "Describe it in words" can change a saved profile.
+- **Accounts, Storage and Memory (`app/v7/`, `app/storage_space.py`, `app/spare_memory.py`):** Emails for codes come first, saving goes on after a full disk, and memory has limits.
+- **Safer Updates (`scripts/community_installer_v55.py`, `docker-compose.yml`):** The updater survives power cuts and goes back without internet. Docker users: save the accounts first, see the notes. Details: `docs/releases/v8.8.0.md`.
+
 ## v8.7.0 — New Web Interface, Forecasts from Recorded Traffic & Estimated Paths
 
 - **New Web Interface (`frontend/`, `app/v7/static_dist/`):** New landing page, sign-in, three-step setup, dashboard, admin and live API page (`/developers`) in black and white with light and dark mode, and a new logo.

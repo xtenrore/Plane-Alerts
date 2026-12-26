@@ -386,38 +386,32 @@ def compute_priority_score(
     return final_score, band, label, reasons
 
 
-def _iter_disk_events(base: Path, *, max_files: int = 400) -> Iterable[dict[str, Any]]:
-    raw_root = base / "raw"
-    if not raw_root.exists():
-        return
-    files = sorted(
-        [*raw_root.rglob("*.json"), *raw_root.rglob("*.ndjson")],
-        key=lambda p: p.stat().st_mtime if p.exists() else 0.0,
-        reverse=True,
-    )[:max_files]
-    for path in files:
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
-            continue
-        if path.name.endswith(".ndjson"):
-            for line in text.splitlines():
-                s = line.strip()
-                if not s:
-                    continue
-                try:
-                    obj = json.loads(s)
-                    if isinstance(obj, dict):
-                        yield obj
-                except ValueError:
-                    continue
-        else:
+def _iter_disk_events(base: Path, *, max_files: int = 400, max_bytes: int = 64 * 1024 * 1024) -> Iterable[dict[str, Any]]:
+    """The newest evidence, what happened to alerts before routine samples, within a size the server can afford."""
+    found: list[tuple[bool, float, int, Path]] = []
+    for path in (base / "raw").rglob("*"):
+        if path.suffix in {".json", ".ndjson"} and not path.name.startswith("."):
             try:
-                obj = json.loads(text)
-                if isinstance(obj, dict):
-                    yield obj
+                st = path.stat()
+            except OSError:
+                continue
+            found.append((path.name.startswith("routine-"), -st.st_mtime, st.st_size, path))
+    for _routine, _age, size, path in sorted(found)[:max_files]:
+        max_bytes -= size
+        if max_bytes < 0:
+            return
+        try:
+            with path.open(encoding="utf-8") as handle:
+                rows = list(handle) if path.suffix == ".ndjson" else [handle.read()]
+        except (OSError, UnicodeDecodeError):
+            continue
+        for row in rows:
+            try:
+                obj = json.loads(row) if row.strip() else None
             except ValueError:
                 continue
+            if isinstance(obj, dict):
+                yield obj
 
 
 def build_triage_queue(

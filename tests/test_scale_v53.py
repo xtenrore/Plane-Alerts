@@ -10,6 +10,7 @@ from app.intelligence import trajectory as base
 from app.intelligence import trajectory_scale_v53 as scaled
 from app.version import PREDICTION_VERSION, VERSION
 from app.worker import scale_v53
+from app.worker.geo import haversine
 
 
 def _samples(now: float = 1_800_000_000.0, *, lat: float = 41.30, lon: float = 28.70):
@@ -105,7 +106,7 @@ def test_spatial_index_matches_bruteforce_candidate_truth():
         uid = user["user_id"]
         loc = user["location"]
         threshold = loc["radius_km"] + scale_v53.EXTRA_TRACKING_MARGIN_KM
-        brute = {ac.icao24 for ac in aircraft if scale_v53.haversine(loc["latitude"], loc["longitude"], ac.latitude, ac.longitude) <= threshold}
+        brute = {ac.icao24 for ac in aircraft if haversine(loc["latitude"], loc["longitude"], ac.latitude, ac.longitude) <= threshold}
         indexed = {ac.icao24 for ac in candidates[uid]}
         assert indexed == brute
     assert stats.capped_users == 0

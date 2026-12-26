@@ -34,7 +34,7 @@ export function PlaneInfo({ seed, onClose }: { seed: PlaneSeed | null; onClose: 
     }).catch(() => { /* the seed is enough */ });
     return () => { on = false; };
   }, [seed]);
-  const p = useMemo<PlaneSeed>(() => ({ ...more, ...clean(seed || {}) , links: { ...clean(seed?.links || {}), ...clean(more.links || {}) } }), [seed, more]);
+  const p = useMemo<PlaneSeed>(() => ({ ...more, ...clean(seed || {}), at: more.at ?? seed?.at, links: { ...clean(seed?.links || {}), ...clean(more.links || {}) } }), [seed, more]);
   // Light and weather for the moment of the pass. An estimate that moves by a few seconds does not ask again.
   const moment = p.at ?? (p.spotted_at_utc ? Date.parse(p.spotted_at_utc) : 0), minute = seed && moment ? Math.round(moment / 60_000) : 0;
   useEffect(() => { setSky(null); setAsk(null); }, [seed]);

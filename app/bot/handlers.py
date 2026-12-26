@@ -23,12 +23,12 @@ from telegram.ext import (
     filters,
 )
 
+from app.alert_profiles import change_active_config
 from app.aircraft.categories import (
     CATEGORY_ORDER,
     get_all_types_for_categories,
     validate_icao_code,
 )
-from app.aircraft.learner import provider_learner
 from app.bot.feedback import handle_feedback_callback, handle_feedback_note_text
 from app.bot.keyboards import (
     CB_ACCEPT_TERMS,
@@ -492,8 +492,8 @@ async def _on_setup_done(update: Update, user_id: int) -> None:
 
     if not selected_cats and not custom:
         query = update.callback_query
-        if query:
-            await query.answer(NO_CATEGORIES_SELECTED, show_alert=True)
+        if query and query.message:
+            await query.message.reply_text(NO_CATEGORIES_SELECTED)
         return
 
     # Persist preferences
@@ -603,30 +603,13 @@ async def on_location(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     lon = msg.location.longitude
     gh = compute_geohash(lat, lon)
 
-    # Check for existing location to detect location change
-    old_loc = await locations_col().find_one({"user_id": user.id})
-    old_gh = old_loc.get("geohash", "") if old_loc else ""
+    # The place belongs to the profile in use. Written only next to it, the next change of that profile would undo it.
+    def move(config: dict) -> None:
+        place = config.setdefault("location", {})
+        place.update({"latitude": lat, "longitude": lon, "geohash": gh})
+        place.setdefault("radius_km", settings.default_radius_km)
 
-    # Save location (do not overwrite existing radius_km if updating)
-    await locations_col().update_one(
-        {"user_id": user.id},
-        {
-            "$set": {
-                "latitude": lat,
-                "longitude": lon,
-                "geohash": gh,
-                "updated_at": datetime.now(timezone.utc),
-            },
-            "$setOnInsert": {
-                "radius_km": settings.default_radius_km,
-            }
-        },
-        upsert=True,
-    )
-
-    # If user changed location, check and reset learning for new region
-    if old_gh and old_gh != gh:
-        await provider_learner.check_and_handle_location_change(user.id, old_gh, gh)
+    await change_active_config(user.id, move)
 
     # Confirm
     await msg.reply_text(

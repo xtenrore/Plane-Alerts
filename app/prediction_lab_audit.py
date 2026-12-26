@@ -1,8 +1,7 @@
-"""Bounded deterministic Prediction Lab telemetry for Plane Alerts v5.5.
+"""Prediction Lab records about the running alert round: samples of predictions, changes and outcomes.
 
-v5.5 makes the persistent volume file spool authoritative for audit/evaluation
-telemetry. Legacy Mongo writes continue only until the historical migration is
-verified; they are never required for live alert correctness.
+The functions called ``enqueue_*`` belong to the round. They decide within microseconds whether something is worth
+recording and hand it to the recorder; the records themselves are put together in its thread.
 """
 from __future__ import annotations
 
@@ -10,59 +9,64 @@ import hashlib
 import logging
 import math
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 
-from app.database import get_db
-from app.prediction_lab_files_v55 import append_evidence, migration_verified, observer_ref
+from app.prediction_lab_files_v55 import observer_ref
+from app.prediction_lab_recorder import EvidenceShare, recorder
 from app.shadow_evaluation_v52 import evaluate_snapshot_outcome, feature_flags
 from app.version import PREDICTION_VERSION, VERSION
-from app.worker.optional_work import OptionalCache
 
-audit_work = OptionalCache(max_entries=4096, max_pending=64, concurrency=2, timeout=10.0)
 logger = logging.getLogger(__name__)
 
 _SNAPSHOT_INTERVAL_S = 60.0
-_MAX_THROTTLE_KEYS = 4096
-_last_snapshot: dict[tuple[int, str, str], float] = {}
-_MAX_CLOSEST_KEYS = 4096
+_MAX_THROTTLE_KEYS = 20_000
+_MAX_CLOSEST_KEYS = 20_000
 _CLOSEST_RESET_S = 1800.0
 _MAX_RECENT_SNAPSHOT_KEYS = 2048
-_closest_observation: dict[tuple[int, str], tuple[float, datetime, float]] = {}
-_recent_snapshots: dict[tuple[int, str], deque[dict[str, Any]]] = defaultdict(lambda: deque(maxlen=24))
-_recent_snapshots_seen: dict[tuple[int, str], float] = {}
+_SCORED_AGE = timedelta(minutes=30)
+_OUTCOME_REPEAT_S = 30.0
+_CHANGE_REPEAT_S = 5.0
+# Evaluations a minute that are looked at closely: those that matter to an alert, and all the others. Each takes
+# 1 to 2 ms of the event loop, so together they stay near 2 % of it however many users there are.
+_RELEVANT_PER_MINUTE = 600
+_BACKGROUND_PER_MINUTE = 120
+
+_relevant_share = EvidenceShare(_RELEVANT_PER_MINUTE)
+_background_share = EvidenceShare(_BACKGROUND_PER_MINUTE)
+_last_recorded: OrderedDict[tuple[Any, ...], float] = OrderedDict()
+_closest_observation: OrderedDict[tuple[int, str], tuple[float, datetime, float]] = OrderedDict()
+# Only the writing thread uses this one.
+_recent_snapshots: OrderedDict[tuple[int, str], deque[dict[str, Any]]] = OrderedDict()
 
 
-def _prune_recent_snapshots(now_mono: float) -> None:
-    if len(_recent_snapshots) <= _MAX_RECENT_SNAPSHOT_KEYS:
-        return
-    cutoff = now_mono - 3600.0
-    for key, seen in list(_recent_snapshots_seen.items()):
-        if seen < cutoff:
-            _recent_snapshots_seen.pop(key, None)
-            _recent_snapshots.pop(key, None)
-    if len(_recent_snapshots) > _MAX_RECENT_SNAPSHOT_KEYS:
-        oldest = sorted(_recent_snapshots_seen.items(), key=lambda item: item[1])[
-            : len(_recent_snapshots) - _MAX_RECENT_SNAPSHOT_KEYS
-        ]
-        for key, _ in oldest:
-            _recent_snapshots_seen.pop(key, None)
-            _recent_snapshots.pop(key, None)
+def recently_recorded(key: tuple[Any, ...], interval_s: float) -> bool:
+    """Whether the same thing was recorded less than ``interval_s`` ago. Remembers it when it was not."""
+    now = time.monotonic()
+    previous = _last_recorded.get(key)
+    if previous is not None and now - previous < interval_s:
+        return True
+    _last_recorded[key] = now
+    _last_recorded.move_to_end(key)
+    if len(_last_recorded) > _MAX_THROTTLE_KEYS:
+        _last_recorded.popitem(last=False)
+    return False
 
 
-def _prune_throttle(now: float) -> None:
-    if len(_last_snapshot) <= _MAX_THROTTLE_KEYS:
-        return
-    cutoff = now - 7200.0
-    for key, seen in list(_last_snapshot.items()):
-        if seen < cutoff:
-            _last_snapshot.pop(key, None)
-    if len(_last_snapshot) > _MAX_THROTTLE_KEYS:
-        oldest = sorted(_last_snapshot.items(), key=lambda item: item[1])[: len(_last_snapshot) - _MAX_THROTTLE_KEYS]
-        for key, _ in oldest:
-            _last_snapshot.pop(key, None)
+def worth_a_look(user_id: int, icao: str, prediction: Any, alert_radius_km: float, *, matters: bool) -> bool:
+    """Whether this evaluation is recorded in detail. ``matters``: it decides about an alert right now."""
+    if not matters:
+        closest = _safe_float(getattr(prediction, "projected_closest_km", None))
+        current = _safe_float(getattr(prediction, "current_distance_km", None))
+        nearest = min((km for km in (closest, current) if km is not None), default=math.inf)
+        matters = nearest <= 1.5 * float(alert_radius_km)
+    return (_relevant_share if matters else _background_share).keep(int(user_id), icao)
+
+
+def worth_a_background_look(user_id: int, icao: str) -> bool:
+    return _background_share.keep(int(user_id), icao.lower().strip())
 
 
 def _horizon_bucket(seconds: float | None) -> str:
@@ -96,26 +100,19 @@ def _track_closest_observation(user_id: int, icao: str, current_distance_km: Any
     observed_epoch = _safe_float((diagnostics or {}).get("last_observation_at"))
     if distance is None or distance < 0 or observed_epoch is None or observed_epoch <= 0:
         return
-    try:
-        observed_at = datetime.fromtimestamp(observed_epoch, tz=timezone.utc)
-    except (OverflowError, OSError, ValueError):
-        return
     now_mono = time.monotonic()
     key = (int(user_id), str(icao).lower().strip())
     previous = _closest_observation.get(key)
     if previous is None or now_mono - previous[2] > _CLOSEST_RESET_S or distance <= previous[0]:
-        _closest_observation[key] = (distance, observed_at, now_mono)
+        try:
+            _closest_observation[key] = (distance, datetime.fromtimestamp(observed_epoch, tz=timezone.utc), now_mono)
+        except (OverflowError, OSError, ValueError):
+            return
     else:
         _closest_observation[key] = (previous[0], previous[1], now_mono)
+    _closest_observation.move_to_end(key)
     if len(_closest_observation) > _MAX_CLOSEST_KEYS:
-        stale_cutoff = now_mono - _CLOSEST_RESET_S
-        for old_key, (_, _, seen) in list(_closest_observation.items()):
-            if seen < stale_cutoff:
-                _closest_observation.pop(old_key, None)
-        if len(_closest_observation) > _MAX_CLOSEST_KEYS:
-            oldest = sorted(_closest_observation.items(), key=lambda item: item[1][2])[: len(_closest_observation) - _MAX_CLOSEST_KEYS]
-            for old_key, _ in oldest:
-                _closest_observation.pop(old_key, None)
+        _closest_observation.popitem(last=False)
 
 
 def _source_freshness_text(aircraft: Any) -> str:
@@ -210,34 +207,11 @@ def _snapshot_diagnostics(aircraft: Any, prediction: Any, diagnostics: dict | No
     return merged
 
 
-async def _legacy_insert(collection: str, doc: dict[str, Any]) -> Any | None:
-    if migration_verified():
-        return None
-    try:
-        return await get_db()[collection].insert_one(doc)
-    except Exception:
-        logger.debug("prediction_lab_legacy_write_failed collection=%s", collection, exc_info=True)
-        return None
-
-
-async def record_prediction_snapshot(*, user_id: int, aircraft: Any, prediction: Any, alert_radius_km: float,
-                                     qualifies: bool, route_suppressed: bool, route_reason: str = "",
-                                     diagnostics: dict | None = None) -> None:
-    now_mono = time.monotonic()
+def snapshot_document(*, user_id: int, aircraft: Any, prediction: Any, alert_radius_km: float, qualifies: bool,
+                      route_suppressed: bool, now: datetime, route_reason: str = "", diagnostics: dict | None = None) -> dict[str, Any]:
     icao = str(getattr(aircraft, "icao24", "") or "").lower().strip()
-    if not icao:
-        return
-    signature = "|".join((str(getattr(prediction, "state", "") or ""), str(getattr(prediction, "confidence", "") or ""), "1" if qualifies else "0", "1" if route_suppressed else "0", str(route_reason or "")[:100]))
-    throttle_key = (int(user_id), icao, hashlib.sha1(signature.encode("utf-8")).hexdigest()[:12])
-    previous = _last_snapshot.get(throttle_key, 0.0)
-    if now_mono - previous < _SNAPSHOT_INTERVAL_S:
-        return
-    _last_snapshot[throttle_key] = now_mono
-    _prune_throttle(now_mono)
-
-    now = datetime.now(timezone.utc)
     t_cpa = _safe_float(getattr(prediction, "time_to_cpa_s", None))
-    doc = {
+    return {
         "kind": "prediction", "case_id": _case_id(user_id, icao, now), "release_version": VERSION,
         "prediction_version": PREDICTION_VERSION, "shadow_feature_flags": feature_flags(),
         "diagnostics": diagnostics or {}, "captured_at": now, "expires_at": now + timedelta(days=8),
@@ -264,31 +238,33 @@ async def record_prediction_snapshot(*, user_id: int, aircraft: Any, prediction:
         "alert_radius_km": float(alert_radius_km), "qualifies": bool(qualifies), "route_suppressed": bool(route_suppressed),
         "route_reason": str(route_reason or "")[:500], "coverage_mode": "regional_adsb_current_predictor", "coverage_missing": False, "shadow_only": False,
     }
-    await append_evidence(doc)
-    rkey = (int(user_id), icao)
-    _recent_snapshots[rkey].append(doc)
-    _recent_snapshots_seen[rkey] = now_mono
-    _prune_recent_snapshots(now_mono)
-    await _legacy_insert("prediction_lab_audit", doc)
 
 
-async def record_trajectory_change_event(
+def _remember_snapshot(doc: dict[str, Any]) -> None:
+    """Keep what is needed to compare the predictions with the outcome later (runs in the writing thread)."""
+    key = (doc["user_id"], doc["aircraft_icao24"])
+    kept = {name: value for name, value in doc.items() if name not in {"diagnostics", "trajectory_observation", "decision_reason", "route_reason"}}
+    kept["diagnostics"] = {"v46": doc["diagnostics"].get("v46")}
+    _recent_snapshots.setdefault(key, deque(maxlen=24)).append(kept)
+    _recent_snapshots.move_to_end(key)
+    while len(_recent_snapshots) > _MAX_RECENT_SNAPSHOT_KEYS or next(iter(_recent_snapshots.values()))[-1]["captured_at"] < doc["captured_at"] - _SCORED_AGE:
+        _recent_snapshots.popitem(last=False)
+
+
+def trajectory_change_document(
     *,
     user_id: int,
     aircraft: Any,
     prediction: Any,
     change_kind: str,
+    now: datetime,
     notification_id: str | None = None,
     stage: str = "",
     pre_change_mistake: dict[str, Any] | None = None,
     alert_radius_km: float = 0.0,
-) -> None:
-    """Log every in-place trajectory update and trajectory cancellation immediately."""
-    now = datetime.now(timezone.utc)
+) -> dict[str, Any]:
     icao = str(getattr(aircraft, "icao24", "") or "").lower().strip()
-    if not icao:
-        return
-    doc = {
+    return {
         "kind": str(change_kind or "trajectory_updated"),
         "case_id": _case_id(user_id, icao, now),
         "notification_id": str(notification_id or ""),
@@ -308,7 +284,6 @@ async def record_trajectory_change_event(
         "pre_change_mistake": dict(pre_change_mistake or {}),
         "shadow_only": False,
     }
-    await append_evidence(doc)
 
 
 def enqueue_trajectory_change(
@@ -322,40 +297,35 @@ def enqueue_trajectory_change(
     pre_change_mistake: dict[str, Any] | None = None,
     alert_radius_km: float = 0.0,
 ) -> None:
-    ac = SimpleNamespace(**{
-        name: getattr(aircraft, name, None)
-        for name in ("icao24", "callsign", "aircraft_type", "source", "position_age_s")
-    })
-    pred = SimpleNamespace(**{
-        name: getattr(prediction, name, None)
-        for name in ("projected_closest_km", "time_to_cpa_s", "state", "confidence", "turn_rate_deg_s")
-    })
-    audit_work.get(
-        ("traj_change", int(user_id), str(ac.icao24 or ""), str(change_kind), str(notification_id or ""), int(time.monotonic() // 5)),
-        lambda: record_trajectory_change_event(
-            user_id=user_id,
-            aircraft=ac,
-            prediction=pred,
-            change_kind=change_kind,
-            notification_id=notification_id,
-            stage=stage,
-            pre_change_mistake=pre_change_mistake,
-            alert_radius_km=alert_radius_km,
-        ),
-        ttl=5,
-    )
-
-
-async def record_prediction_outcome(*, user_id: int, aircraft: Any, outcome: str, observed_closest_km: float,
-                                    final_prediction: Any, observed_closest_at: datetime | None = None,
-                                    previous_projected_closest_km: float | None = None,
-                                    route_suppressed: bool = False, route_reason: str = "",
-                                    notification_id: str | None = None,
-                                    pre_change_mistake: dict[str, Any] | None = None) -> None:
-    now = datetime.now(timezone.utc)
-    icao = str(getattr(aircraft, "icao24", "") or "").lower().strip()
-    if not icao:
+    """Record every change or cancellation of an alert that is already out."""
+    ac = _copied(aircraft, ("icao24", "callsign", "aircraft_type"))
+    if not str(ac.icao24 or "").strip() or recently_recorded(
+        ("change", int(user_id), ac.icao24, str(change_kind), str(notification_id or "")), _CHANGE_REPEAT_S
+    ):
         return
+    pred = _copied(prediction, ("projected_closest_km", "time_to_cpa_s", "state", "confidence"))
+    now = datetime.now(timezone.utc)
+    recorder.put(lambda: [trajectory_change_document(
+        user_id=user_id,
+        aircraft=ac,
+        prediction=pred,
+        change_kind=change_kind,
+        now=now,
+        notification_id=notification_id,
+        stage=stage,
+        pre_change_mistake=pre_change_mistake,
+        alert_radius_km=alert_radius_km,
+    )])
+
+
+def outcome_documents(*, user_id: int, aircraft: Any, outcome: str, observed_closest_km: float,
+                      final_prediction: Any, now: datetime, observed_closest_at: datetime | None = None,
+                      previous_projected_closest_km: float | None = None,
+                      route_suppressed: bool = False, route_reason: str = "",
+                      notification_id: str | None = None,
+                      pre_change_mistake: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """What became of an alert, and how good the predictions of the last half hour were."""
+    icao = str(getattr(aircraft, "icao24", "") or "").lower().strip()
     previous_cpa = _safe_float(previous_projected_closest_km)
     observed_pass = str(outcome) == "passed"
     doc = {
@@ -374,15 +344,10 @@ async def record_prediction_outcome(*, user_id: int, aircraft: Any, outcome: str
         "route_reason": str(route_reason or "")[:500], "pre_change_mistake": dict(pre_change_mistake or {}),
         "coverage_mode": "regional_adsb_current_predictor", "coverage_missing": False, "shadow_only": False,
     }
-    await append_evidence(doc)
-    await _legacy_insert("prediction_lab_audit", doc)
-
+    documents = [doc]
     if doc["scoreable"]:
-        cutoff = now - timedelta(minutes=30)
-        snapshots = list(_recent_snapshots.get((int(user_id), icao), ()))
-        for snapshot in snapshots:
-            captured = snapshot.get("captured_at")
-            if not isinstance(captured, datetime) or captured < cutoff:
+        for snapshot in list(_recent_snapshots.get((int(user_id), icao), ())):
+            if snapshot["captured_at"] < now - _SCORED_AGE:
                 continue
             for row in evaluate_snapshot_outcome(snapshot, doc):
                 row["kind"] = "shadow_evaluation"
@@ -390,28 +355,69 @@ async def record_prediction_outcome(*, user_id: int, aircraft: Any, outcome: str
                 row["captured_at"] = now
                 row["coverage_missing"] = False
                 row["shadow_only"] = row.get("model_role") != "production-control"
-                await append_evidence(row)
-                await _legacy_insert("prediction_shadow_evaluations", row)
+                documents.append(row)
+    return documents
 
 
-def enqueue_snapshot(*, user_id, aircraft, prediction, alert_radius_km, qualifies, route_suppressed, route_reason="", diagnostics=None):
+_AIRCRAFT_FIELDS = ("icao24", "callsign", "aircraft_type", "latitude", "longitude", "altitude", "heading", "ground_speed", "vertical_rate_mps", "position_age_s")
+_PREDICTION_FIELDS = (
+    "time_to_cpa_s", "time_to_3d_cpa_s", "current_distance_km", "current_slant_km", "projected_closest_km", "projected_closest_3d_km",
+    "projected_closest_3d_lower_bound_km", "state", "reason", "confidence", "confidence_score", "enters_alert_radius", "altitude_relevance_applied", "altitude_confidence",
+)
+
+
+def _copied(source: Any, names: tuple[str, ...]) -> SimpleNamespace:
+    """The values as they are now. The round goes on changing its objects while the record waits."""
+    return SimpleNamespace(**{name: getattr(source, name, None) for name in names})
+
+
+def enqueue_snapshot(*, user_id, aircraft, prediction, alert_radius_km, qualifies, route_suppressed, route_reason="", diagnostics=None, context=None):
+    """Record how the round sees an aircraft, at most once a minute for each view of it.
+
+    ``context`` is the evaluation context of diagnostics_runtime_v6. Its details are worked out only for a
+    record that is really made.
+    """
     icao = str(getattr(aircraft, "icao24", "") or "").lower().strip()
-    if icao:
-        _track_closest_observation(user_id, icao, getattr(prediction, "current_distance_km", None), diagnostics)
-    merged_diagnostics = _snapshot_diagnostics(aircraft, prediction, diagnostics)
-    pred = SimpleNamespace(**{name: getattr(prediction, name, None) for name in ("time_to_cpa_s", "time_to_3d_cpa_s", "current_distance_km", "current_slant_km", "projected_closest_km", "projected_closest_3d_km", "projected_closest_3d_lower_bound_km", "state", "reason", "confidence", "confidence_score", "enters_alert_radius", "altitude_relevance_applied", "altitude_confidence")})
-    ac = SimpleNamespace(**{name: getattr(aircraft, name, None) for name in ("icao24", "callsign", "aircraft_type", "latitude", "longitude", "altitude", "heading", "ground_speed", "vertical_rate_mps", "position_age_s")})
-    signature = hashlib.sha1("|".join((str(getattr(pred, "state", "") or ""), str(getattr(pred, "confidence", "") or ""), "1" if qualifies else "0", "1" if route_suppressed else "0", str(route_reason or "")[:100])).encode("utf-8")).hexdigest()[:12]
-    audit_work.get(("prediction", user_id, ac.icao24, signature), lambda: record_prediction_snapshot(user_id=user_id, aircraft=ac, prediction=pred, alert_radius_km=alert_radius_km, qualifies=qualifies, route_suppressed=route_suppressed, route_reason=route_reason, diagnostics=merged_diagnostics), ttl=60)
+    if not icao:
+        return
+    distance = _safe_float(getattr(prediction, "current_distance_km", None))
+    if distance is not None and distance <= 1.5 * float(alert_radius_km):  # others cannot end as a pass right now
+        _track_closest_observation(user_id, icao, distance, diagnostics)
+    kept = context.recorded if context is not None else worth_a_look(
+        user_id, icao, prediction, alert_radius_km, matters=bool(qualifies or route_suppressed)
+    )
+    if not kept or recently_recorded((
+        "snapshot", int(user_id), icao, str(getattr(prediction, "state", "") or ""), str(getattr(prediction, "confidence", "") or ""),
+        bool(qualifies), bool(route_suppressed), str(route_reason or "")[:100],
+    ), _SNAPSHOT_INTERVAL_S):
+        return
+    details = {**(diagnostics or {}), **(context.snapshot_fields() if context is not None else {})}
+    merged = _snapshot_diagnostics(aircraft, prediction, details)
+    ac, pred, now = _copied(aircraft, _AIRCRAFT_FIELDS), _copied(prediction, _PREDICTION_FIELDS), datetime.now(timezone.utc)
+
+    def build() -> list[dict[str, Any]]:
+        doc = snapshot_document(
+            user_id=user_id, aircraft=ac, prediction=pred, alert_radius_km=alert_radius_km, qualifies=qualifies,
+            route_suppressed=route_suppressed, now=now, route_reason=route_reason, diagnostics=merged,
+        )
+        _remember_snapshot(doc)
+        return [doc]
+
+    recorder.put(build, routine=True)
 
 
-def enqueue_outcome(**kwargs):
-    aircraft = kwargs["aircraft"]
-    key = (int(kwargs["user_id"]), str(aircraft.icao24).lower().strip())
-    tracked = _closest_observation.pop(key, None)
-    if tracked is not None:
-        observed_closest = _safe_float(kwargs.get("observed_closest_km"))
-        tolerance_km = max(0.05, (observed_closest or 0.0) * 0.01)
-        if observed_closest is not None and abs(tracked[0] - observed_closest) <= tolerance_km:
-            kwargs = {**kwargs, "observed_closest_at": tracked[1]}
-    audit_work.get(("outcome", kwargs["user_id"], aircraft.icao24, kwargs["outcome"]), lambda: record_prediction_outcome(**kwargs), ttl=30)
+def enqueue_outcome(*, user_id, aircraft, outcome, observed_closest_km, final_prediction, **details):
+    """Record how an alert ended."""
+    icao = str(getattr(aircraft, "icao24", "") or "").lower().strip()
+    if not icao:
+        return
+    tracked = _closest_observation.pop((int(user_id), icao), None)
+    if recently_recorded(("outcome", int(user_id), icao, str(outcome)), _OUTCOME_REPEAT_S):
+        return
+    observed = _safe_float(observed_closest_km)
+    if tracked is not None and observed is not None and abs(tracked[0] - observed) <= max(0.05, observed * 0.01):
+        details.setdefault("observed_closest_at", tracked[1])
+    ac, pred, now = _copied(aircraft, ("icao24", "callsign", "aircraft_type")), _copied(final_prediction, _PREDICTION_FIELDS), datetime.now(timezone.utc)
+    recorder.put(lambda: outcome_documents(
+        user_id=user_id, aircraft=ac, outcome=outcome, observed_closest_km=observed_closest_km, final_prediction=pred, now=now, **details,
+    ))

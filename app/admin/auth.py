@@ -13,6 +13,7 @@ from starlette.responses import JSONResponse
 
 from app.config import settings
 from app.database import users_col
+from app.v7.security import auth_rate_limiter, client_network
 
 _TOKEN_PREFIX = "plane-admin-v1"
 
@@ -43,7 +44,7 @@ def verify_delegated_admin_token(token: str) -> int | None:
     except (TypeError, ValueError):
         return None
     expected = make_delegated_admin_token(user_id).split(".", 1)[1]
-    if not hmac.compare_digest(expected, supplied):
+    if not hmac.compare_digest(expected.encode("utf-8"), supplied.encode("utf-8")):
         return None
     return user_id
 
@@ -67,27 +68,44 @@ def _unauthorized() -> HTTPException:
     )
 
 
+_GUESSES, _GUESSES_WINDOW_S = 10, 900
+
+
+def password_is_right(supplied: str, request: Request | None) -> bool:
+    """Compare with ADMIN_PASSWORD. After ten wrong ones a network waits, whatever it sends next."""
+    configured = settings.admin_password.strip()
+    if not configured:
+        # Fail closed. Self-hosted deployments may expose the application port;
+        # an empty password must never turn that into anonymous root access.
+        return False
+    key = f"admin_password:{client_network(request) if request is not None else 'unknown'}"
+    auth_rate_limiter.enforce(key, limit=_GUESSES, window_seconds=_GUESSES_WINDOW_S, detail="Too many wrong passwords. Please wait.")
+    right = hmac.compare_digest(supplied.encode("utf-8"), configured.encode("utf-8"))
+    if right:
+        auth_rate_limiter.give_back(key)
+    return right
+
+
+def basic_password(request: Request) -> str:
+    """The password of a Basic sign-in, empty when there is none."""
+    kind, _, value = request.headers.get("authorization", "").partition(" ")
+    if kind.lower() != "basic":
+        return ""
+    try:
+        return base64.b64decode(value).decode("utf-8").split(":", 1)[1]
+    except (ValueError, IndexError):
+        return ""
+
+
 async def get_admin_actor(request: Request) -> dict[str, Any]:
     """Return root/delegated actor metadata for administration endpoints."""
     delegated_id = getattr(request.state, "delegated_admin_user_id", None)
     if delegated_id is not None:
         return {"root": False, "kind": "delegated", "user_id": int(delegated_id)}
 
-    configured = settings.admin_password.strip()
-    if not configured:
-        # Fail closed. Self-hosted deployments may expose the application port;
-        # an empty password must never turn that into anonymous root access.
-        raise _unauthorized()
-
-    auth = request.headers.get("authorization", "")
-    if auth.lower().startswith("basic "):
-        try:
-            decoded = base64.b64decode(auth.split(" ", 1)[1]).decode("utf-8")
-            _, password = decoded.split(":", 1)
-        except Exception:
-            password = ""
-        if hmac.compare_digest(password, configured):
-            return {"root": True, "kind": "root", "user_id": None}
+    password = basic_password(request)
+    if password and password_is_right(password, request):
+        return {"root": True, "kind": "root", "user_id": None}
 
     raise _unauthorized()
 

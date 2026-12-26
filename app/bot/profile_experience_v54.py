@@ -31,7 +31,6 @@ from app.alert_profiles import (
     save_profile,
 )
 from app.bot import profile_handlers as legacy
-from app.database import users_col
 from app.profile_presets_v54 import PRESETS, apply_preset, get_preset, preset_summary
 from app.version import VERSION
 from app.worker.geo import compute_geohash
@@ -86,7 +85,7 @@ async def _render_detail(update: Update, user_id: int, profile_id: str, note: st
         (f"{legacy._esc(note)}\n\n" if note else "")
         + f"<b>{legacy._esc(profile.get('name'))}</b>\n"
         + f"{legacy._esc(profile_summary(profile))}\n\n"
-        + f"Status: {'Active' if is_active else 'Inactive'}"
+        + legacy._status_text(profile, is_active)
     )
     rows = []
     if not is_active:
@@ -216,7 +215,7 @@ async def _save_preset_profile(update: Update, user_id: int) -> None:
         await legacy._show(update, f"<b>One thing needs attention</b>\n\n{legacy._esc(error)}", _validation_keyboard(error))
         return
     profile = await create_profile(user_id, temp.get("draft_name") or "Profile", config, activate=True)
-    await users_col().update_one({"user_id": int(user_id)}, {"$set": {"setup_complete": True}})
+    await legacy._start_watching(user_id, profile)
     await legacy._clear_state(user_id)
     await _render_detail(update, user_id, profile["profile_id"], "Profile saved and activated.")
 
@@ -331,6 +330,7 @@ async def callback_v54(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             else:
                 config = apply_preset(profile.get("config") or {}, parts[3], preserve_location=True)
                 await save_profile(uid, parts[2], config=config)
+                await legacy._start_watching(uid, {"profile_id": parts[2], "config": config})
                 await legacy._clear_state(uid)
                 await _render_detail(update, uid, parts[2], f"{preset.name} applied. You can edit any setting.")
         elif data == "ux54:review":

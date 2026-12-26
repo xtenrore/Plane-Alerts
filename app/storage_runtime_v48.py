@@ -1,32 +1,38 @@
 """Plane Alerts v4.8 in-process storage resilience runtime.
 
 The live aircraft loop consumes verified in-memory configuration and encounter
-state. MongoDB refresh and persistence happen on bounded background loops so a
-slow analytics/persistence dependency cannot stretch the five-second alert path.
+state. Database refresh and persistence happen on bounded background loops so a
+slow or full disk cannot stretch the five-second alert path.
 """
 from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 import time
 from types import SimpleNamespace
 from typing import Any
 
-from app.storage_metrics_v48 import storage_metrics
+from app.storage_metrics_v48 import error_text, storage_metrics
 from app.task_shutdown import stop_tasks
 
 logger = logging.getLogger(__name__)
 
 _CONFIG_REFRESH_S = 5.0
-_CONFIG_REFRESH_TIMEOUT_S = 1.5
 _FLUSH_IDLE_S = 0.25
-_FLUSH_FAILURE_BACKOFF_S = 3.0
-_WRITE_TIMEOUT_S = 1.25
-_APPROACH_CACHE_MAX = 4096
-_APPROACH_DIRTY_MAX = 4096
+_FLUSH_FAILURE_BACKOFF_S = 1.0
+_FLUSH_FAILURE_BACKOFF_MAX_S = 8.0
+_FLUSH_BATCH = 500
+_SLOW_WRITE_S = 1.25
+# A state without a message only helps to confirm a coming alert. Losing the last minute of it in a crash
+# delays that alert by one or two rounds, so it is not worth writing it to the disk every few seconds.
+_CANDIDATE_SAVE_S = 60.0
+_CLOSE_SAVE_LIMIT_S = 5.0
+_APPROACH_CACHE_MAX = 50_000
+# The matcher ignores a state that nobody updated for 30 minutes (app/worker/monitor.py).
+_STATE_KEEP_S = 3600.0
+_PRUNE_INTERVAL_S = 60.0
 _STATUS_PENDING_MAX = 32
 _OPTIONAL_PENDING_MAX = 512
 
@@ -71,11 +77,17 @@ class StorageRuntimeV48:
         self._users: dict[int, dict[str, Any]] = {}
         self._config_loaded = False
         self._last_config_refresh_mono = 0.0
+        self._config_refresh_took_s = 0.0
         self._config_invalidated = True
 
+        # Ordered by the last update, the oldest first.
         self._approach: OrderedDict[tuple[int, str], dict[str, Any]] = OrderedDict()
         self._approach_versions: dict[tuple[int, str], int] = {}
-        self._dirty: OrderedDict[tuple[int, str], int] = OrderedDict()
+        self._user_aircraft: dict[int, set[str]] = {}
+        self._next_prune_mono = 0.0
+        # Changed since the last save, in the order in which they started waiting.
+        self._dirty: OrderedDict[tuple[int, str], None] = OrderedDict()
+        self._candidates: OrderedDict[tuple[int, str], float] = OrderedDict()
 
         self._status_pending: OrderedDict[str, tuple[int, dict[str, Any]]] = OrderedDict()
         self._status_versions: dict[str, int] = {}
@@ -86,6 +98,7 @@ class StorageRuntimeV48:
         self._closed = False
         self._flush_failures = 0
         self._next_flush_attempt_mono = 0.0
+        self._write_started_mono = 0.0
 
     @property
     def config_loaded(self) -> bool:
@@ -103,74 +116,107 @@ class StorageRuntimeV48:
         return get_db()
 
     async def _load_active_users(self, db: Any) -> dict[int, dict[str, Any]]:
-        controls: dict[int, dict[str, Any]] = {}
-        ids: list[int] = []
-        cursor = db["users"].find(
-            {"setup_complete": True},
-            {"user_id": 1, "admin_controls": 1},
-        )
-        async for row in cursor:
-            uid = int(row["user_id"])
-            ids.append(uid)
-            controls[uid] = dict(row.get("admin_controls") or {})
-        out: dict[int, dict[str, Any]] = {}
-        if ids:
-            locations: dict[int, dict[str, Any]] = {}
-            preferences: dict[int, dict[str, Any]] = {}
-            async for row in db["locations"].find({"user_id": {"$in": ids}}):
-                locations[int(row["user_id"])] = row
-            async for row in db["preferences"].find({"user_id": {"$in": ids}}):
-                preferences[int(row["user_id"])] = row
-
-            for uid in ids:
-                loc = locations.get(uid)
-                prefs = preferences.get(uid)
-                if not loc or not prefs:
-                    continue
-                # Profiles are materialized atomically with one shared revision.
-                # Never publish a mixed old/new location-preference pair.
-                if loc.get("config_revision") != prefs.get("config_revision"):
-                    continue
-                out[uid] = {
-                    "user_id": uid,
-                    "location": loc,
-                    "preferences": prefs,
-                    "admin_control": controls.get(uid, {}),
-                }
-
-        try:
+        """Load everybody to watch for: Telegram users from this database, web users from theirs."""
+        def web_users() -> dict[int, dict[str, Any]]:
             from app.v7.live_bridge import load_active_v7_monitor_users
 
-            for v7_user in load_active_v7_monitor_users():
-                v7_uid = int(v7_user["user_id"])
-                v7_user.setdefault("admin_control", {})
-                out[v7_uid] = v7_user
+            return {int(user["user_id"]): self._same_record({"admin_control": {}, **user}) for user in load_active_v7_monitor_users()}
+
+        out = await self._load_telegram_users(db)
+        try:
+            out.update(await asyncio.to_thread(web_users))
         except Exception:
-            logger.debug("storage_v48_v7_users_merge_skipped", exc_info=True)
+            # Keep the web users that were being watched until the database answers again.
+            logger.exception("storage_v48_web_users_unavailable action=preserve_lkg")
+            for uid, previous in self._users.items():
+                if uid < 0:
+                    out.setdefault(uid, previous)
         return out
 
+    async def _load_telegram_users(self, db: Any) -> dict[int, dict[str, Any]]:
+        """Load only location and preferences that were saved together.
+
+        A save that failed half way must not drop a user who was being watched: the last good pair stays. After
+        a restart there is no such pair, then it is repaired from the active profile.
+        """
+        rows = {
+            int(row["user_id"]): row
+            async for row in db["users"].find(
+                {"setup_complete": True}, {"user_id": 1, "admin_controls": 1, "active_profile_id": 1}
+            )
+        }
+        if not rows:
+            return {}
+        locations = {int(row["user_id"]): row async for row in db["locations"].find({"user_id": {"$in": list(rows)}})}
+        preferences = {int(row["user_id"]): row async for row in db["preferences"].find({"user_id": {"$in": list(rows)}})}
+        out: dict[int, dict[str, Any]] = {}
+        for uid, row in rows.items():
+            controls = dict(row.get("admin_controls") or {})
+            pair = (locations.get(uid), preferences.get(uid))
+            if not self._coherent(*pair):
+                previous = self._users.get(uid)
+                if previous is not None:
+                    logger.warning("storage_v48_config_generation_incomplete user=%s action=preserve_lkg", uid)
+                    out[uid] = {**previous, "admin_control": controls}
+                    continue
+                pair = await self._repair_config(db, uid, str(row.get("active_profile_id") or ""))
+                if pair is None:
+                    continue
+            out[uid] = self._same_record({"user_id": uid, "location": pair[0], "preferences": pair[1], "admin_control": controls})
+        return out
+
+    def _same_record(self, user: dict[str, Any]) -> dict[str, Any]:
+        """The record that is already in use when nothing in it changed, so the round need not prepare it again."""
+        known = self._users.get(int(user["user_id"]))
+        return known if known == user else user
+
+    @staticmethod
+    def _coherent(location: dict[str, Any] | None, preferences: dict[str, Any] | None) -> bool:
+        revision = (location or {}).get("config_revision")
+        return bool(revision and revision == (preferences or {}).get("config_revision"))
+
+    async def _repair_config(self, db: Any, uid: int, profile_id: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        try:
+            profile = await db["profiles"].find_one({"user_id": uid, "profile_id": profile_id}) if profile_id else None
+            if not profile:
+                logger.warning("storage_v48_config_generation_incomplete user=%s action=cold_skip profile=%s", uid, profile_id or "none")
+                return None
+            from app import alert_profiles
+
+            await alert_profiles.materialize_profile(profile)
+            pair = (await db["locations"].find_one({"user_id": uid}), await db["preferences"].find_one({"user_id": uid}))
+        except Exception as exc:
+            logger.warning("storage_v48_config_generation_repair_failed user=%s error=%s", uid, type(exc).__name__)
+            return None
+        if not self._coherent(*pair):
+            logger.error("storage_v48_config_generation_repair_unverified user=%s", uid)
+            return None
+        logger.warning("storage_v48_config_generation_repaired user=%s profile=%s", uid, profile_id)
+        return pair
+
     async def _load_restart_states(self, db: Any) -> list[dict[str, Any]]:
-        now = datetime.now(timezone.utc)
+        """What the alert loop has to remember after a restart, the oldest first."""
         cursor = db["approach_states"].find(
-            {"$or": [{"active": True}, {"expires_at": {"$gt": now}}]}
+            {"$or": [{"active": True}, {"expires_at": {"$gt": datetime.now(timezone.utc)}}]}
         )
-        rows: list[dict[str, Any]] = []
-        async for row in cursor:
-            rows.append(row)
-            if len(rows) >= _APPROACH_CACHE_MAX:
-                break
-        return rows
+        rows = [row async for row in cursor]
+
+        def updated(row: dict[str, Any]) -> float:
+            stamp = _aware_datetime(row.get("updated_at"))
+            return stamp.timestamp() if stamp else 0.0
+
+        if len(rows) > _APPROACH_CACHE_MAX:
+            rows.sort(key=lambda row: (bool(row.get("active")), updated(row)), reverse=True)
+            logger.error("storage_v48_restart_states_truncated stored=%d limit=%d", len(rows), _APPROACH_CACHE_MAX)
+        return sorted(rows[:_APPROACH_CACHE_MAX], key=updated)
 
     async def warm(self, db: Any | None = None) -> None:
         """Load the minimum state needed for safe live monitoring and restart dedupe."""
         db = self._db() if db is None else db
-        users, states = await asyncio.wait_for(
-            asyncio.gather(self._load_active_users(db), self._load_restart_states(db)),
-            timeout=max(2.5, _CONFIG_REFRESH_TIMEOUT_S * 2.0),
-        )
+        self._config_invalidated = False
+        users, states = await asyncio.gather(self._load_active_users(db), self._load_restart_states(db))
         self._users = users
         self._config_loaded = True
-        self._config_invalidated = False
         self._last_config_refresh_mono = time.monotonic()
         for document in states:
             self._cache_state(document, dirty=False)
@@ -182,25 +228,33 @@ class StorageRuntimeV48:
         )
 
     async def refresh_config_once(self, db: Any | None = None) -> bool:
-        """Replace the user snapshot only after a complete successful read."""
+        """Replace the user snapshot only after a complete successful read.
+
+        A read that takes long is not given up: with many users that would mean nobody new is ever watched.
+        """
+        started = time.monotonic()
+        self._config_invalidated = False  # a change from here on asks for the next refresh
         try:
-            db = self._db() if db is None else db
-            users = await asyncio.wait_for(
-                self._load_active_users(db), timeout=_CONFIG_REFRESH_TIMEOUT_S
-            )
-        except asyncio.CancelledError:
-            raise
+            users = await self._load_active_users(self._db() if db is None else db)
         except Exception as exc:
+            self._config_invalidated = True
             storage_metrics.set_state("degraded")
-            logger.warning("storage_v48_config_refresh_failed error=%s", type(exc).__name__)
+            logger.warning("storage_v48_config_refresh_failed error=%s", error_text(exc))
             return False
 
         self._users = users
         self._config_loaded = True
-        self._config_invalidated = False
         self._last_config_refresh_mono = time.monotonic()
+        self._config_refresh_took_s = self._last_config_refresh_mono - started
         storage_metrics.set_state("healthy")
         return True
+
+    def _config_refresh_due(self) -> bool:
+        """Reading everybody's settings may take a twentieth of the time, or a fifth right after a change."""
+        idle = time.monotonic() - self._last_config_refresh_mono
+        if self._config_invalidated:
+            return idle >= 4.0 * self._config_refresh_took_s
+        return idle >= max(_CONFIG_REFRESH_S, 20.0 * self._config_refresh_took_s)
 
     def invalidate_user_config(self, user_id: int | None = None) -> None:
         # We intentionally keep last-known-good data until the refresh succeeds.
@@ -209,29 +263,18 @@ class StorageRuntimeV48:
         self._config_invalidated = True
 
     def active_users(self) -> list[dict[str, Any]]:
-        users: list[dict[str, Any]] = []
-        for item in self._users.values():
-            users.append(
-                {
-                    "user_id": int(item["user_id"]),
-                    "location": dict(item.get("location") or {}),
-                    "preferences": deepcopy(item.get("preferences") or {}),
-                    "admin_control": dict(item.get("admin_control") or {}),
-                }
-            )
-        return users
+        """The users to watch for. These are the cached records themselves: read only.
+
+        A record stays the same object until something in it changes.
+        """
+        return list(self._users.values())
 
     def approach_states(self, user_id: int, icao24s: list[str] | set[str]) -> dict[str, dict[str, Any]]:
-        self._prune_states()
-        out: dict[str, dict[str, Any]] = {}
-        for raw in icao24s:
-            icao = str(raw or "").strip()
-            key = (int(user_id), icao)
-            row = self._approach.get(key)
-            if row is not None:
-                self._approach.move_to_end(key)
-                out[icao] = dict(row)
-        return out
+        uid = int(user_id)
+        known = self._user_aircraft.get(uid)
+        if not known:
+            return {}
+        return {icao: dict(self._approach[(uid, icao)]) for icao in known.intersection(icao24s)}
 
     def _cache_state(self, document: dict[str, Any], *, dirty: bool) -> tuple[int, str] | None:
         key = _state_key(document)
@@ -243,12 +286,17 @@ class StorageRuntimeV48:
             return key
         self._approach[key] = dict(document)
         self._approach.move_to_end(key)
+        self._user_aircraft.setdefault(key[0], set()).add(key[1])
         if dirty:
-            version = self._approach_versions.get(key, 0) + 1
-            self._approach_versions[key] = version
-            self._dirty[key] = version
-            self._dirty.move_to_end(key)
-        self._prune_states()
+            self._approach_versions[key] = self._approach_versions.get(key, 0) + 1
+            # A state that is already waiting keeps its place, or one that changes every round is never saved.
+            if document.get("active") or document.get("message_id") or (existing or {}).get("active"):
+                self._candidates.pop(key, None)
+                self._dirty.setdefault(key)
+            elif key not in self._dirty:
+                self._candidates.setdefault(key, time.monotonic() + _CANDIDATE_SAVE_S)
+        if time.monotonic() >= self._next_prune_mono or len(self._approach) > _APPROACH_CACHE_MAX:
+            self._prune_states()
         return key
 
     def _find_state_key_by_id(self, mongo_id: Any) -> tuple[int, str] | None:
@@ -277,12 +325,17 @@ class StorageRuntimeV48:
             return SimpleNamespace(matched_count=0, modified_count=0, upserted_id=None)
 
         existing = self._approach.get(key) or cycle_cache.get(key[1])
-        if existing is None and not upsert:
+        # A late delivery result names the alert it belongs to; the state may already be about the next one.
+        conditions = {name: value for name, value in query.items() if name not in {"_id", "user_id", "aircraft_icao24"}}
+        matches = existing is not None and all(existing.get(name) == value for name, value in conditions.items())
+        if not matches and not (upsert and existing is None):
             return SimpleNamespace(matched_count=0, modified_count=0, upserted_id=None)
         base = dict(existing or {"user_id": key[0], "aircraft_icao24": key[1]})
         document = _apply_mongo_style_update(base, update)
         document.setdefault("user_id", key[0])
         document.setdefault("aircraft_icao24", key[1])
+        if _is_newer(base.get("updated_at"), document.get("updated_at")):
+            document["updated_at"] = base["updated_at"]  # the clock was set back; this is still the latest state
         self._cache_state(document, dirty=True)
         cycle_cache[key[1]] = dict(document)
         return SimpleNamespace(
@@ -291,46 +344,42 @@ class StorageRuntimeV48:
             upserted_id=None,
         )
 
+    def _forget_state(self, key: tuple[int, str]) -> None:
+        self._approach.pop(key, None)
+        self._approach_versions.pop(key, None)
+        self._dirty.pop(key, None)
+        self._candidates.pop(key, None)
+        aircraft = self._user_aircraft.get(key[0])
+        if aircraft is not None:
+            aircraft.discard(key[1])
+            if not aircraft:
+                del self._user_aircraft[key[0]]
+
     def _prune_states(self) -> None:
-        now = datetime.now(timezone.utc)
-        for key, row in list(self._approach.items()):
-            expires = _aware_datetime(row.get("expires_at"))
-            if not row.get("active") and expires is not None and expires <= now and key not in self._dirty:
-                self._approach.pop(key, None)
-                self._approach_versions.pop(key, None)
+        """Forget states that nobody updated for an hour, alerts of aircraft that went out of reach included."""
+        self._next_prune_mono = time.monotonic() + _PRUNE_INTERVAL_S
+        cutoff = datetime.now(timezone.utc) - timedelta(seconds=_STATE_KEEP_S)
+        old: list[tuple[int, str]] = []
+        for key, row in self._approach.items():
+            updated = _aware_datetime(row.get("updated_at"))
+            if updated is not None and updated > cutoff:
+                break  # all others were updated later
+            if key not in self._dirty:
+                old.append(key)
+        for key in old:
+            self._forget_state(key)
 
-        while len(self._approach) > _APPROACH_CACHE_MAX:
-            removable = next(
-                (key for key, row in self._approach.items() if not row.get("active") and key not in self._dirty),
-                None,
-            )
-            if removable is None:
-                removable = next(
-                    (key for key, row in self._approach.items() if not row.get("active")),
-                    None,
-                )
-            if removable is None:
-                removable = next(iter(self._approach))
+        excess = len(self._approach) - _APPROACH_CACHE_MAX
+        if excess <= 0:
+            return
+        # Too many at once: first those without an alert, the oldest first. A tenth more than needed, so that
+        # this does not run again for every new aircraft.
+        order = sorted(self._approach, key=lambda key: (bool(self._approach[key].get("active")), key in self._dirty))
+        for key in order[: excess + _APPROACH_CACHE_MAX // 10]:
+            if key in self._dirty:
                 storage_metrics.record_drop(optional=False)
-                logger.error("storage_v48_active_state_pressure limit=%d", _APPROACH_CACHE_MAX)
-            elif removable in self._dirty:
-                storage_metrics.record_drop(optional=False)
-                logger.error("storage_v48_inactive_dirty_state_dropped key=%s", removable)
-            self._approach.pop(removable, None)
-            self._approach_versions.pop(removable, None)
-            self._dirty.pop(removable, None)
-
-        while len(self._dirty) > _APPROACH_DIRTY_MAX:
-            # Prefer inactive lifecycle records under pathological outage pressure.
-            dropped = next(
-                (key for key in self._dirty if not (self._approach.get(key) or {}).get("active")),
-                None,
-            )
-            if dropped is None:
-                dropped = next(iter(self._dirty))
-            self._dirty.pop(dropped, None)
-            storage_metrics.record_drop(optional=False)
-            logger.error("storage_v48_critical_queue_full dropped=%s limit=%d", dropped, _APPROACH_DIRTY_MAX)
+            self._forget_state(key)
+        logger.error("storage_v48_state_pressure limit=%d forgotten=%d", _APPROACH_CACHE_MAX, excess + _APPROACH_CACHE_MAX // 10)
 
     def enqueue_status_update(self, document_id: str, values: dict[str, Any]) -> None:
         key = str(document_id)
@@ -364,9 +413,9 @@ class StorageRuntimeV48:
         self._optional_pending.move_to_end(key)
         return True
 
-    async def _persist_state(self, db: Any, key: tuple[int, str], version: int, document: dict[str, Any]) -> bool:
-        clean = dict(document)
-        clean.pop("_id", None)
+    async def _save_state(self, collection: Any, key: tuple[int, str], document: dict[str, Any]) -> dict[str, Any] | None:
+        """Save one state in MongoDB. Returns the stored one when that is newer."""
+        clean = {name: value for name, value in document.items() if name != "_id"}
         identity = {"user_id": key[0], "aircraft_icao24": key[1]}
         local_updated = _aware_datetime(clean.get("updated_at"))
         guarded = dict(identity)
@@ -375,42 +424,52 @@ class StorageRuntimeV48:
                 {"updated_at": {"$lte": local_updated}},
                 {"updated_at": {"$exists": False}},
             ]
-        collection = db["approach_states"]
-        result = await asyncio.wait_for(
-            collection.replace_one(guarded, clean, upsert=False),
-            timeout=_WRITE_TIMEOUT_S,
-        )
+        result = await collection.replace_one(guarded, clean, upsert=False)
         if int(getattr(result, "matched_count", 0) or 0) == 0:
-            existing = await asyncio.wait_for(
-                collection.find_one(identity), timeout=_WRITE_TIMEOUT_S
-            )
+            existing = await collection.find_one(identity)
             if existing is not None and _is_newer(existing.get("updated_at"), clean.get("updated_at")):
-                if self._approach_versions.get(key) == version:
-                    self._cache_state(existing, dirty=False)
+                return existing
+            await collection.replace_one(identity, clean, upsert=existing is None)
+        return None
+
+    async def _save_states(self, db: Any) -> int:
+        """Save every state that waits now, in the order in which they started waiting."""
+        in_one_go = getattr(db, "is_plane_alerts_sqlite", False) is True
+        size = _FLUSH_BATCH if in_one_go else 1
+        waiting = list(self._dirty)
+        saved = 0
+        for start in range(0, len(waiting), size):
+            batch = [(key, self._approach_versions.get(key, 0), dict(self._approach[key])) for key in waiting[start:start + size] if key in self._approach]
+            try:
+                if in_one_go:
+                    results = await db["approach_states"].replace_newer(
+                        [document for _, _, document in batch], key=("user_id", "aircraft_icao24"), clock="updated_at"
+                    )
+                else:
+                    results = [await self._save_state(db["approach_states"], key, document) for key, _, document in batch]
+            except Exception:
+                for key, _, _ in batch:
+                    if key in self._dirty:
+                        self._dirty.move_to_end(key)  # the others get their turn before the next try
+                raise
+            for (key, version, _), stored in zip(batch, results):
+                unchanged = self._approach_versions.get(key, 0) == version
+                if isinstance(stored, Exception):
+                    storage_metrics.record_drop(optional=False)
+                    logger.error("storage_v48_state_not_storable user=%s icao=%s error=%s", key[0], key[1], stored)
+                elif stored is not None:
+                    logger.warning("storage_v48_newer_persisted_state_preserved user=%s icao=%s", key[0], key[1])
+                    if unchanged:
+                        self._cache_state(stored, dirty=False)
+                if unchanged:
                     self._dirty.pop(key, None)
-                logger.warning("storage_v48_newer_persisted_state_preserved user=%s icao=%s", key[0], key[1])
-                return True
-            if existing is None:
-                await asyncio.wait_for(
-                    collection.replace_one(identity, clean, upsert=True),
-                    timeout=_WRITE_TIMEOUT_S,
-                )
-            else:
-                await asyncio.wait_for(
-                    collection.replace_one(identity, clean, upsert=False),
-                    timeout=_WRITE_TIMEOUT_S,
-                )
-        if self._approach_versions.get(key) == version:
-            self._dirty.pop(key, None)
-        return True
+                elif key in self._dirty:
+                    self._dirty.move_to_end(key)
+                saved += 1
+        return saved
 
     async def _persist_status(self, db: Any, key: str, version: int, values: dict[str, Any]) -> None:
-        await asyncio.wait_for(
-            db["system_status"].update_one(
-                {"_id": key}, {"$set": values}, upsert=True
-            ),
-            timeout=_WRITE_TIMEOUT_S,
-        )
+        await db["system_status"].update_one({"_id": key}, {"$set": values}, upsert=True)
         current = self._status_pending.get(key)
         if current is not None and current[0] == version:
             self._status_pending.pop(key, None)
@@ -420,43 +479,38 @@ class StorageRuntimeV48:
         delay = max(0.0, time.monotonic() - queued_mono)
         payload["storage_persistence_state"] = "delayed" if delay >= 1.0 else "direct"
         payload["storage_deferred_seconds"] = round(delay, 3)
-        await asyncio.wait_for(
-            db[key[0]].replace_one({"_id": key[1]}, payload, upsert=True),
-            timeout=_WRITE_TIMEOUT_S,
-        )
+        await db[key[0]].replace_one({"_id": key[1]}, payload, upsert=True)
         current = self._optional_pending.get(key)
         if current is not None and current[1].get("_id") == document.get("_id"):
             self._optional_pending.pop(key, None)
 
+    def _flush_failed(self, exc: Exception) -> None:
+        self._flush_failures += 1
+        delay = min(_FLUSH_FAILURE_BACKOFF_MAX_S, _FLUSH_FAILURE_BACKOFF_S * 2 ** min(self._flush_failures - 1, 5))
+        self._next_flush_attempt_mono = time.monotonic() + delay
+        storage_metrics.record_retry()
+        storage_metrics.set_state("degraded")
+        logger.warning("storage_v48_flush_failed error=%s retry_in_s=%.1f", error_text(exc), delay)
+
     async def flush_once(self, db: Any | None = None) -> int:
-        """Persist bounded pending work in priority order; return completed count."""
+        """Save what is waiting, alerts before everything else; return how much was saved.
+
+        A save that has started is waited for however long it takes. It would finish in its thread anyway, and
+        counting it as failed only makes the queue start again with the same record.
+        """
+        now_mono = time.monotonic()
+        while self._candidates and next(iter(self._candidates.values())) <= now_mono:
+            self._dirty.setdefault(self._candidates.popitem(last=False)[0])
         if not self._dirty and not self._status_pending and not self._optional_pending:
             return 0
-        now_mono = time.monotonic()
         if now_mono < self._next_flush_attempt_mono:
-            return 0
-        try:
-            db = self._db() if db is None else db
-        except Exception:
-            storage_metrics.set_state("degraded")
-            self._flush_failures += 1
-            storage_metrics.record_retry()
-            self._next_flush_attempt_mono = now_mono + min(
-                30.0, _FLUSH_FAILURE_BACKOFF_S * (2 ** min(self._flush_failures - 1, 3))
-            )
             return 0
 
         completed = 0
+        self._write_started_mono = now_mono
         try:
-            # User-critical alert lifecycle always drains before diagnostics.
-            for key, version in list(self._dirty.items())[:16]:
-                document = dict(self._approach.get(key) or {})
-                if not document:
-                    self._dirty.pop(key, None)
-                    continue
-                await self._persist_state(db, key, version, document)
-                completed += 1
-
+            db = self._db() if db is None else db
+            completed += await self._save_states(db)
             for key, (version, values) in list(self._status_pending.items())[:8]:
                 await self._persist_status(db, key, version, dict(values))
                 completed += 1
@@ -464,21 +518,11 @@ class StorageRuntimeV48:
             for key, (queued_mono, document) in list(self._optional_pending.items())[:16]:
                 await self._persist_optional(db, key, queued_mono, dict(document))
                 completed += 1
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:
-            self._flush_failures += 1
-            storage_metrics.record_retry()
-            self._next_flush_attempt_mono = time.monotonic() + min(
-                30.0, _FLUSH_FAILURE_BACKOFF_S * (2 ** min(self._flush_failures - 1, 3))
-            )
-            storage_metrics.set_state("degraded")
-            logger.warning(
-                "storage_v48_flush_failed error=%s retry_in_s=%.1f",
-                type(exc).__name__,
-                max(0.0, self._next_flush_attempt_mono - time.monotonic()),
-            )
+            self._flush_failed(exc)
             return completed
+        finally:
+            self._write_started_mono = 0.0
 
         self._flush_failures = 0
         self._next_flush_attempt_mono = 0.0
@@ -489,10 +533,8 @@ class StorageRuntimeV48:
     async def _refresh_loop(self) -> None:
         while True:
             try:
-                elapsed = time.monotonic() - self._last_config_refresh_mono
-                if self._config_invalidated or elapsed >= _CONFIG_REFRESH_S:
-                    await self.refresh_config_once()
-                await asyncio.sleep(0.5)
+                failed = self._config_refresh_due() and not await self.refresh_config_once()
+                await asyncio.sleep(3.0 if failed else 0.5)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -502,12 +544,8 @@ class StorageRuntimeV48:
     async def _flush_loop(self) -> None:
         while True:
             try:
-                completed = await self.flush_once()
-                if self._next_flush_attempt_mono:
-                    delay = max(0.25, min(1.0, self._next_flush_attempt_mono - time.monotonic()))
-                else:
-                    delay = _FLUSH_IDLE_S if completed else 0.5
-                await asyncio.sleep(delay)
+                await self.flush_once()
+                await asyncio.sleep(_FLUSH_IDLE_S)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -522,10 +560,22 @@ class StorageRuntimeV48:
             self._flush_task = asyncio.create_task(self._flush_loop(), name="storage-v48-persistence")
 
     async def close(self) -> None:
+        """Stop the loops, then save everything that still waits, within a few seconds."""
         self._closed = True
         await stop_tasks((self._refresh_task, self._flush_task))
         self._refresh_task = None
         self._flush_task = None
+        for key in self._candidates:
+            self._dirty.setdefault(key)
+        self._candidates.clear()
+        deadline = time.monotonic() + _CLOSE_SAVE_LIMIT_S
+        while self._dirty and time.monotonic() < deadline:
+            self._next_flush_attempt_mono = 0.0  # no point in waiting between attempts now
+            await asyncio.wait({asyncio.create_task(self.flush_once())}, timeout=deadline - time.monotonic())
+            if self._dirty:
+                await asyncio.sleep(0.2)
+        if self._dirty:
+            logger.error("storage_v48_unsaved_at_shutdown states=%d", len(self._dirty))
 
     def snapshot(self) -> dict[str, Any]:
         config_age = (
@@ -534,6 +584,7 @@ class StorageRuntimeV48:
             else None
         )
         retry_in = max(0.0, self._next_flush_attempt_mono - time.monotonic()) if self._next_flush_attempt_mono else 0.0
+        running = time.monotonic() - self._write_started_mono if self._write_started_mono else 0.0
         return {
             "config_loaded": self._config_loaded,
             "monitoring_safe": self.monitoring_safe,
@@ -541,10 +592,13 @@ class StorageRuntimeV48:
             "config_age_s": round(config_age, 1) if config_age is not None else None,
             "cached_encounters": len(self._approach),
             "critical_write_queue_depth": len(self._dirty),
+            "unconfirmed_write_queue_depth": len(self._candidates),
             "status_write_queue_depth": len(self._status_pending),
             "optional_write_queue_depth": len(self._optional_pending),
             "flush_failures": self._flush_failures,
             "flush_retry_in_s": round(retry_in, 1),
+            "write_running_s": round(running, 1),
+            "write_slow": running >= _SLOW_WRITE_S,
         }
 
 

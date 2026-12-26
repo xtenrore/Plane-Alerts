@@ -19,7 +19,7 @@ export interface HourRow {
   closest_km: number | null; altitude_ft: number | null; ground_speed_kt: number | null; heading_deg: number | null; confidence: string; source: string; source_detail: string;
   stage: string; history_days: number; predicted_cpa_at: string; links?: PlaneLinks;
 }
-export interface HourRes { generated_at: string; profile: { id: string; name: string; latitude: number; longitude: number; radius_km: number } | null; rows: HourRow[]; count: number }
+export interface HourRes { generated_at: string; profile: { id: string; name: string; latitude: number; longitude: number; radius_km: number } | null; rows: HourRow[]; count: number; /** Only what the alerts follow is known. */ incomplete?: boolean }
 export interface NodeRow { id: string; node_name: string; lan_url: string; exposure_mode: string; is_online: number; display_handle: string; region_label: string; public_opt_in: number; score: number; total_passes_detected: number; total_rare_passes: number }
 export interface EmailProvider { id: string; name: string; provider_type: string; enabled: boolean; from_email: string; has_secrets: boolean; last_error: string }
 /** What the plane sheet needs. Rows, deep links and push messages are all turned into this. */

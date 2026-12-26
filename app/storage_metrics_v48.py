@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import sqlite3
 import threading
 import time
 from collections import deque
@@ -9,6 +10,12 @@ from typing import Any
 
 _READ_COMMANDS = {"find", "getmore", "aggregate", "count", "countdocuments", "distinct", "ping"}
 _WRITE_COMMANDS = {"insert", "update", "delete", "findandmodify", "bulkwrite", "createindexes", "dropindexes"}
+
+
+def error_text(exc: BaseException) -> str:
+    """The kind of error, with its message only where that cannot contain an address or a password."""
+    message = str(exc) if isinstance(exc, (sqlite3.Error, OSError)) else ""
+    return f"{type(exc).__name__}: {message}" if message else type(exc).__name__
 
 
 def _percentile(values: list[float], q: float) -> float:

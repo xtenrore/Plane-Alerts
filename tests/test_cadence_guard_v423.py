@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import time
-from types import SimpleNamespace
 
+import httpx
 import pytest
 
+from app.aircraft import providers
+from app.intelligence.trajectory import TrajectoryHistoryStore
 from app.worker import cadence_guard_v423 as guard
-from app.worker import v35
+from app.worker import lookout as lookout_module
+from tests.virtual_time import run_virtually
 
 
 class _Cursor:
@@ -112,71 +115,31 @@ async def test_match_prefetches_approach_states_once(monkeypatch):
     assert states.find_one_calls == 0
 
 
-@pytest.mark.asyncio
-async def test_provider_poll_budget_reuses_recent_snapshot(monkeypatch):
-    async def slow_poll(self, region, *, cycle_number, stagger_new_regions):
-        await asyncio.sleep(0.05)
-        raise AssertionError("slow provider poll should be cancelled by the budget")
+def test_slow_source_leaves_the_recent_picture_in_use(monkeypatch):
+    """A source that does not answer neither empties the sky nor stops the round from using what is there."""
+    from app.worker.lookout import Lookout
+    from app.worker.sky import Sky
 
-    monkeypatch.setattr(guard, "_ORIGINAL_POLL", slow_poll)
-    monkeypatch.setattr(guard, "_POLL_BUDGET_S", 0.01)
+    delays = iter([0.1])
 
-    poller = v35.SharedRegionPoller()
-    region = v35.SharedPollRegion(
-        key="shared-test",
-        users=[],
-        latitude=41.0,
-        longitude=29.0,
-        radius_nm=80,
-    )
-    poller._snapshots[region.key] = v35.SharedSnapshot(
-        fetched_mono=time.monotonic() - 1.0,
-        fetched_wall=time.time() - 1.0,
-        aircraft=[_Aircraft("abc", 2.0)],
-        by_provider={"adsb.fi": [_Aircraft("abc", 2.0)]},
-        hot_until_mono=time.monotonic() + 30.0,
-        provider_name="adsb.fi",
-    )
+    async def answer(request):
+        await asyncio.sleep(next(delays, 1000.0))
+        row = {"hex": "abc", "flight": "THY1", "lat": 41.2, "lon": 29.0, "seen_pos": 2.0, "gs": 250, "track": 90, "alt_baro": 9000, "t": "A321"}
+        return httpx.Response(200, json={"now": time.time(), "ac": [row]})
 
-    result = await guard._poll_bounded(
-        poller,
-        region,
-        cycle_number=1,
-        stagger_new_regions=False,
-    )
+    async def scenario():
+        monkeypatch.setattr(providers, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+        monkeypatch.setattr(guard.monitor, "_provider_manager", providers.ProviderManager())
+        monkeypatch.setattr(guard.monitor, "_history", TrajectoryHistoryStore())
+        monkeypatch.setattr(lookout_module, "remember_passes", lambda *_a: asyncio.sleep(0))
+        lookout = Lookout(Sky())
+        lookout.watch([{"user_id": 7, "location": {"latitude": 41.0, "longitude": 29.0, "radius_km": 15.0}, "preferences": {}}])
+        assert lookout.picture(41.0, 29.0, 80) is None, "without any answer there is no picture, not an empty one"
+        lookout.ensure_running()
+        await asyncio.sleep(30.0)
+        return lookout.picture(41.0, 29.0, 80)
 
-    assert result.cache_hit is True
-    assert result.fresh is False
-    assert result.provider_name == "budget-continuity"
-    assert [aircraft.icao24 for aircraft in result.aircraft] == ["abc"]
-    assert result.aircraft[0].position_age_s >= 3.0
-
-
-@pytest.mark.asyncio
-async def test_provider_poll_budget_returns_empty_without_safe_snapshot(monkeypatch):
-    async def slow_poll(self, region, *, cycle_number, stagger_new_regions):
-        await asyncio.sleep(0.05)
-        return v35.PollResult([], {}, True, False, 1, "late", 0.0)
-
-    monkeypatch.setattr(guard, "_ORIGINAL_POLL", slow_poll)
-    monkeypatch.setattr(guard, "_POLL_BUDGET_S", 0.01)
-
-    poller = v35.SharedRegionPoller()
-    region = v35.SharedPollRegion(
-        key="shared-empty",
-        users=[],
-        latitude=41.0,
-        longitude=29.0,
-        radius_nm=80,
-    )
-
-    result = await guard._poll_bounded(
-        poller,
-        region,
-        cycle_number=1,
-        stagger_new_regions=False,
-    )
-
-    assert result.aircraft == []
-    assert result.cache_hit is True
-    assert result.provider_name == "budget-timeout"
+    (aircraft,) = run_virtually(scenario())
+    assert aircraft.icao24 == "abc"
+    assert aircraft.position_age_s >= 29.0, "the age of an old position is not hidden"
+    assert aircraft.longitude > 29.02, "but it has flown on since"

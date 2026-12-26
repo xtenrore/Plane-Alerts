@@ -1,27 +1,30 @@
 """Regression tests for Plane Alerts v7.8.0 Prediction Lab root-cause fixes:
 1. AircraftDataProvider.time_until_ready_s() accurately distinguishes brief _min_interval pacing from circuit-open cooldowns.
-2. Sentinel Network deprioritizes providers pinned as sticky by live v35 user regions and re-checks can_request_now() before each query.
-3. v35 SharedRegionPoller briefly awaits a healthy provider's remaining _min_interval (<= 2.1s) instead of immediately dropping out to stale continuity data across 12 randomized real commercial airports.
+2. The Prediction Lab regions never take a turn that the alerts want, and use the alerts' picture where it covers them.
+3. The alert loop waits for its turn at a healthy source instead of falling back to old data, across 12 randomized real commercial airports.
 """
 from __future__ import annotations
 
+import asyncio
 import math
 import random
 import sqlite3
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 
-from app.aircraft.providers import ADSBFiProvider, ADSBLolProvider
-from app.sentinel_network import (
-    SentinelRegion,
-    _poll_sentinel_region,
-    _region_provider_candidates,
-)
-from app.worker.v35 import SharedPollRegion, SharedRegionPoller
+from app.aircraft import providers
+from app.aircraft.providers import ALERTS, LAB, ADSBFiProvider, ADSBLolProvider, ProviderManager
+from app.intelligence.trajectory import TrajectoryHistoryStore
+from app.sentinel_network import SentinelRegion, _poll_sentinel_region
+from app.worker import lookout as lookout_module
+from app.worker import monitor
+from app.worker.lookout import Lookout
+from app.worker.sky import Sky
+from tests.virtual_time import run_virtually
 
 
 def _sample_real_airports(count: int = 12, seed: int = 78) -> list[dict]:
@@ -60,97 +63,80 @@ def test_provider_time_until_ready_distinguishes_min_interval_vs_circuit_open():
     assert math.isinf(p.time_until_ready_s())
 
 
-def test_sentinel_deprioritizes_live_v35_sticky_provider():
-    p_lol = ADSBLolProvider()
-    p_fi = ADSBFiProvider()
-    fake_manager = SimpleNamespace(
-        _provider_by_name={"adsb.lol": p_lol, "adsb.fi": p_fi}
-    )
-    cursors: dict[str, int] = {"frankfurt": 1}  # would normally pick adsb.fi first
-    with patch("app.sentinel_network._live_sticky_public_providers", return_value={"adsb.fi"}):
-        ordered = _region_provider_candidates("frankfurt", fake_manager, region_cursors=cursors)
-    assert ordered[0] != "adsb.fi"
-    assert "adsb.fi" in ordered
+def _source(answers):
+    async def answer(request: httpx.Request) -> httpx.Response:
+        answers.append(str(request.url))
+        parts = str(request.url).split("/")
+        row = {"hex": "abc123", "flight": "THY1", "lat": float(parts[parts.index("lat") + 1]), "lon": float(parts[parts.index("lon") + 1]), "seen_pos": 1.0, "gs": 300, "track": 90, "alt_baro": 9000, "t": "A321"}
+        return httpx.Response(200, json={"now": time.time(), "ac": [row]})
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(answer))
+
+
+def test_prediction_lab_only_gets_turns_the_alerts_do_not_want():
+    """While alerts want every turn at adsb.fi, a Prediction Lab region stands in line in vain and gives up."""
+
+    async def scenario():
+        source, turns = ADSBFiProvider(), []
+
+        async def alerts():
+            while True:
+                assert await source.take_turn(ALERTS, 10.0)
+                turns.append("alerts")
+
+        busy = asyncio.create_task(alerts())
+        await asyncio.sleep(3.0)
+        got_one = await source.take_turn(LAB, 5.0)
+        busy.cancel()
+        await asyncio.sleep(2.0)
+        return got_one, len(turns), await source.take_turn(LAB, 5.0)
+
+    got_one, alerts, later = run_virtually(scenario())
+    assert not got_one and alerts >= 7
+    assert later, "with nobody else in line the turn is free"
+
+
+def test_prediction_lab_leaves_the_daily_allowance_of_adsb_lol_alone():
+    source = ADSBLolProvider()
+    assert source.can_request_now(ALERTS) and not source.can_request_now(LAB)
+    source.allowance.left = source.allowance.size
+    assert source.can_request_now(LAB), "a full store means that nobody else needed it"
 
 
 @pytest.mark.asyncio
-async def test_sentinel_rechecks_can_request_now_before_querying_each_candidate():
-    """If live v35 consumes adsb.fi while sentinel is awaiting adsb.lol, sentinel skips adsb.fi instead of triggering adsb_no_provider_available."""
-    p_lol = ADSBLolProvider()
-    p_fi = ADSBFiProvider()
-    queried: list[str] = []
+async def test_prediction_lab_uses_the_picture_the_alerts_already_have():
+    async def forbidden(**_kwargs):
+        raise AssertionError("asked again for a region that is already known")
 
-    async def fake_query_providers(*, latitude, longitude, radius_nm, provider_names):
-        name = provider_names[0]
-        queried.append(name)
-        if name == "adsb.lol":
-            # Simulate concurrent live v35 poll consuming adsb.fi right now
-            p_fi._record_request_started()
-            return [], {"adsb.lol": []}
-        return [], {name: []}
-
-    p_air = ADSBFiProvider()
-    p_air.record_failure("HTTP 403", auth_rejected=True)
-    p_one = ADSBFiProvider()
-    p_one.record_failure("HTTP 403", auth_rejected=True)
-    fake_manager = SimpleNamespace(
-        _provider_by_name={"adsb.lol": p_lol, "adsb.fi": p_fi, "airplanes.live": p_air, "adsb.one": p_one},
-        query_providers=fake_query_providers,
-    )
-    region = SentinelRegion("rome", "Rome", 41.8, 12.2)
-    with patch("app.sentinel_network._live_sticky_public_providers", return_value=set()):
-        await _poll_sentinel_region(region, fake_manager, region_cursors={"rome": 0})
-    assert queried == ["adsb.lol"]
-    assert "adsb.fi" not in queried
+    plane = SimpleNamespace(icao24="abc123")
+    manager = SimpleNamespace(shared_picture=lambda *_a, **_k: [plane], query_providers=forbidden)
+    aircraft, provider, _ = await _poll_sentinel_region(SentinelRegion("rome", "Rome", 41.8, 12.2), manager, region_cursors={"rome": 0})
+    assert aircraft == [plane] and provider == "shared"
 
 
-@pytest.mark.asyncio
-async def test_v35_poller_awaits_brief_min_interval_across_12_random_real_airports():
-    """Across 12 random real airports, v35 waits briefly for a healthy provider inside _min_interval instead of falling back to continuity."""
+def test_alert_loop_waits_for_its_turn_across_12_random_real_airports(monkeypatch):
+    """Across 12 random real airports, a source that is healthy but was asked a moment ago is waited for."""
     airports = _sample_real_airports(count=12, seed=78)
     assert len(airports) == 12
 
+    async def look_at(ap):
+        asked = []
+        manager = ProviderManager()
+        monkeypatch.setattr(providers, "_http_client", _source(asked))
+        monkeypatch.setattr(monitor, "_provider_manager", manager)
+        monkeypatch.setattr(monitor, "_history", TrajectoryHistoryStore())
+        monkeypatch.setattr(lookout_module, "remember_passes", lambda *_a: asyncio.sleep(0))
+        manager.adsb_fi._last_request_mono = time.monotonic()  # inside the pause between two requests
+        manager.adsb_lol.record_failure("HTTP 429", rate_limited=True, retry_after_s=120.0)
+        lookout = Lookout(Sky())
+        place = {"latitude": float(ap["latitude_deg"]), "longitude": float(ap["longitude_deg"]), "radius_km": 8.0}
+        lookout.watch([{"user_id": 1, "location": place, "preferences": {}}])
+        lookout.ensure_running()
+        await asyncio.sleep(2.0)
+        known = list(lookout.sky.known.values())
+        await lookout.close()
+        assert len(asked) == 1 and "adsb.fi" in asked[0]
+        assert [entry.source for entry in known] == ["adsb.fi"], ap["ident"]
+
     for ap in airports:
-        poller = SharedRegionPoller()
-        p_fi = ADSBFiProvider()
-        p_fi._min_interval = 0.05
-        p_fi._last_request_mono = time.monotonic()  # inside 50ms _min_interval
-
-        p_lol = ADSBLolProvider()
-        p_lol.record_failure("HTTP 429", rate_limited=True, retry_after_s=120.0)
-        p_air = ADSBFiProvider()
-        p_air.record_failure("HTTP 403", auth_rejected=True)
-        p_one = ADSBFiProvider()
-        p_one.record_failure("HTTP 403", auth_rejected=True)
-        p_os = ADSBFiProvider()
-        p_os.record_failure("HTTP 403", auth_rejected=True)
-
-        fake_ac = [SimpleNamespace(icao24="abc123", latitude=ap["latitude_deg"], longitude=ap["longitude_deg"], position_age_s=1.0)]
-
-        async def fake_query_providers(*, latitude, longitude, radius_nm, provider_names):
-            return fake_ac, {provider_names[0]: fake_ac}
-
-        fake_mgr = SimpleNamespace(
-            _provider_by_name={
-                "adsb.lol": p_lol,
-                "adsb.fi": p_fi,
-                "airplanes.live": p_air,
-                "adsb.one": p_one,
-            },
-            opensky=p_os,
-            query_providers=fake_query_providers,
-        )
-        region = SharedPollRegion(
-            key=f"shared-{ap['ident']}",
-            users=[{"user_id": 1, "location": {"latitude": float(ap["latitude_deg"]), "longitude": float(ap["longitude_deg"]), "radius_km": 8.0}}],
-            latitude=float(ap["latitude_deg"]),
-            longitude=float(ap["longitude_deg"]),
-            radius_nm=60,
-        )
-        with patch("app.worker.v35.monitor._provider_manager", fake_mgr):
-            res = await poller.poll(region, cycle_number=0, stagger_new_regions=False)
-
-        assert res.fresh is True
-        assert res.provider_name == "adsb.fi"
-        assert res.provider_queries == 1
-        assert len(res.aircraft) == 1
+        run_virtually(look_at(ap))

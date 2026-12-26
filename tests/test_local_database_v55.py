@@ -93,7 +93,9 @@ async def test_existing_plane_alerts_schema_migrations_run_on_sqlite(tmp_path: P
 
 
 @pytest.mark.asyncio
-async def test_storage_runtime_can_warm_from_sqlite_without_changing_live_semantics(tmp_path: Path):
+async def test_storage_runtime_can_warm_from_sqlite_without_changing_live_semantics(tmp_path: Path, monkeypatch):
+    # The accounts of whichever test ran before are watched too, and are not the subject here.
+    monkeypatch.setattr("app.v7.live_bridge.load_active_v7_monitor_users", lambda *_a, **_k: [])
     db = SQLiteDatabase(tmp_path / "planealerts.db")
     revision = "r1"
     now = datetime.now(timezone.utc)

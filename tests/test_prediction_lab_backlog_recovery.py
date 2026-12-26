@@ -12,7 +12,6 @@ from app.prediction_lab_schema_guard import (
     LEGACY_EXPORT_SCHEMAS,
     RECOVERY_BRIDGE_VERSION,
     _validate_payload_compat,
-    _write_evidence_with_envelope,
 )
 
 LEGACY_SCHEMA = "plane-alerts-shadow-evaluation-v52"
@@ -30,7 +29,7 @@ def _event(schema: str, event_id: str) -> dict:
 
 
 def test_new_legacy_shaped_event_is_wrapped_in_canonical_spool_schema(tmp_path: Path) -> None:
-    path = _write_evidence_with_envelope(_event(LEGACY_SCHEMA, "evt-input"), root=tmp_path)
+    path = files.write_evidence(_event(LEGACY_SCHEMA, "evt-input"), root=tmp_path)
     payload = json.loads(path.read_text(encoding="utf-8"))
 
     assert payload["schema"] == files.SCHEMA_VERSION

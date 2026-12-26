@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import Any, Iterable
-from urllib.parse import quote
 
 from app.aircraft.providers import get_http_client
 from app.config import settings
@@ -337,7 +336,6 @@ class RouteHistoryService:
 
     def __init__(self) -> None:
         self._last_sample: dict[str, tuple[float, float, float]] = {}
-        self._route_cache: dict[str, tuple[float, FlightRouteInfo | None]] = {}
 
     async def observe(self, ac: Any, *, now: float | None = None) -> None:
         key = normalize_flight_key(getattr(ac, "callsign", ""))
@@ -392,68 +390,15 @@ class RouteHistoryService:
 
     def cached_route(self, callsign: str) -> FlightRouteInfo | None:
         """Last resolved route for a callsign, without any network call."""
-        cached = self._route_cache.get(normalize_flight_key(callsign))
-        return cached[1] if cached else None
+        from app.intelligence.route_guard import destination_resolver
+
+        return destination_resolver.known(normalize_flight_key(callsign))
 
     async def resolve_route(self, ac: Any) -> FlightRouteInfo | None:
-        key = normalize_flight_key(getattr(ac, "callsign", ""))
-        if not key or getattr(ac, "latitude", None) is None or getattr(ac, "longitude", None) is None:
-            return None
+        """The route of a flight, from the look-up that the whole server shares (``route_guard.DestinationResolver``)."""
+        from app.intelligence.route_guard import destination_resolver
 
-        now = time.monotonic()
-        cached = self._route_cache.get(key)
-        if cached:
-            ttl = max(60, int(settings.route_lookup_cache_seconds)) if cached[1] is not None else 60
-            if now - cached[0] < ttl:
-                return cached[1]
-
-        client = await get_http_client()
-        lat = float(ac.latitude)
-        lon = float(ac.longitude)
-        route: FlightRouteInfo | None = None
-
-        # Preferred bulk endpoint. Railway has occasionally received a non-JSON
-        # 200 response from it, so JSON decoding failure is intentionally recoverable.
-        bulk_status: int | None = None
-        try:
-            response = await client.post(
-                settings.route_lookup_url,
-                json={"planes": [{"callsign": key, "lat": lat, "lng": lon}]},
-            )
-            bulk_status = response.status_code
-            response.raise_for_status()
-            route = _route_info(key, response.json())
-        except Exception as exc:
-            logger.info(
-                "route_lookup_bulk_failed callsign=%s status=%s error=%s",
-                key,
-                bulk_status if bulk_status is not None else "na",
-                type(exc).__name__,
-            )
-
-        # Official ADSB.lol single-route endpoint. It returns the same airport
-        # metadata and calculates the plausible flag from the live position.
-        if route is None:
-            single_status: int | None = None
-            try:
-                url = (
-                    f"{settings.route_lookup_single_url.rstrip('/')}"
-                    f"/{quote(key, safe='')}/{lat:.5f}/{lon:.5f}"
-                )
-                response = await client.get(url)
-                single_status = response.status_code
-                response.raise_for_status()
-                route = _route_info(key, response.json())
-            except Exception as exc:
-                logger.info(
-                    "route_lookup_single_failed callsign=%s status=%s error=%s",
-                    key,
-                    single_status if single_status is not None else "na",
-                    type(exc).__name__,
-                )
-
-        self._route_cache[key] = (now, route)
-        return route
+        return await destination_resolver.resolve(ac)
 
     async def evaluate(
         self,

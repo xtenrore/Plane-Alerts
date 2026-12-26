@@ -30,6 +30,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from app.admin.auth import basic_password, password_is_right
 from app.config import settings
 from app.prediction_lab_triage_v61 import build_triage_queue
 from app.private_ai_ops_v63 import DATA_BRANCH_NAME, PRIVATE_AI_OPS_VERSION
@@ -107,7 +108,7 @@ def verify_ai_ops_session_cookie(token: str) -> bool:
         hashlib.sha256,
     ).digest()
     expected_b64 = base64.urlsafe_b64encode(expected).decode("ascii").rstrip("=")
-    return hmac.compare_digest(expected_b64, supplied_sig)
+    return hmac.compare_digest(expected_b64.encode("utf-8"), supplied_sig.encode("utf-8"))
 
 
 def _is_request_authenticated(request: Request) -> bool:
@@ -117,16 +118,8 @@ def _is_request_authenticated(request: Request) -> bool:
     cookie_val = request.cookies.get(SESSION_COOKIE_NAME, "")
     if verify_ai_ops_session_cookie(cookie_val):
         return True
-    auth = request.headers.get("authorization", "")
-    if auth.lower().startswith("basic "):
-        try:
-            decoded = base64.b64decode(auth.split(" ", 1)[1]).decode("utf-8")
-            _, password = decoded.split(":", 1)
-        except Exception:
-            password = ""
-        if hmac.compare_digest(password, secret):
-            return True
-    return False
+    password = basic_password(request)
+    return bool(password) and password_is_right(password, request)
 
 
 async def require_ai_ops_admin(request: Request) -> None:
@@ -626,7 +619,7 @@ async def ai_ops_login(payload: LoginPayload, request: Request, response: Respon
     configured = _session_secret()
     if not configured:
         raise HTTPException(status_code=503, detail="ADMIN_PASSWORD is not configured on this server")
-    if not hmac.compare_digest(payload.password, configured):
+    if not password_is_right(payload.password, request):
         raise HTTPException(status_code=401, detail="Invalid admin password")
     token = make_ai_ops_session_cookie()
     is_https = (

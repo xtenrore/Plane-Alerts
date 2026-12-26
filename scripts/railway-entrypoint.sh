@@ -24,4 +24,4 @@ if [ -n "${RAILWAY_ENVIRONMENT:-}" ]; then
   fi
 fi
 
-exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8000}" --workers 1
+exec python "$(dirname "$0")/planealerts" serve app.main:app --host 0.0.0.0 --port "${PORT:-8000}"

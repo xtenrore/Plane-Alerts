@@ -1,10 +1,17 @@
 """Static asset & SPA route serving for the compiled Plane Alerts v7.0 TypeScript PWA."""
 from __future__ import annotations
 
+from functools import lru_cache
+import hashlib
+from html import escape
+import os
+import re
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse, PlainTextResponse, Response
+
+from app.config import settings
 
 STATIC_DIST_DIR = Path(__file__).resolve().parent / "static_dist"
 
@@ -19,11 +26,36 @@ def has_built_frontend() -> bool:
     return _index_file().is_file()
 
 
-def serve_spa_index() -> FileResponse:
+def configured_address() -> str:
+    """The public address of this server, or nothing when none was set up."""
+    address = settings.v7_public_base_url.strip().rstrip("/")
+    return address if address.startswith(("http://", "https://")) else ""
+
+
+_BUILT_FOR = "https://planealerts.xtenrore.com"  # what frontend/index.html says
+_ONLY_WITH_AN_ADDRESS = ('rel="canonical"', 'property="og:url"', '"url":')
+
+
+@lru_cache(maxsize=4)
+def _page(path: Path, _changed: int, address: str) -> tuple[bytes, str]:
+    """The start page for this server. Otherwise every installation tells search engines that it is a copy of ours."""
+    text = path.read_text(encoding="utf-8")
+    if address:
+        text = text.replace(_BUILT_FOR, escape(address))
+    else:
+        lines = text.splitlines(keepends=True)
+        text = "".join(line for line in lines if _BUILT_FOR not in line or not any(mark in line for mark in _ONLY_WITH_AN_ADDRESS))
+        text = text.replace(_BUILT_FOR, "")
+    body = text.encode("utf-8")
+    return body, f'"{hashlib.sha256(body).hexdigest()[:32]}"'
+
+
+def serve_spa_index() -> Response:
     idx = _index_file()
     if not idx.is_file():
         raise HTTPException(status_code=404, detail="Plane Alerts v7 frontend bundle is not built.")
-    return FileResponse(idx, media_type="text/html", headers={"Cache-Control": "no-cache"})
+    body, etag = _page(idx, idx.stat().st_mtime_ns, configured_address())
+    return Response(body, media_type="text/html", headers={"Cache-Control": "no-cache", "ETag": etag})
 
 
 def _safe_child(subdir: str, filename: str) -> Path:
@@ -70,6 +102,39 @@ async def pwa_icons(filename: str) -> FileResponse:
     return FileResponse(path, headers={"Cache-Control": "public, max-age=86400"})
 
 
+def _site_address(request: Request) -> str:
+    """The public address of this server: the one that was set up, or else the one it was asked under."""
+    return configured_address() or str(request.base_url).rstrip("/")
+
+
+@frontend_router.get("/sitemap.xml")
+async def sitemap(request: Request) -> Response:
+    base = escape(_site_address(request))
+    pages = "".join(f"  <url><loc>{base}{path}</loc></url>\n" for path in ("/", "/developers", "/auth"))
+    return Response(
+        f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{pages}</urlset>\n',
+        media_type="application/xml",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+@frontend_router.get("/robots.txt")
+async def robots(request: Request) -> PlainTextResponse:
+    closed = "".join(f"Disallow: {path}\n" for path in ("/app", "/summaries", "/settings/", "/setup", "/admin", "/api/internal/"))
+    return PlainTextResponse(
+        f"User-agent: *\n{closed}Allow: /\nSitemap: {_site_address(request)}/sitemap.xml\n",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+_GOOGLE_PROOF = os.getenv("GOOGLE_SITE_VERIFICATION_FILE", "").strip()
+if re.fullmatch(r"google[0-9a-z]+\.html", _GOOGLE_PROOF):
+
+    @frontend_router.get(f"/{_GOOGLE_PROOF}")
+    async def google_site_verification() -> PlainTextResponse:
+        return PlainTextResponse(f"google-site-verification: {_GOOGLE_PROOF}\n")
+
+
 @frontend_router.get("/developers")
 @frontend_router.get("/auth")
 @frontend_router.get("/setup")
@@ -77,5 +142,5 @@ async def pwa_icons(filename: str) -> FileResponse:
 @frontend_router.get("/summaries")
 @frontend_router.get("/admin-v7")
 @frontend_router.get("/settings/{rest:path}")
-async def pwa_spa_routes(rest: str = "") -> FileResponse:
+async def pwa_spa_routes(rest: str = "") -> Response:
     return serve_spa_index()

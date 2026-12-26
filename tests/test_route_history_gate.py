@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 import app.intelligence.route_history as route_history
+from app.intelligence import route_guard
 from app.intelligence.route_history import AirportInfo, RouteHistoryService, evaluate_route_gate, normalize_flight_key, route_similarity_km
 
 
@@ -121,10 +122,9 @@ class FakeRouteClient:
     def __init__(self):
         self.single_called = False
 
-    async def post(self, *args, **kwargs):
-        return FakeResponse(json_error=True)
-
     async def get(self, url, *args, **kwargs):
+        if "adsbdb" in url:
+            return FakeResponse(json_error=True)
         self.single_called = True
         assert "/THY1017/" in url
         return FakeResponse({
@@ -139,13 +139,14 @@ class FakeRouteClient:
 
 
 @pytest.mark.asyncio
-async def test_route_lookup_falls_back_to_single_endpoint_when_bulk_is_not_json(monkeypatch):
+async def test_route_lookup_asks_adsb_lol_when_adsbdb_gives_no_answer(monkeypatch):
     client = FakeRouteClient()
 
     async def fake_get_http_client():
         return client
 
     monkeypatch.setattr(route_history, "get_http_client", fake_get_http_client)
+    monkeypatch.setattr(route_guard, "destination_resolver", route_guard.DestinationResolver())
     service = RouteHistoryService()
     ac = SimpleNamespace(callsign="THY1017", latitude=41.5, longitude=28.75)
     resolved = await service.resolve_route(ac)

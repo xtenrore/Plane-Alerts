@@ -337,8 +337,16 @@ async def test_slow_destination_lookup_does_not_delay_monitor_cycle(monkeypatch)
     result = await gate(ac, prediction())
     elapsed = time.perf_counter() - started
     assert elapsed < 0.05
+    assert not result.suppress_alert  # the first look cannot send an alert, so there is nothing to hold back
+
+    async def look_again(waited_s):
+        destination_resolver._asked_at["THY888"] = time.monotonic() - waited_s
+        return await gate(ac, prediction())
+
+    result = await look_again(5.0)
     assert result.suppress_alert
     assert "held without blocking" in result.reason
+    assert not (await look_again(15.0)).suppress_alert  # nobody waits for ever
 
 
 @pytest.mark.asyncio

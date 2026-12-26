@@ -20,13 +20,15 @@ from app.notification_volume_v563 import (
     notification_history_collection,
     retention_deadline,
 )
+from app.storage_metrics_v48 import error_text
 from app.task_shutdown import stop_tasks
 
 logger = logging.getLogger(__name__)
 
 _QUEUE_LIMIT = 256
-_WORK_TIMEOUT_S = 10.0
+_RETRY_PAUSE_S = 0.5
 _AUX_TIMEOUT_S = 6.0
+_CLOSE_LIMIT_S = 5.0
 _queue: asyncio.Queue | None = None
 _worker: asyncio.Task | None = None
 _dropped = 0
@@ -111,6 +113,7 @@ async def _persist_event(payload: dict[str, Any]) -> None:
                 "user_id": payload.get("user_id"),
                 "aircraft_icao24": payload.get("aircraft_icao24") or "",
                 "aircraft_type": payload.get("aircraft_type") or "",
+                "callsign": payload.get("callsign") or "",
                 "distance_km": payload.get("distance_km"),
                 "projected_closest_km": payload.get("projected_closest_km"),
                 "observed_closest_km": payload.get("observed_closest_km"),
@@ -151,15 +154,23 @@ async def _run_item(
     payload: dict[str, Any] | None,
     auxiliary: Callable[[], Awaitable[None]] | None,
 ) -> None:
-    if payload is not None:
-        await asyncio.wait_for(_persist_event(payload), timeout=_WORK_TIMEOUT_S)
-    if auxiliary is not None:
-        try:
-            await asyncio.wait_for(auxiliary(), timeout=_AUX_TIMEOUT_S)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.warning("notification_auxiliary_work_failed", exc_info=True)
+    """Save the history entry, once more when that fails, and in any case the details behind the buttons."""
+    try:
+        if payload is not None:
+            try:
+                await _persist_event(payload)
+            except Exception as exc:
+                logger.warning("notification_history_save_failed error=%s action=retry", error_text(exc))
+                await asyncio.sleep(_RETRY_PAUSE_S)
+                await _persist_event(payload)
+    finally:
+        if auxiliary is not None:
+            try:
+                await asyncio.wait_for(auxiliary(), timeout=_AUX_TIMEOUT_S)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("notification_auxiliary_work_failed", exc_info=True)
 
 
 async def _worker_loop(queue: asyncio.Queue) -> None:
@@ -236,7 +247,14 @@ def snapshot() -> dict[str, int]:
 
 
 async def close() -> None:
-    global _worker
+    """Save what still waits, within a few seconds, then stop."""
+    global _worker, _queue
+    if _queue is not None and _worker is not None and not _worker.done():
+        saved = asyncio.ensure_future(_queue.join())
+        await asyncio.wait({saved}, timeout=_CLOSE_LIMIT_S)
+        saved.cancel()
+        if _queue.qsize():
+            logger.error("notification_history_unsaved_at_shutdown entries=%d", _queue.qsize())
     await stop_tasks((_worker,))
-    _worker = None
+    _worker = _queue = None
     await close_notification_volume()

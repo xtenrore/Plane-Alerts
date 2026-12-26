@@ -8,7 +8,6 @@ from app.intelligence.prediction_v46 import (
     freshness_limit_s,
     position_uncertainty_km,
     predict_trajectory_v46,
-    reset_v46_state_for_tests,
     turn_evidence,
 )
 
@@ -18,13 +17,6 @@ USER = (41.0, 29.0)
 
 def sample(lat, lon, heading, *, speed=420.0, t=NOW, age=0.0, alt=3500.0, vr=0.0):
     return HistorySample(t, lat, lon, alt, speed, heading, vr, age)
-
-
-@pytest.fixture(autouse=True)
-def _reset():
-    reset_v46_state_for_tests()
-    yield
-    reset_v46_state_for_tests()
 
 
 def test_speed_dependent_freshness_is_bounded_and_faster_tightens_limit():

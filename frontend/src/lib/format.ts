@@ -37,6 +37,8 @@ export function ago(iso?: string | null): string {
 }
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 export const errText = (e: unknown, fallback: string) => (e instanceof Error && e.message ? e.message : fallback);
+/** Why something is missing, for places that try again by themselves. */
+export const passingText = (e: unknown) => `${errText(e, "This could not be loaded.").replace(/\s*Try again in \d+ s\.$/, "")} Trying again by itself.`;
 export function icaoTokens(raw: string): string[] {
   return raw.split(/[\s,;]+/).map((s) => s.trim().toUpperCase()).filter((s) => /^[A-Z0-9]{2,4}$/.test(s));
 }

@@ -1,10 +1,11 @@
 """Telegram commands/callbacks for Plane? v3.4 spotting intelligence."""
 from __future__ import annotations
-import logging
+import logging, re
 from html import escape
 from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import Application, ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
+from app.alert_profiles import change_active_config
 from app.bot.states import UserState, clear_user_state, get_temp_data, set_user_state
 from app.database import preferences_col
 from app.photography.formatting import camera_profile_message, conditions_message, lens_profile_message, recommendation_message
@@ -90,8 +91,9 @@ async def cmd_spotting(update:Update,context:ContextTypes.DEFAULT_TYPE)->None:
                     spot["max_auto_iso"]=val_iso
                 except ValueError:errors.append(token)
             elif k in {"shutter","shutterfloor"}:
-                try:spot["shutter_floor"]=max(250,min(8000,int(v.lstrip("1/"))))
-                except ValueError:errors.append(token)
+                speed=re.fullmatch(r"(?:1/)?(\d{1,5})s?",v.lower())
+                if speed:spot["shutter_floor"]=max(250,min(8000,int(speed.group(1))))
+                else:errors.append(token)
             elif k in {"ev","evbias"}:
                 try:spot["ev_bias"]=round(max(-2.0,min(2.0,float(v))),2)
                 except ValueError:errors.append(token)
@@ -101,7 +103,7 @@ async def cmd_spotting(update:Update,context:ContextTypes.DEFAULT_TYPE)->None:
                 spot[{"approach":"approach_alerts","ready":"camera_ready_alerts","photo":"photo_now_alerts","contrail":"contrail_alerts","moon":"moon_crossing_alerts","solar":"solar_crossing_alerts"}[k]]=val
             elif k=="confidence" and v.capitalize() in {"High","Medium","Low","Uncertain"}:spot["min_confidence"]=v.capitalize()
             else:errors.append(token)
-        await preferences_col().update_one({"user_id":user.id},{"$set":{"spotting":spot}},upsert=True)
+        await change_active_config(user.id,lambda config:config.setdefault("preferences",{}).update(spotting=spot))
         if errors:await msg.reply_text("Ignored invalid setting(s): "+", ".join(escape(x,quote=True) for x in errors),parse_mode=ParseMode.HTML)
     defaults={"mode":"Standard aviation","clean_iso_ceiling":spot.get("max_auto_iso",3200),"shutter_floor":2000,"ev_bias":0.0,"approach_alerts":True,"camera_ready_alerts":True,"photo_now_alerts":True,"contrail_alerts":True,"moon_crossing_alerts":True,"solar_crossing_alerts":False,"min_confidence":"Low"}; defaults.update(spot)
     await msg.reply_text("🎯 <b>Spotting Mode settings (Manual Exposure v6.1)</b>\n"+f"Mode: <b>{escape(str(defaults['mode']))}</b>\nShutter floor: <b>1/{defaults['shutter_floor']}s</b> · Clean ISO ceiling: <b>ISO {defaults['clean_iso_ceiling']}</b> · EV bias: <b>{float(defaults['ev_bias']):+.1f} EV</b>\nMin trajectory confidence: <b>{defaults['min_confidence']}</b>\n\n"+f"Approach: {'on' if defaults['approach_alerts'] else 'off'} · Camera ready: {'on' if defaults['camera_ready_alerts'] else 'off'} · PHOTO NOW: {'on' if defaults['photo_now_alerts'] else 'off'}\n"+f"Contrail: {'on' if defaults['contrail_alerts'] else 'off'} · Moon crossing: {'on' if defaults['moon_crossing_alerts'] else 'off'} · Solar crossing: {'on' if defaults['solar_crossing_alerts'] else 'off'}\n\n"+"Change with: <code>/spotting mode=standard shutter=2000 iso=3200 ev=+0.3 confidence=medium</code>\nModes: standard, maximum-detail, prop-blur, night, silhouette, contrail, emergency.\n\n☀️ Solar-crossing alerts are off by default and always include solar-viewing safety guidance.",parse_mode=ParseMode.HTML)

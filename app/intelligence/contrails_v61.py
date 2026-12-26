@@ -20,7 +20,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-import httpx
+from app.aircraft.providers import get_http_client
 
 from .environment import ContrailEstimate, FlightLevelAtmosphere, clamp
 
@@ -43,6 +43,13 @@ MODERN_HIGH_ETA_TYPES = frozenset({
 _GOOGLE_CACHE: dict[tuple[int, int, int], tuple[float, list[Any] | None, str]] = {}
 _GOOGLE_LOCK = asyncio.Lock()
 _GOOGLE_STATUS: dict[str, Any] = {"configured": False, "status": "unchecked", "last_error": None}
+
+
+def _remember(key: tuple[int, int, int], keep_s: float, features: list[Any] | None, error: str) -> None:
+    now = time.monotonic()
+    for old in [k for k, (until, *_) in _GOOGLE_CACHE.items() if until <= now]:
+        del _GOOGLE_CACHE[old]
+    _GOOGLE_CACHE[key] = now + keep_s, features, error
 
 
 def google_contrails_status() -> dict[str, Any]:
@@ -256,29 +263,25 @@ async def query_google_contrails_severity(
         "flight_level": str(fl),
     }
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(4.5)) as client:
-            resp = await client.get(
-                GOOGLE_CONTRAILS_REGIONS_URL,
-                params=params,
-                headers={"x-goog-api-key": api_key},
-            )
+        client = await get_http_client()
+        resp = await client.get(GOOGLE_CONTRAILS_REGIONS_URL, params=params, headers={"x-goog-api-key": api_key}, timeout=4.5)
         if resp.status_code == 200:
             data = resp.json() or {}
             features = list(data.get("features") or [])
             _GOOGLE_STATUS.update({"configured": True, "status": "ok", "last_error": None})
             async with _GOOGLE_LOCK:
-                _GOOGLE_CACHE[cache_key] = (time.monotonic() + 3600.0, features, "")
+                _remember(cache_key, 3600.0, features, "")
             return _max_severity_at_point(features, latitude, longitude), None
         err = f"http_{resp.status_code}"
         _GOOGLE_STATUS.update({"configured": True, "status": "degraded", "last_error": err})
         async with _GOOGLE_LOCK:
-            _GOOGLE_CACHE[cache_key] = (time.monotonic() + 900.0, None, err)
+            _remember(cache_key, 900.0, None, err)
         return None, err
     except Exception as exc:
         err = type(exc).__name__
         _GOOGLE_STATUS.update({"configured": True, "status": "error", "last_error": err})
         async with _GOOGLE_LOCK:
-            _GOOGLE_CACHE[cache_key] = (time.monotonic() + 300.0, None, err)
+            _remember(cache_key, 300.0, None, err)
         return None, err
 
 

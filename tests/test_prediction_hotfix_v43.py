@@ -1,4 +1,3 @@
-import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -6,7 +5,6 @@ import pytest
 
 from app.intelligence.direct_presence_guard_v44 import _confirmed_fresh_direct_presence
 from app.intelligence.lifecycle import should_cancel_active_alert
-from app.intelligence import route_observe_guard_v44
 from app.intelligence.trajectory import HistorySample
 from app.intelligence.trajectory_hotfix_v43 import (
     _midpoint_motion_step,
@@ -177,79 +175,13 @@ def test_direct_presence_rejects_single_stale_duplicate_or_moving_away_evidence(
     )
 
 
-@pytest.mark.asyncio
-async def test_route_history_background_write_is_bounded(monkeypatch):
-    async def slow_observe(_self, _ac, *, now=None):
-        await asyncio.sleep(0.05)
-
-    monkeypatch.setattr(route_observe_guard_v44, "_BASE_OBSERVE", slow_observe)
-    monkeypatch.setattr(route_observe_guard_v44, "_OBSERVE_TIMEOUT_S", 0.005)
-    await asyncio.wait_for(
-        route_observe_guard_v44._bounded_original_observe(
-            SimpleNamespace(),
-            SimpleNamespace(callsign="THY1017"),
-            now=100.0,
-        ),
-        timeout=0.1,
-    )
-
-
-@pytest.mark.asyncio
-async def test_route_history_queue_uses_fixed_workers_and_dedupes(monkeypatch):
-    calls = []
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    async def held_observe(_self, ac, *, now=None):
-        calls.append((ac.callsign, now))
-        started.set()
-        await release.wait()
-
-    monkeypatch.setattr(route_observe_guard_v44, "_BASE_OBSERVE", held_observe)
-    monkeypatch.setattr(route_observe_guard_v44, "_OBSERVE_TIMEOUT_S", 1.0)
-    service = SimpleNamespace(_last_sample={})
-    aircraft = SimpleNamespace(
-        callsign="THY1017",
-        latitude=41.0,
-        longitude=29.0,
-        altitude=3000.0,
-        heading=180.0,
-    )
-
-    await route_observe_guard_v44.observe_queued(service, aircraft, now=100.0)
-    await asyncio.wait_for(started.wait(), timeout=0.1)
-    await route_observe_guard_v44.observe_queued(service, aircraft, now=100.0)
-
-    assert len(service._route_guard_v44_observe_workers) == route_observe_guard_v44._OBSERVE_WORKERS
-    assert service._route_guard_v44_observe_queue.maxsize == route_observe_guard_v44._OBSERVE_QUEUE_LIMIT
-    assert len(calls) == 1
-    assert "THY1017" in service._route_guard_v44_observe_keys
-
-    release.set()
-    await asyncio.wait_for(service._route_guard_v44_observe_queue.join(), timeout=0.2)
-    assert calls == [("THY1017", 100.0)]
-    assert not service._route_guard_v44_observe_keys
-
-    workers = service._route_guard_v44_observe_workers
-    for worker in workers:
-        worker.cancel()
-    await asyncio.gather(*workers, return_exceptions=True)
-
-
-def test_route_history_guard_uses_fixed_bounded_queue():
-    source = Path("app/intelligence/route_observe_guard_v44.py").read_text()
-    assert "RouteHistoryService.observe = observe_queued" in source
-    assert "asyncio.Queue(maxsize=_OBSERVE_QUEUE_LIMIT)" in source
-    assert "_OBSERVE_WORKERS = 6" in source
-
-
 def test_next_hour_shadow_rejects_single_day_and_ambiguous_history():
     assert _history_quality_reason(1, 0.0) == "insufficient_history_days"
     assert _history_quality_reason(2, 1900.0) == "ambiguous_or_multimodal_time_history"
     assert _history_quality_reason(2, 900.0) == ""
 
 
-def test_worker_installs_direct_presence_and_bounded_route_writes_before_monitor_imports():
+def test_worker_installs_direct_presence_and_route_recording_before_monitor_imports():
     worker_init = Path("app/worker/__init__.py").read_text()
     assert "install_direct_presence_guard_v44()" in worker_init
     assert "install_route_observe_guard_v44()" in worker_init

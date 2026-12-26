@@ -13,11 +13,13 @@ from fastapi import WebSocket
 
 from app.v7.channels.base import FlightAlertPayload
 from app.v7.channels.dispatcher import notification_dispatcher
-from app.v7.db import V7Database, utc_now_iso, v7_db
+from app.v7.db import OneConnection, V7Database, utc_now_iso, v7_db
 from app.v7.rarity import record_spotted_pass
 from app.v7.security import sha256_hex
 
 logger = logging.getLogger(__name__)
+
+SILENT_AFTER_S = 300.0  # stations say something every minute
 
 
 def compute_hoster_score(
@@ -47,6 +49,13 @@ class NodeRelayHub:
         self._pending_commands: dict[str, asyncio.Future[dict[str, Any]]] = {}
         # One-time pairing claim cache: pairing_session_id -> metadata
         self._pending_claims: dict[str, dict[str, Any]] = {}
+
+    async def mark_silent_offline(self) -> None:
+        """A station whose connection ended with a crash or a restart of this server never said goodbye."""
+        limit = (datetime.now(timezone.utc) - timedelta(seconds=SILENT_AFTER_S)).isoformat()
+        silent = "is_online = 1 AND COALESCE(last_heartbeat_at, '') < ?"
+        if await self._db.afetch_scalar(f"SELECT EXISTS (SELECT 1 FROM linked_nodes WHERE {silent})", (limit,), 0):
+            await self._db.aexecute(f"UPDATE linked_nodes SET is_online = 0 WHERE {silent}", (limit,))
 
     def reset(self) -> None:
         with self._lock:
@@ -149,7 +158,7 @@ class NodeRelayHub:
                 self._connections.pop(node_id, None)
                 should_mark_offline = True
         if should_mark_offline:
-            self._db.execute(
+            await self._db.aexecute(
                 "UPDATE linked_nodes SET is_online = 0, updated_at = ? WHERE id = ?",
                 (utc_now_iso(), node_id),
             )
@@ -218,70 +227,30 @@ class NodeRelayHub:
             app_version = str(frame.get("app_version") or "").strip()[:32]
             receiver_type = str(frame.get("receiver_type") or "").strip()[:32]
 
-            def _apply_heartbeat() -> int:
-                with self._db.connection(write=True) as conn:
-                    conn.execute(
-                        """
-                        UPDATE linked_nodes
-                        SET is_online = 1,
-                            lan_url = CASE WHEN ? != '' THEN ? ELSE lan_url END,
-                            app_version = CASE WHEN ? != '' THEN ? ELSE app_version END,
-                            last_heartbeat_at = ?,
-                            updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (lan_url, lan_url, app_version, app_version, now, now, node_id),
-                    )
-                    cur = conn.execute(
-                        "SELECT * FROM node_leaderboard_stats WHERE node_id = ?",
-                        (node_id,),
-                    ).fetchone()
-                    if cur is None:
-                        tot_u = uptime_delta
-                        tot_a = aircraft_delta
-                        tot_p = passes_delta
-                        tot_r = rare_delta
-                        tot_al = alerts_delta
-                        streak = streak_days
-                        score = compute_hoster_score(
-                            total_uptime_seconds=tot_u,
-                            total_passes_detected=tot_p,
-                            total_rare_passes=tot_r,
-                            total_aircraft_tracked=tot_a,
-                            current_streak_days=streak,
-                        )
-                        conn.execute(
-                            """
-                            INSERT INTO node_leaderboard_stats (
-                                node_id, user_id, public_opt_in, display_handle, region_label, receiver_type,
-                                total_uptime_seconds, current_streak_days, total_aircraft_tracked,
-                                total_passes_detected, total_rare_passes, total_alerts_delivered,
-                                score, last_heartbeat_at, updated_at
-                            ) VALUES (?, ?, 1, '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                node_id,
-                                user_id,
-                                receiver_type or "adsb",
-                                tot_u,
-                                streak,
-                                tot_a,
-                                tot_p,
-                                tot_r,
-                                tot_al,
-                                score,
-                                now,
-                                now,
-                            ),
-                        )
-                        return score
-
-                    tot_u = int(cur["total_uptime_seconds"]) + uptime_delta
-                    tot_a = int(cur["total_aircraft_tracked"]) + aircraft_delta
-                    tot_p = int(cur["total_passes_detected"]) + passes_delta
-                    tot_r = int(cur["total_rare_passes"]) + rare_delta
-                    tot_al = int(cur["total_alerts_delivered"]) + alerts_delta
-                    streak = max(int(cur["current_streak_days"]), streak_days)
+            def _apply_heartbeat(conn: OneConnection) -> int:
+                conn.execute(
+                    """
+                    UPDATE linked_nodes
+                    SET is_online = 1,
+                        lan_url = CASE WHEN ? != '' THEN ? ELSE lan_url END,
+                        app_version = CASE WHEN ? != '' THEN ? ELSE app_version END,
+                        last_heartbeat_at = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (lan_url, lan_url, app_version, app_version, now, now, node_id),
+                )
+                cur = conn.execute(
+                    "SELECT * FROM node_leaderboard_stats WHERE node_id = ?",
+                    (node_id,),
+                ).fetchone()
+                if cur is None:
+                    tot_u = uptime_delta
+                    tot_a = aircraft_delta
+                    tot_p = passes_delta
+                    tot_r = rare_delta
+                    tot_al = alerts_delta
+                    streak = streak_days
                     score = compute_hoster_score(
                         total_uptime_seconds=tot_u,
                         total_passes_detected=tot_p,
@@ -291,22 +260,17 @@ class NodeRelayHub:
                     )
                     conn.execute(
                         """
-                        UPDATE node_leaderboard_stats
-                        SET receiver_type = CASE WHEN ? != '' THEN ? ELSE receiver_type END,
-                            total_uptime_seconds = ?,
-                            current_streak_days = ?,
-                            total_aircraft_tracked = ?,
-                            total_passes_detected = ?,
-                            total_rare_passes = ?,
-                            total_alerts_delivered = ?,
-                            score = ?,
-                            last_heartbeat_at = ?,
-                            updated_at = ?
-                        WHERE node_id = ?
+                        INSERT INTO node_leaderboard_stats (
+                            node_id, user_id, public_opt_in, display_handle, region_label, receiver_type,
+                            total_uptime_seconds, current_streak_days, total_aircraft_tracked,
+                            total_passes_detected, total_rare_passes, total_alerts_delivered,
+                            score, last_heartbeat_at, updated_at
+                        ) VALUES (?, ?, 1, '', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
-                            receiver_type,
-                            receiver_type,
+                            node_id,
+                            user_id,
+                            receiver_type or "adsb",
                             tot_u,
                             streak,
                             tot_a,
@@ -316,12 +280,56 @@ class NodeRelayHub:
                             score,
                             now,
                             now,
-                            node_id,
                         ),
                     )
                     return score
 
-            new_score = await asyncio.to_thread(_apply_heartbeat)
+                tot_u = int(cur["total_uptime_seconds"]) + uptime_delta
+                tot_a = int(cur["total_aircraft_tracked"]) + aircraft_delta
+                tot_p = int(cur["total_passes_detected"]) + passes_delta
+                tot_r = int(cur["total_rare_passes"]) + rare_delta
+                tot_al = int(cur["total_alerts_delivered"]) + alerts_delta
+                streak = max(int(cur["current_streak_days"]), streak_days)
+                score = compute_hoster_score(
+                    total_uptime_seconds=tot_u,
+                    total_passes_detected=tot_p,
+                    total_rare_passes=tot_r,
+                    total_aircraft_tracked=tot_a,
+                    current_streak_days=streak,
+                )
+                conn.execute(
+                    """
+                    UPDATE node_leaderboard_stats
+                    SET receiver_type = CASE WHEN ? != '' THEN ? ELSE receiver_type END,
+                        total_uptime_seconds = ?,
+                        current_streak_days = ?,
+                        total_aircraft_tracked = ?,
+                        total_passes_detected = ?,
+                        total_rare_passes = ?,
+                        total_alerts_delivered = ?,
+                        score = ?,
+                        last_heartbeat_at = ?,
+                        updated_at = ?
+                    WHERE node_id = ?
+                    """,
+                    (
+                        receiver_type,
+                        receiver_type,
+                        tot_u,
+                        streak,
+                        tot_a,
+                        tot_p,
+                        tot_r,
+                        tot_al,
+                        score,
+                        now,
+                        now,
+                        node_id,
+                    ),
+                )
+                return score
+
+            new_score = await self._db.awrite(_apply_heartbeat)
             await ws.send_json({"type": "heartbeat_ack", "score": new_score, "server_time": now})
             return
 
@@ -351,7 +359,8 @@ class NodeRelayHub:
             # Record pass for user's daily rare-planes summary (non-blocking best-effort)
             if alert.icao_hex or alert.aircraft_type:
                 try:
-                    record_spotted_pass(
+                    await asyncio.to_thread(
+                        record_spotted_pass,
                         user_id=user_id,
                         node_id=node_id,
                         icao_hex=alert.icao_hex or "000000",

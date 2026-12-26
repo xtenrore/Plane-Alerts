@@ -7,6 +7,7 @@ import { ago, errText, int, stamp } from "@/lib/format";
 import { Button, Dialog, Empty, Field, Input, Note, Segmented, Select, Skeleton, Switch, useNotify } from "@/ui/kit";
 import { Confirm, Group, type NavItem, PageHead, SaveBar, Shell } from "@/ui/Shell";
 import { EmailProviderForm } from "@/ui/EmailProviderForm";
+import { Wait } from "@/ui/Wait";
 import { useResource } from "@/app/useResource";
 
 type Tab = "settings" | "users" | "telegram" | "push" | "email" | "ops";
@@ -129,13 +130,13 @@ function Finder({ onUser, onTab, onClose }: { onUser: (id: string) => void; onTa
   return <Dialog open onClose={onClose} title="Search everything"><div className="ob"><Input label="Search" type="search" autoFocus value={s} onChange={setS} placeholder="A name, email, device or action" />{!q ? null : r.error ? <Note tone="bad">{r.error}</Note> : hits.length ? hits.map(([k, l, a, b]) => <div key={k}><b>{l}</b><ul className="rows">{r.data![k].map((x, i) => <li key={i}><div className="rw"><b>{a(x)}</b><span>{b(x)}</span></div><Button size="sm" onClick={() => { onClose(); k === "users" ? onUser(str(x.id)) : onTab(to[k]); }}>Open</Button></li>)}</ul></div>) : r.data ? <Empty title="Nothing found" /> : <Skeleton rows={3} />}</div></Dialog>;
 }
 export function AdminPage() {
-  const { user, loading, logout } = useAuth(), nav = useNavigate(), [q] = useSearchParams(), raw = q.get("tab") as Tab, tab: Tab = TABS.some((t) => t.id === raw) ? raw : "settings", [uid, setUid] = useState(""), [find, setFind] = useState(false);
+  const notify = useNotify(), { user, loading, logout } = useAuth(), nav = useNavigate(), [q] = useSearchParams(), raw = q.get("tab") as Tab, tab: Tab = TABS.some((t) => t.id === raw) ? raw : "settings", [uid, setUid] = useState(""), [find, setFind] = useState(false);
   useEffect(() => { if (loading) return; if (!user) nav("/auth?next=/admin-v7", { replace: true }); else if (user.role === "user") nav("/app", { replace: true }); }, [loading, user, nav]);
   useEffect(() => { document.title = `${TABS.find((t) => t.id === tab)!.label} · Admin · Plane Alerts`; }, [tab]);
-  if (!user || user.role === "user") return <div className="page-wait" role="status"><span className="sr">Loading</span></div>;
+  if (!user || user.role === "user") return <Wait />;
   const go = (t: Tab) => nav(`/admin-v7?tab=${t}`);
   return (
-    <Shell items={TABS} active={tab} onPick={go} who={user.display_name || user.username} onLogout={() => void logout().then(() => nav("/"))} extra={<><Button size="sm" onClick={() => setFind(true)}><Search aria-hidden />Search</Button><Link className="btn bare sm" to="/app">Back to the app</Link></>}>
+    <Shell items={TABS} active={tab} onPick={go} who={user.display_name || user.username} onLogout={() => void logout().then(() => nav("/")).catch((e) => notify("error", errText(e, "You could not be signed out.")))} extra={<><Button size="sm" onClick={() => setFind(true)}><Search aria-hidden />Search</Button><Link className="btn bare sm" to="/app">Back to the app</Link></>}>
       {tab === "settings" ? <Server /> : tab === "users" ? <UsersTab open={setUid} /> : tab === "telegram" ? <Telegram /> : tab === "push" ? <PushTab /> : tab === "email" ? <EmailTab /> : <Ops />}
       {uid ? <UserSheet key={uid} id={uid} onClose={() => setUid("")} onChange={async () => { dispatchEvent(new Event("pa-users")); }} /> : null}
       {find ? <Finder onUser={setUid} onTab={go} onClose={() => setFind(false)} /> : null}

@@ -89,26 +89,6 @@ def test_duplicate_callback_does_not_repeat_database_or_message_work(monkeypatch
     assert len(replies) == 1
 
 
-def test_profile_state_cache_avoids_repeated_slow_reads():
-    calls = 0
-
-    async def read_state(user_id):
-        nonlocal calls
-        calls += 1
-        await asyncio.sleep(0)
-        return "profile:aircraft", {"draft": user_id}
-
-    first = asyncio.run(iv46._cached_state_from(read_state, 123))
-    second = asyncio.run(iv46._cached_state_from(read_state, 123))
-    assert calls == 1
-    assert first == second
-    # Returned state must be a copy so one handler cannot mutate the cache used
-    # by a later button press.
-    second[1]["draft"] = "changed"
-    third = asyncio.run(iv46._cached_state_from(read_state, 123))
-    assert third[1]["draft"] == 123
-
-
 def test_latency_snapshot_reports_p50_p95_p99_and_worst():
     iv46._metrics["profiles"]["ack_ms"].extend([1.0, 2.0, 3.0, 4.0, 20.0])
     snapshot = iv46.latency_snapshot("profiles")["profiles"]["ack_ms"]

@@ -384,9 +384,18 @@ def parse_model_json(text: str) -> dict[str, object]:
     return data
 
 
+# Git understands more than changed lines: a patch can rename a file, turn it into a link or make it executable, and
+# none of these name the file in a "+++" line. A small fix needs none of them.
+_SPECIAL_PATCH_LINE = re.compile(r"^(?:rename |copy |similarity |dissimilarity |old mode |new mode |GIT binary patch|(?:new|deleted) file mode (?!100644$))", re.M)
+
+
 def extract_patch_paths(patch: str) -> tuple[str, ...]:
     paths: list[str] = []
     for line in patch.splitlines():
+        header = re.fullmatch(r"diff --git a/(\S+) b/(\S+)", line)
+        for path in header.groups() if header else ():
+            if path not in paths and path != "dev/null":
+                paths.append(path)
         if line.startswith("+++ ") or line.startswith("--- "):
             candidate = line[4:].strip().split("\t", 1)[0]
             if candidate == "/dev/null":
@@ -403,6 +412,8 @@ def validate_patch(patch: str) -> tuple[str, ...]:
         raise AgentError("candidate_fix returned an empty patch")
     if len(patch.encode("utf-8")) > MAX_PATCH_BYTES:
         raise AgentError("candidate patch is too large")
+    if _SPECIAL_PATCH_LINE.search(patch) or re.search(r"^diff --git (?!a/\S+ b/\S+$)", patch, re.M):
+        raise AgentError("candidate patch may only change the text of ordinary files")
     paths = extract_patch_paths(patch)
     if not paths or len(paths) > MAX_PATCH_FILES:
         raise AgentError("candidate patch has invalid file count")
@@ -468,10 +479,16 @@ def _safe_test_paths(items: object, patched_paths: Iterable[str]) -> list[str]:
     return safe[:8]
 
 
+def environment_for_model_code() -> dict[str, str]:
+    """A model wrote the code that runs next. It gets none of the keys and tokens of this job."""
+    return {name: os.environ[name] for name in ("PATH", "HOME", "LANG", "TMPDIR", "VIRTUAL_ENV", "LD_LIBRARY_PATH") if name in os.environ}
+
+
 def run_validation(repo: pathlib.Path, result: dict[str, object], patched_paths: tuple[str, ...]) -> None:
     compile_proc = subprocess.run(
         [sys.executable, "-m", "compileall", "-q", "app"],
         cwd=repo,
+        env=environment_for_model_code(),
         capture_output=True,
         text=True,
         timeout=120,
@@ -484,6 +501,7 @@ def run_validation(repo: pathlib.Path, result: dict[str, object], patched_paths:
     test_proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", *tests],
         cwd=repo,
+        env=environment_for_model_code(),
         capture_output=True,
         text=True,
         timeout=480,

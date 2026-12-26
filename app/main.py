@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import hashlib
 import hmac
@@ -9,14 +10,17 @@ from collections import OrderedDict
 import os
 import platform
 import time
+from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncGenerator
 
 from fastapi import FastAPI, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from telegram import BotCommand, Update
+from telegram.error import Forbidden, InvalidToken, RetryAfter
 from telegram.ext import Application
 
 from app.admin.auth import DelegatedAdminMiddleware
@@ -27,6 +31,7 @@ from app.v7.daily_summary import daily_summary_scheduler_loop
 from app.v7.db import v7_db
 from app.v7.email.manager import email_manager
 from app.v7.frontend_routes import frontend_router, has_built_frontend, serve_spa_index
+from app.v7.housekeeping import accounts_housekeeping_loop
 from app.v7.public_api_v1 import router as public_api_v1_router
 from app.v7.relay_client import community_relay_client
 from app.v7.router import router as v7_router
@@ -47,20 +52,31 @@ from app.worker.notification_telemetry import close as close_notification_teleme
 from app.worker.notification_telemetry import snapshot as notification_telemetry_snapshot
 from app.worker.optional_work import enrichment
 from app.database import close_db, connect_db, ping_db, system_status_col, users_col
+from app.front_door import FrontDoor, crowd
 from app.logging_security import configure_secure_logging
 from app.photography.telegram import register_photography_handlers
+from app.prediction_lab_recorder import recorder as evidence_recorder
 from app.sentinel_network import EUROPE_SENTINELS, run_sentinel_network
-from app.storage_metrics_v48 import storage_metrics
+from app.storage_metrics_v48 import error_text, storage_metrics
+from app.spare_memory import give_back_now_and_then
+from app.storage_pressure import gauge as pressure_gauge
+from app.storage_protocol_v61 import storage_maintenance_loop
 from app.storage_runtime_v48 import storage_runtime
+from app.storage_space import disk_is_full, disk_report
 from app.task_shutdown import stop_tasks
 from app.telemetry_v67 import community_telemetry, telemetry_heartbeat_loop
+from app.worker import v36 as alert_round
+from app.worker.alert_delivery import alert_delivery
 from app.worker.monitor import get_cycle_stats, init_services
+from app.worker.notifications import close_delivery
+from app.worker.optional_work import terrain_dem_cache
 from app.worker.v36 import run_monitor_cycle_v36 as run_monitor_cycle
 
 NEXT60_HTML = brand_next60_html_v54(NEXT60_HTML)
 
 logger = logging.getLogger(__name__)
 telegram_app: Application | None = None
+_telegram_refused = False
 _server_start_time: float = time.time()
 _recent_updates: OrderedDict[int, float] = OrderedDict()
 
@@ -105,62 +121,118 @@ async def _monitor_loop() -> None:
         await asyncio.sleep(delay)
 
 
+async def _until_it_works(step: Callable[[], Awaitable[None]], tried: asyncio.Event) -> None:
+    """Repeat a start-up step until it succeeds, for example while a database is locked or the disk is full."""
+    pause = 1.0
+    while True:
+        try:
+            await step()
+            return
+        except Exception as exc:
+            logger.warning("startup_step_failed step=%s error=%s retry_in_s=%.0f", step.__name__, error_text(exc), pause)
+        finally:
+            tried.set()
+        await asyncio.sleep(pause)
+        pause = min(10.0, pause * 2.0)
+
+
+async def _start_telegram(application: Application) -> None:
+    """Every step may be repeated: what is done already is not done again."""
+    await application.initialize()
+    if not application.running:
+        await application.start()
+    try:
+        await application.bot.set_my_commands(
+            [
+                BotCommand("start", "Set up aircraft alerts"),
+                BotCommand("profiles", "Manage alert profiles"),
+                BotCommand("status", "Show monitoring status"),
+                BotCommand("next60", "Planes expected in the next 60 minutes"),
+                BotCommand("forecast", "Alias for the Next 60 Minutes forecast"),
+                BotCommand("location", "Set monitoring / shooting location"),
+                BotCommand("preferences", "Edit the active alert profile"),
+                BotCommand("settings", "Edit alert settings"),
+                BotCommand("camera", "Set your camera body"),
+                BotCommand("lens", "Set the aircraft lens"),
+                BotCommand("photo", "Get live best-shot camera settings"),
+                BotCommand("conditions", "Show weather / sun / haze conditions"),
+                BotCommand("spotting", "Open Spotting Mode"),
+                BotCommand("terms", "Terms of use & privacy notice"),
+                BotCommand("help", "Show all commands"),
+            ]
+        )
+    except Exception as exc:
+        logger.warning("Could not update Telegram command menu: %s", exc)
+
+    webhook_url = settings.webhook_url.strip()
+    if webhook_url:
+        full_webhook_url = f"{webhook_url.rstrip('/')}/webhook"
+        logger.info("Registering Telegram webhook: %s", full_webhook_url)
+        await application.bot.set_webhook(url=full_webhook_url, secret_token=webhook_secret(), drop_pending_updates=False)
+    else:
+        logger.info("Starting Telegram long polling.")
+        await application.bot.delete_webhook(drop_pending_updates=False)
+        if application.updater and not application.updater.running:
+            await application.updater.start_polling(drop_pending_updates=False)
+
+
+async def _connect_telegram(application: Application, *, first_pause_s: float = 3.0, longest_pause_s: float = 60.0) -> None:
+    """Start the bot beside the server, and keep trying. The internet may come back long after the server started."""
+    global _telegram_refused
+    _telegram_refused = False
+    pause = first_pause_s
+    while True:
+        try:
+            await _start_telegram(application)
+            return
+        except (InvalidToken, Forbidden) as exc:
+            _telegram_refused = True
+            logger.error("Telegram does not accept TELEGRAM_BOT_TOKEN, the bot stays off: %s", type(exc).__name__)
+            return
+        except Exception as exc:
+            wait = exc.retry_after if isinstance(exc, RetryAfter) else 0
+            seconds = wait.total_seconds() if isinstance(wait, timedelta) else float(wait)
+            logger.warning("telegram_not_connected error=%s retry_in_s=%.0f", error_text(exc), max(pause, seconds))
+        await asyncio.sleep(max(pause, seconds))
+        pause = min(longest_pause_s, pause * 2.0)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     global telegram_app
 
     configure_secure_logging()
     logger.info("Initializing Plane Alerts v%s reliability runtime...", VERSION)
-    try:
+    # Looking up the address of a server takes one of these threads, for many seconds while the connection is
+    # down. The usual handful would then keep everything else waiting that needs a thread.
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(32, thread_name_prefix="worker"))
+    register_email_sender(email_manager.send_auth_code_callback, email_manager.next_code_at)
+
+    async def open_accounts() -> None:
         await v7_db.ainit()
-        email_manager.ensure_default_providers()
-        register_email_sender(email_manager.send_auth_code_callback)
-    except Exception as exc:
-        logger.warning("v7 relational SQLite initialization deferred: %s", exc)
+        await asyncio.to_thread(email_manager.ensure_default_providers)
 
-    db_reconnect_task: asyncio.Task | None = None
-    monitor_task: asyncio.Task | None = None
-    sentinel_task: asyncio.Task | None = None
-
-    async def _reconnect_db_loop() -> None:
-        backoff = 2.0
-        while not storage_runtime.monitoring_safe:
-            try:
-                db = await connect_db(max_retries=1, retry_delay=1.0, timeout_ms=3000)
-                await storage_runtime.warm(db)
-                storage_runtime.start()
-                logger.info("MongoDB background connection and storage warm established.")
-                return
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.warning(
-                    "MongoDB/storage not ready yet (%s). Retrying in %.0fs...",
-                    type(exc).__name__,
-                    backoff,
-                )
-                await asyncio.sleep(backoff)
-                backoff = min(30.0, backoff * 2.0)
-
-    try:
-        db = await connect_db(max_retries=2, retry_delay=1.0, timeout_ms=5000)
-        await storage_runtime.warm(db)
+    async def open_storage() -> None:
+        await storage_runtime.warm(await connect_db(max_retries=1, retry_delay=1.0, timeout_ms=5000))
         storage_runtime.start()
-    except Exception as exc:
-        logger.warning(
-            "MongoDB not reachable/warm immediately: %s. Launching bounded reconnect loop...",
-            type(exc).__name__,
-        )
-        db_reconnect_task = asyncio.create_task(_reconnect_db_loop(), name="mongo-reconnect")
+
+    # Both normally take a moment. When one does not work, the server starts anyway and keeps trying.
+    tried = [asyncio.Event(), asyncio.Event()]
+    accounts_task = asyncio.create_task(_until_it_works(open_accounts, tried[0]), name="accounts-database")
+    storage_task = asyncio.create_task(_until_it_works(open_storage, tried[1]), name="storage-connect")
+    await asyncio.wait({asyncio.create_task(event.wait()) for event in tried}, timeout=10.0)
 
     key_count = opensky_key_manager.load_keys()
     logger.info("OpenSky key manager: %d key(s) available.", key_count)
     await init_services()
 
     monitor_task = asyncio.create_task(_monitor_loop(), name="aircraft-monitor")
+    maintenance_task = asyncio.create_task(storage_maintenance_loop(), name="storage-maintenance")
+    pressure_task = asyncio.create_task(pressure_gauge.watch(), name="pressure-gauge")
     sentinel_task = asyncio.create_task(run_sentinel_network(), name="prediction-lab-europe-sentinels")
     logger.info("Prediction Lab Europe sentinel network enabled: regions=%d shadow_only=true", len(EUROPE_SENTINELS))
 
+    telegram_task: asyncio.Task[None] | None = None
     bot_token = settings.telegram_bot_token.strip()
     if bot_token and bot_token != "your_bot_token_from_botfather":
         try:
@@ -172,45 +244,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             register_handlers(telegram_app)
             register_next60_handlers(telegram_app)
             register_photography_handlers(telegram_app)
-            await telegram_app.initialize()
-            await telegram_app.start()
-            try:
-                await telegram_app.bot.set_my_commands(
-                    [
-                        BotCommand("start", "Set up aircraft alerts"),
-                        BotCommand("profiles", "Manage alert profiles"),
-                        BotCommand("status", "Show monitoring status"),
-                        BotCommand("next60", "Planes expected in the next 60 minutes"),
-                        BotCommand("forecast", "Alias for the Next 60 Minutes forecast"),
-                        BotCommand("location", "Set monitoring / shooting location"),
-                        BotCommand("preferences", "Edit the active alert profile"),
-                        BotCommand("settings", "Edit alert settings"),
-                        BotCommand("camera", "Set your camera body"),
-                        BotCommand("lens", "Set the aircraft lens"),
-                        BotCommand("photo", "Get live best-shot camera settings"),
-                        BotCommand("conditions", "Show weather / sun / haze conditions"),
-                        BotCommand("spotting", "Open Spotting Mode"),
-                        BotCommand("terms", "Terms of use & privacy notice"),
-                        BotCommand("help", "Show all commands"),
-                    ]
-                )
-            except Exception as exc:
-                logger.warning("Could not update Telegram command menu: %s", exc)
-
-            webhook_url = settings.webhook_url.strip()
-            if webhook_url:
-                full_webhook_url = f"{webhook_url.rstrip('/')}/webhook"
-                logger.info("Registering Telegram webhook: %s", full_webhook_url)
-                await telegram_app.bot.set_webhook(
-                    url=full_webhook_url,
-                    secret_token=webhook_secret(),
-                    drop_pending_updates=False,
-                )
-            else:
-                logger.info("Starting Telegram long polling.")
-                await telegram_app.bot.delete_webhook(drop_pending_updates=False)
-                if telegram_app.updater:
-                    await telegram_app.updater.start_polling(drop_pending_updates=False)
+            telegram_task = asyncio.create_task(_connect_telegram(telegram_app), name="telegram-connect")
         except Exception as exc:
             logger.exception("Failed to initialize Telegram bot: %s", exc)
     else:
@@ -220,34 +254,61 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     telemetry_task = asyncio.create_task(telemetry_heartbeat_loop(), name="community-telemetry-heartbeat")
     daily_summary_task = asyncio.create_task(daily_summary_scheduler_loop(), name="v7-daily-summary-scheduler")
     relay_client_task = asyncio.create_task(community_relay_client.run_forever(), name="v7-community-relay-client")
+    housekeeping_task = asyncio.create_task(accounts_housekeeping_loop(), name="v7-accounts-housekeeping")
+    spare_memory_task = asyncio.create_task(give_back_now_and_then(), name="spare-memory")
+
+    # A full garbage collection stops everything while it looks at every object, 0.2 s every few seconds with 100
+    # users. What is loaded by now stays for good and need not be looked at again, and new objects can wait longer.
+    gc.collect()
+    gc.freeze()
+    gc.set_threshold(10_000, 20, 20)
 
     yield
 
     logger.info("Shutting down Plane Alerts v%s...", VERSION)
-    if telegram_app:
-        try:
-            if telegram_app.updater and telegram_app.updater.running:
-                await telegram_app.updater.stop()
-            await telegram_app.stop()
-            await telegram_app.shutdown()
-        except Exception as exc:
-            logger.warning("Error stopping Telegram app: %s", exc)
-
-    await stop_tasks(
-        (monitor_task, sentinel_task, db_reconnect_task, ai_ops_scheduler_task, telemetry_task, daily_summary_task, relay_client_task)
+    background = (
+        monitor_task, sentinel_task, storage_task, accounts_task, maintenance_task, pressure_task,
+        ai_ops_scheduler_task, telemetry_task, daily_summary_task, relay_client_task, housekeeping_task, spare_memory_task,
     )
+    if telegram_task is not None:
+        await stop_tasks((telegram_task,))
+    # What alerts need comes first. A step that fails must not keep the ones after it from saving.
+    steps: tuple[tuple[str, Callable[[], Awaitable[Any]]], ...] = (
+        ("telegram", _stop_telegram),
+        ("background tasks", lambda: stop_tasks(background)),
+        ("alert round", alert_round.close),
+        ("messages under way", close_delivery),
+        ("alert states", storage_runtime.close),
+        ("alert history", close_notification_telemetry),
+        ("prediction lab", lambda: asyncio.to_thread(evidence_recorder.close)),
+        ("terrain", terrain_dem_cache.close),
+        ("extras", enrichment.close),
+        ("telemetry", community_telemetry.close),
+        ("flight data", close_http_client),
+        ("database", close_db),
+    )
+    for name, close in steps:
+        try:
+            await close()
+        except Exception:
+            logger.exception("shutdown_step_failed step=%s", name)
 
-    await community_telemetry.close()
 
-    from app.prediction_lab_audit import audit_work
-    from app.worker.optional_work import terrain_dem_cache
-    await audit_work.close()
-    await close_notification_telemetry()
-    await terrain_dem_cache.close()
-    await enrichment.close()
-    await storage_runtime.close()
-    await close_http_client()
-    await close_db()
+async def _stop_telegram() -> None:
+    if telegram_app is None:
+        return
+
+    async def stop() -> None:
+        if telegram_app.updater and telegram_app.updater.running:
+            await telegram_app.updater.stop()
+        if telegram_app.running:
+            await telegram_app.stop()
+        await telegram_app.shutdown()
+
+    try:
+        await asyncio.wait_for(stop(), timeout=10.0)  # without a connection the library waits much longer
+    except Exception as exc:
+        logger.warning("Error stopping Telegram app: %s", type(exc).__name__)
 
 
 app = FastAPI(
@@ -264,6 +325,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(DelegatedAdminMiddleware)
+app.add_middleware(FrontDoor)  # added last, so it comes first
 app.include_router(admin_router, prefix="/admin", tags=["admin"])
 app.include_router(admin_v36_router, prefix="/admin", tags=["admin-v3.6"])
 app.include_router(ai_ops_router)
@@ -338,7 +400,8 @@ def _bot_status() -> str:
         return "unconfigured"
     if telegram_app and telegram_app.running:
         return "webhook" if settings.webhook_url.strip() else "polling"
-    return "stopped"
+    # Without Telegram the website, push messages and the alert round all work. That is no reason to be "not ready".
+    return "connecting" if telegram_app and not _telegram_refused else "stopped"
 
 
 def _in_process_worker_info() -> dict[str, Any]:
@@ -357,8 +420,28 @@ def _in_process_worker_info() -> dict[str, Any]:
     }
 
 
-@app.api_route("/health", methods=["GET", "HEAD"])
-async def health_check() -> dict[str, Any]:
+class SharedAnswer:
+    """An answer that is the same for everybody: worked out once and shared for a moment."""
+
+    def __init__(self, work: Callable[[], Awaitable[dict[str, Any]]], seconds: float) -> None:
+        self._work, self._seconds = work, seconds
+        self._task: asyncio.Task[dict[str, Any]] | None = None
+        self._fresh_until = 0.0
+
+    async def __call__(self) -> dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        if self._task is None or self._task.get_loop() is not loop or (self._task.done() and time.monotonic() >= self._fresh_until):
+            self._task = loop.create_task(self._refresh())
+        return await asyncio.shield(self._task)
+
+    async def _refresh(self) -> dict[str, Any]:
+        self._fresh_until = 0.0
+        answer = await self._work()
+        self._fresh_until = time.monotonic() + self._seconds
+        return answer
+
+
+async def _health() -> dict[str, Any]:
     db_ok = await ping_db(timeout_s=0.75)
     bot_status = _bot_status()
     worker_info = _in_process_worker_info()
@@ -395,7 +478,8 @@ async def health_check() -> dict[str, Any]:
     )
     live_worker = worker_info.get("status") == "active"
     application_ready = bool(storage_runtime.monitoring_safe and live_worker and bot_status != "stopped")
-    application_status = "healthy" if application_ready else "degraded"
+    saving = runtime_storage["flush_failures"] < 3
+    application_status = "healthy" if application_ready and saving and not disk_is_full() else "degraded"
 
     from app.intelligence.diagnostics_v6 import DEFAULT_DIAGNOSTIC_COLLECTOR_V6
 
@@ -407,6 +491,11 @@ async def health_check() -> dict[str, Any]:
         "release_match": worker_info.get("version") == VERSION and worker_info.get("commit") == COMMIT,
         "timing": timing.snapshot(),
         "optional_work": {"pending": len(enrichment.pending), "dropped": enrichment.dropped, "failures": enrichment.failures},
+        "disk": disk_report(),
+        "extras": pressure_gauge.snapshot(),
+        "front_door": crowd.snapshot(),
+        "evidence": evidence_recorder.snapshot(),
+        "alert_delivery": alert_delivery.snapshot(),
         "notification_telemetry": notification_telemetry_snapshot(),
         "diagnostics_v6": DEFAULT_DIAGNOSTIC_COLLECTOR_V6.summary_snapshot(),
         "database_connected": db_ok,
@@ -436,8 +525,15 @@ async def health_check() -> dict[str, Any]:
     }
 
 
-@app.api_route("/stats", methods=["GET", "HEAD"])
-async def stats() -> dict[str, Any]:
+_shared_health = SharedAnswer(_health, 1.0)
+
+
+@app.api_route("/health", methods=["GET", "HEAD"])
+async def health_check() -> dict[str, Any]:
+    return await _shared_health()
+
+
+async def _stats() -> dict[str, Any]:
     active_users = len(storage_runtime.active_users())
     total_users = active_users
     worker_metrics: dict[str, Any] = {}
@@ -477,6 +573,14 @@ async def stats() -> dict[str, Any]:
         "storage_runtime": storage_runtime.snapshot(),
         "prediction_lab_sentinel_regions": len(EUROPE_SENTINELS),
     }
+
+
+_shared_stats = SharedAnswer(_stats, 2.0)
+
+
+@app.api_route("/stats", methods=["GET", "HEAD"])
+async def stats() -> dict[str, Any]:
+    return await _shared_stats()
 
 
 @app.post("/webhook")
@@ -522,4 +626,4 @@ if __name__ == "__main__":
 
     port = int(os.getenv("PORT", str(settings.port)))
     host = os.getenv("HOST", settings.host)
-    uvicorn.run("app.main:app", host=host, port=port, reload=False)
+    uvicorn.run("app.main:app", host=host, port=port, reload=False, timeout_graceful_shutdown=10)

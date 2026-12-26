@@ -3,18 +3,19 @@
 The production CPA geometry remains the proven v4.4/v4.5 predictor.  This layer
 adds deterministic freshness/uncertainty/confidence evidence and records bounded
 linear/turn-aware candidates for shadow evaluation.  Shadow candidates never
-control alerts.
+control alerts, and they are worked out only when a record of the forecast is
+made: with many users that is one in hundreds.
 """
 from __future__ import annotations
 
 import math
 import time
-from collections import OrderedDict
 from dataclasses import asdict, dataclass, replace
 from statistics import median, pstdev
 from typing import Any, Iterable
 
 from app.intelligence import trajectory as t
+from app.intelligence.trajectory_scale_v53 import SharedMotionProjection, shared_motion_projection
 
 PRODUCTION_MODEL_VERSION = "4.6-confidence-freshness"
 SHADOW_MODEL_VERSION = "4.6-turn-shadow-1"
@@ -30,12 +31,9 @@ _TURN_MAX_RATE_DEG_S = 4.5
 _TURN_MIN_SIGN_AGREEMENT = 0.75
 _TURN_MAX_RATE_SPREAD = 0.45
 _SHADOW_MAX_HORIZON_S = 600
-_DIAGNOSTIC_TTL_S = 180.0
-_DIAGNOSTIC_MAX = 4096
 
 _BASE_PREDICT = t.predict_trajectory
 _INSTALLED = False
-_diagnostics: "OrderedDict[int, tuple[float, dict[str, Any]]]" = OrderedDict()
 
 
 @dataclass(slots=True, frozen=True)
@@ -139,32 +137,48 @@ def _irregular_observation_timing(samples: list[t.HistorySample]) -> bool:
     return max(gaps) > 22.0 or pstdev(gaps) > 5.0
 
 
+@dataclass(slots=True, frozen=True)
+class _Timing:
+    """How regularly an aircraft was heard, from its last ten reports."""
+
+    speed_km_s: float
+    interval_median: float | None
+    interval_spread: float | None
+    irregular: bool
+
+    def uncertainty_km(self, age_s: float) -> float:
+        cadence_allowance = min(8.0, float(self.interval_median or 0.0) * 0.25)
+        irregularity = min(8.0, float(self.interval_spread or 0.0))
+        # 150 m floor covers ADS-B quantization/provider merging without pretending
+        # this is a calibrated navigation-error ellipse.
+        return 0.15 + self.speed_km_s * (age_s + cadence_allowance + irregularity * 0.5)
+
+
+def _timing(samples: list[t.HistorySample]) -> _Timing:
+    last_ten = samples[-10:]
+    return _Timing(_usable_speed_kts(samples) * t.KNOTS_TO_KM_S, *_interval_stats(last_ten), _irregular_observation_timing(last_ten))
+
+
 def position_uncertainty_km(samples: Iterable[t.HistorySample], *, now: float) -> float:
     ordered = sorted(list(samples), key=lambda item: item.timestamp)
-    if not ordered:
-        return math.inf
-    speed = _usable_speed_kts(ordered)
-    speed_km_s = speed * t.KNOTS_TO_KM_S
-    age = _sample_age(ordered[-1], now)
-    interval_median, interval_spread = _interval_stats(ordered[-10:])
-    cadence_allowance = min(8.0, float(interval_median or 0.0) * 0.25)
-    irregularity = min(8.0, float(interval_spread or 0.0))
-    # 150 m floor covers ADS-B quantization/provider merging without pretending
-    # this is a calibrated navigation-error ellipse.
-    return 0.15 + speed_km_s * (age + cadence_allowance + irregularity * 0.5)
+    return _timing(ordered).uncertainty_km(_sample_age(ordered[-1], now)) if ordered else math.inf
+
+
+_TURN_UNKNOWN = TurnEvidence(False, 0.0, 0, 0.0, None, 0.0, "fewer than four observations")
+_TURN_TOO_OLD = TurnEvidence(False, 0.0, 0, 0.0, None, 0.0, "latest observation is not fresh enough")
 
 
 def turn_evidence(samples: Iterable[t.HistorySample], *, now: float | None = None) -> TurnEvidence:
     ordered = sorted(list(samples), key=lambda item: item.timestamp)
     if len(ordered) < 4:
-        return TurnEvidence(False, 0.0, 0, 0.0, None, 0.0, "fewer than four observations")
-
+        return _TURN_UNKNOWN
     effective_now = time.time() if now is None else float(now)
-    latest = ordered[-1]
-    speed = _usable_speed_kts(ordered)
-    if _sample_age(latest, effective_now) > freshness_limit_s(speed):
-        return TurnEvidence(False, 0.0, 0, 0.0, None, 0.0, "latest observation is not fresh enough")
+    if _sample_age(ordered[-1], effective_now) > freshness_limit_s(_usable_speed_kts(ordered)):
+        return _TURN_TOO_OLD
+    return _turn_history(ordered)
 
+
+def _turn_history(ordered: list[t.HistorySample]) -> TurnEvidence:
     rates: list[float] = []
     first_t: float | None = None
     last_t: float | None = None
@@ -332,24 +346,28 @@ def _ground_evidence(
 
 
 def _confidence_evidence(
-    samples: list[t.HistorySample],
+    motion: SharedMotionProjection,
     prediction: t.TrajectoryPrediction,
     *,
     now: float,
-    raw_samples: list[t.HistorySample] | None = None,
     observer_altitude_m: float | None = None,
-) -> ConfidenceEvidence:
+) -> tuple[ConfidenceEvidence, TurnEvidence]:
+    samples = motion.samples
     latest = samples[-1]
-    timing_samples = (raw_samples or samples)[-10:]
+    timing = motion.once("timing", lambda: _timing(motion.raw[-10:]))
     age = _sample_age(latest, now)
-    speed = _usable_speed_kts(samples)
-    freshness = freshness_limit_s(speed)
-    uncertainty = position_uncertainty_km(timing_samples, now=now)
-    interval_median, interval_spread = _interval_stats(timing_samples)
-    irregular_timing = _irregular_observation_timing(timing_samples)
+    freshness = motion.once("freshness", lambda: freshness_limit_s(_usable_speed_kts(samples)))
+    uncertainty = timing.uncertainty_km(_sample_age(motion.raw[-1], now))
+    interval_median, interval_spread = timing.interval_median, timing.interval_spread
+    irregular_timing = timing.irregular
     heading_spread = prediction.heading_stability_deg
     speed_spread = prediction.speed_stability_kts
-    turn = turn_evidence(samples, now=now)
+    if len(samples) < 4:
+        turn = _TURN_UNKNOWN
+    elif age > freshness:
+        turn = _TURN_TOO_OLD
+    else:
+        turn = motion.once("turn", lambda: _turn_history(samples))
     span = max(0.0, samples[-1].timestamp - samples[0].timestamp) if len(samples) >= 2 else 0.0
 
     missing: list[str] = []
@@ -449,39 +467,48 @@ def _confidence_evidence(
         missing_fields=tuple(missing),
         ground_evidence=ground,
         reasons=tuple(reasons),
-    )
+    ), turn
 
 
-def _record_diagnostics(prediction: t.TrajectoryPrediction, payload: dict[str, Any]) -> None:
-    now = time.monotonic()
-    _diagnostics[id(prediction)] = (now, payload)
-    _diagnostics.move_to_end(id(prediction))
-    cutoff = now - _DIAGNOSTIC_TTL_S
-    for key, (seen, _) in list(_diagnostics.items()):
-        if seen >= cutoff:
-            break
-        _diagnostics.pop(key, None)
-    while len(_diagnostics) > _DIAGNOSTIC_MAX:
-        _diagnostics.popitem(last=False)
+class _Diagnostics:
+    """The evidence behind one forecast with its two shadow forecasts, worked out when somebody reads it."""
+
+    __slots__ = ("_evidence", "_turn", "_samples", "_place", "_now", "_step_s", "_horizon_s", "_payload")
+
+    def __init__(
+        self, evidence: ConfidenceEvidence, turn: TurnEvidence, samples: list[t.HistorySample], place: tuple[float, float, float],
+        *, now: float, horizon_s: int, step_s: int,
+    ) -> None:
+        self._evidence, self._turn, self._samples, self._place = evidence, turn, samples, place
+        self._now, self._horizon_s, self._step_s = now, horizon_s, step_s
+        self._payload: dict[str, Any] | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        if self._payload is None:
+            linear, curved = (
+                _shadow_simulation(
+                    self._samples, *self._place, now=self._now, use_turn=use_turn, evidence=self._turn, max_horizon_s=self._horizon_s,
+                    step_s=self._step_s,
+                )
+                for use_turn in (False, True)
+            )
+            self._payload = {
+                "production_model": PRODUCTION_MODEL_VERSION,
+                "confidence": asdict(self._evidence),
+                "linear_shadow": asdict(linear),
+                "turn_shadow": asdict(curved),
+                "turn_evidence": asdict(self._turn),
+                "shadow_only": True,
+            }
+        return dict(self._payload)
 
 
-def diagnostics_for(prediction: Any, *, consume: bool = False) -> dict[str, Any]:
-    # Prefer direct field on TrajectoryPrediction (preserved across dataclasses.replace()
-    # and completely immune to CPython recycled-id() aliasing!).
+def diagnostics_for(prediction: Any) -> dict[str, Any]:
+    """The evidence travels with the forecast, also through ``dataclasses.replace``."""
     embedded = getattr(prediction, "v46_diagnostics", None)
-    if isinstance(embedded, dict) and embedded:
-        if consume:
-            _diagnostics.pop(id(prediction), None)
-        return dict(embedded)
-    entry = _diagnostics.get(id(prediction))
-    if not entry:
-        return {}
-    if time.monotonic() - entry[0] > _DIAGNOSTIC_TTL_S:
-        _diagnostics.pop(id(prediction), None)
-        return {}
-    if consume:
-        _diagnostics.pop(id(prediction), None)
-    return dict(entry[1])
+    if isinstance(embedded, _Diagnostics):
+        return embedded.as_dict()
+    return dict(embedded) if isinstance(embedded, dict) else {}
 
 
 def predict_trajectory_v46(
@@ -496,10 +523,10 @@ def predict_trajectory_v46(
     max_horizon_s: int = 900,
     step_s: int = 3,
 ) -> t.TrajectoryPrediction:
-    ordered = sorted(list(samples), key=lambda item: item.timestamp)
+    motion = shared_motion_projection(samples, max_horizon_s=max_horizon_s, step_s=step_s)
     effective_now = time.time() if now is None else float(now)
     prediction = _BASE_PREDICT(
-        ordered,
+        motion.raw,
         user_lat,
         user_lon,
         alert_radius_km,
@@ -509,26 +536,7 @@ def predict_trajectory_v46(
         max_horizon_s=max_horizon_s,
         step_s=step_s,
     )
-    if not ordered:
-        return prediction
-
-    contiguous = t._contiguous_recent(ordered)  # type: ignore[attr-defined]
-    evidence = _confidence_evidence(
-        contiguous,
-        prediction,
-        now=effective_now,
-        raw_samples=ordered,
-        observer_altitude_m=user_altitude_m,
-    )
-    turn = turn_evidence(contiguous, now=effective_now)
-    linear = _shadow_simulation(
-        contiguous, user_lat, user_lon, alert_radius_km,
-        now=effective_now, use_turn=False, evidence=turn, max_horizon_s=min(max_horizon_s, _SHADOW_MAX_HORIZON_S), step_s=step_s,
-    )
-    curved = _shadow_simulation(
-        contiguous, user_lat, user_lon, alert_radius_km,
-        now=effective_now, use_turn=True, evidence=turn, max_horizon_s=min(max_horizon_s, _SHADOW_MAX_HORIZON_S), step_s=step_s,
-    )
+    evidence, turn = _confidence_evidence(motion, prediction, now=effective_now, observer_altitude_m=user_altitude_m)
 
     stale = bool(prediction.stale or evidence.observation_age_s > evidence.freshness_limit_s)
     state = prediction.state
@@ -563,15 +571,7 @@ def predict_trajectory_v46(
             f"{evidence.freshness_limit_s:.1f}s speed-dependent freshness limit"
         )
 
-    diag_payload = {
-        "production_model": PRODUCTION_MODEL_VERSION,
-        "confidence": asdict(evidence),
-        "linear_shadow": asdict(linear),
-        "turn_shadow": asdict(curved),
-        "turn_evidence": asdict(turn),
-        "shadow_only": True,
-    }
-    updated = replace(
+    return replace(
         prediction,
         state=state,
         confidence=evidence.label,
@@ -584,14 +584,11 @@ def predict_trajectory_v46(
         radius_entry_s=radius_entry,
         reason=reason,
         path=path_out,
-        v46_diagnostics=diag_payload,
+        v46_diagnostics=_Diagnostics(
+            evidence, turn, motion.samples, (user_lat, user_lon, alert_radius_km), now=effective_now,
+            horizon_s=min(max_horizon_s, _SHADOW_MAX_HORIZON_S), step_s=step_s,
+        ),
     )
-    _record_diagnostics(updated, diag_payload)
-    return updated
-
-
-def reset_v46_state_for_tests() -> None:
-    _diagnostics.clear()
 
 
 def install_prediction_v46() -> None:

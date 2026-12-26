@@ -13,6 +13,7 @@ Rules:
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass
 import math
 import time
@@ -573,7 +574,7 @@ async def fetch_open_meteo_terrain_profile(
     the five-second alert-critical path. Raw observer/target coordinates are NOT
     stored in the returned TerrainProfilePoint objects.
     """
-    import httpx
+    from app.aircraft.providers import get_http_client
     from app.config import settings
     from app.intelligence.open_meteo_guard_v62 import (
         is_open_meteo_rate_limited,
@@ -581,7 +582,7 @@ async def fetch_open_meteo_terrain_profile(
         record_open_meteo_ok,
     )
 
-    if is_open_meteo_rate_limited():
+    if is_open_meteo_rate_limited(extra=True):
         return TerrainProfileData(
             points=(),
             data_version=OPEN_METEO_DEM_VERSION,
@@ -612,8 +613,7 @@ async def fetch_open_meteo_terrain_profile(
         if client is not None:
             response = await client.get(url, params=params)
         else:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(eff_timeout)) as owned_client:
-                response = await owned_client.get(url, params=params)
+            response = await (await get_http_client()).get(url, params=params, timeout=eff_timeout)
         if response.status_code == 429:
             record_open_meteo_429(response.headers.get("Retry-After"))
             raise RuntimeError("open_meteo_elevation_rate_limited_429")
@@ -767,12 +767,12 @@ def evaluate_cached_terrain_los(
     if cache is None or eff_cache is _default_terrain_cache():
         from .terrain_horizon_v61 import (
             MOBILITY_BUFFER_KM,
+            cached_horizon_mask,
             check_horizon_mask_los,
-            load_horizon_mask_sync,
             schedule_horizon_mask_warmup,
         )
 
-        mask = load_horizon_mask_sync(float(obs_lat), float(obs_lon))
+        mask = cached_horizon_mask(float(obs_lat), float(obs_lon))
         if mask is not None and dist_km <= 45.0:
             blocked, clearance_deg, obs_dist = check_horizon_mask_los(
                 mask,
@@ -921,7 +921,8 @@ def evaluate_pass_terrain_visibility(
 
     cpa_lat, cpa_lon, cpa_alt = ac_lat, ac_lon, ac_alt
     if path and cpa_t is not None and cpa_t > 0.0:
-        best_pt = min(path, key=lambda pt: abs((_finite(getattr(pt, "seconds", None)) or 0.0) - cpa_t))
+        after = bisect_left(path, cpa_t, key=lambda pt: _finite(getattr(pt, "seconds", None)) or 0.0)
+        best_pt = min(path[max(0, after - 1) : after + 1], key=lambda pt: abs((_finite(getattr(pt, "seconds", None)) or 0.0) - cpa_t))
         pt_lat = _finite(getattr(best_pt, "latitude", None))
         pt_lon = _finite(getattr(best_pt, "longitude", None))
         pt_alt = _finite(getattr(best_pt, "altitude_m", None))

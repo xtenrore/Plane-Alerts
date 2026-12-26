@@ -243,10 +243,13 @@ class OpenSkyKeyManager:
         key.token_expires_at = time.monotonic() + max(60, expires_in)
         return access_token
 
-    async def refresh_current_token(self) -> str | None:
+    async def refresh_current_token(self, rejected: str = "") -> str | None:
+        """A new token in place of one that OpenSky no longer accepts."""
         key = self._find_available_key()
         if key is None:
             return None
+        if rejected and key.access_token not in ("", rejected):
+            return key.access_token  # somebody else has renewed it in the meantime
         key.access_token = ""
         key.token_expires_at = 0.0
         async with self._token_lock:
@@ -258,9 +261,8 @@ class OpenSkyKeyManager:
                 return None
             return await self._acquire_token(replacement)
 
-    def get_current_credentials(self) -> tuple[str, str] | None:
-        key = self._find_available_key()
-        return None if key is None else (key.client_id, key.client_secret)
+    def _key_of(self, token: str) -> OpenSkyKey | None:
+        return next((key for key in self._keys if token and key.access_token == token), None)
 
     def _find_available_key(self) -> OpenSkyKey | None:
         if not self._keys:
@@ -280,25 +282,31 @@ class OpenSkyKeyManager:
 
     @property
     def all_exhausted(self) -> bool:
+        self._maybe_reset_daily_counters()
         return not self._keys or all(key.is_exhausted for key in self._keys)
 
-    def record_request(self) -> None:
-        if not self._keys:
+    def record_request(self, token: str, credits: int = 1) -> None:
+        """Count what a question cost against the account that asked it."""
+        key = self._key_of(token)
+        if key is None:
             return
-        key = self._keys[self._current_index]
-        key.requests_made += 1
+        key.requests_made += credits
         if key.requests_made >= _DAILY_CREDIT_LIMIT - 50:
-            key.is_exhausted = True
-            self._rotate_to_next()
+            self._use_up(key)
 
-    def mark_rate_limited(self) -> None:
-        if not self._keys:
+    def mark_rate_limited(self, token: str) -> None:
+        """OpenSky has refused this account. Two refusals of one account must not cost a second one."""
+        key = self._key_of(token)
+        if key is None:
             return
-        key = self._keys[self._current_index]
         key.rate_limit_hits += 1
         key.last_rate_limited_at = time.time()
+        self._use_up(key)
+
+    def _use_up(self, key: OpenSkyKey) -> None:
         key.is_exhausted = True
-        self._rotate_to_next()
+        if self._keys[self._current_index] is key:
+            self._rotate_to_next()
 
     def _rotate_to_next(self) -> None:
         if not self._keys:

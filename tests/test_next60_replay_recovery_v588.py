@@ -232,5 +232,5 @@ async def test_live_next60_hides_exact_current_route_veto(monkeypatch):
         },
     ]
     monkeypatch.setattr(next60, "get_db", lambda: _DB(rows))
-    docs = await recovery._live_docs_route_filtered(1, now)
+    docs = await next60._live_docs(1, now)
     assert [doc["callsign"] for doc in docs] == ["THYPASS"]

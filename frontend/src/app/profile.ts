@@ -8,8 +8,10 @@ export const toDraft = (p?: Profile): Draft => ({
   airlines: [...(p?.rules?.excluded_airlines ?? [])], byType: { ...(p?.rules?.excluded_airlines_by_type ?? {}) }, poor: p?.rules?.poor_conditions_mode === "suppress" ? "suppress" : "alert_with_warning", mode: p?.location_mode || "fixed", every: s(p?.location_interval_minutes ?? 5),
 });
 export const num = (v: string) => (v.trim() === "" ? null : Number(v.replace(",", ".")));
+/** A height. "10,000", "10.000" and "10 000" are all ten thousand feet. */
+export const height = (v: string) => (/^\d{1,3}([.,'’\s]\d{3})+$/.test(v.trim()) ? Number(v.replace(/\D/g, "")) : num(v));
 export function problem(d: Draft): string {
-  const lat = num(d.lat), lon = num(d.lon), r = num(d.radius), lo = num(d.minAlt), hi = num(d.maxAlt), el = num(d.minElev);
+  const lat = num(d.lat), lon = num(d.lon), r = num(d.radius), lo = height(d.minAlt), hi = height(d.maxAlt), el = num(d.minElev);
   if (!d.name.trim()) return "Give the profile a name";
   if (lat === null || lon === null) return "Choose a place on the map";
   if (!(Math.abs(lat) <= 90) || !(Math.abs(lon) <= 180)) return "The coordinates are out of range";
@@ -22,7 +24,7 @@ export function problem(d: Draft): string {
   return "";
 }
 export function payload(d: Draft, old?: Rules) {
-  const alt = (v: string) => { const n = num(v); return n === null ? null : Math.round(n); };
+  const alt = (v: string) => { const n = height(v); return n === null ? null : Math.round(n); };
   return {
     name: d.name.trim(), latitude: num(d.lat), longitude: num(d.lon), radius_km: num(d.radius), min_alt_ft: alt(d.minAlt), max_alt_ft: alt(d.maxAlt), min_elevation_deg: num(d.minElev), notifications_enabled: d.notify, filter: d.filter,
     rules: { ...(old ?? {}), excluded_airlines: d.airlines, excluded_airlines_by_type: d.byType, poor_conditions_mode: d.poor },

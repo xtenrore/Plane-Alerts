@@ -2,6 +2,7 @@ services:
   mongo:
     image: mongo:7.0.14
     restart: unless-stopped
+    mem_limit: ${PLANE_ALERTS_MONGO_MEMORY:-1g}
     volumes:
       - mongo_data:/data/db
     healthcheck:
@@ -16,6 +17,11 @@ services:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
+    # At this limit only this container is started again, not the whole computer brought to its knees. When the
+    # computer itself runs out of memory, other programs are stopped before the alerts.
+    mem_limit: ${PLANE_ALERTS_MEMORY:-2g}
+    oom_score_adj: -600
+    stop_grace_period: 90s  # time to save; Docker's own 10 seconds are not enough
     env_file:
       - .env
     environment:
@@ -23,7 +29,11 @@ services:
       MONGO_URI: mongodb://mongo:27017
       PORT: "8000"
       PREDICTION_LAB_ROOT: /data/prediction_lab
+      # Accounts, web settings and their key. Without a volume they would be gone with every new container.
+      PLANE_ALERTS_DATA_DIR: /data/accounts
+      V7_SQLITE_PATH: /data/accounts/planealerts_v7.db
     volumes:
+      - accounts_data:/data/accounts
       - prediction_lab_data:/data/prediction_lab
     depends_on:
       mongo:
@@ -36,8 +46,9 @@ services:
       timeout: 5s
       retries: 4
       start_period: 30s
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["planealerts", "serve", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 volumes:
+  accounts_data:
   mongo_data:
   prediction_lab_data:

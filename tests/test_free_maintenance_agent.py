@@ -9,6 +9,7 @@ from scripts.free_maintenance_agent import (
     AgentError,
     choose_provider,
     discover_cases,
+    environment_for_model_code,
     extract_patch_paths,
     parse_model_json,
     redact_secrets,
@@ -145,3 +146,22 @@ def test_read_only_dispatch_cannot_create_investigation_issue() -> None:
     assert "(github.event_name != 'workflow_dispatch' || inputs.allow_patches == true)" in workflow
     assert '| jq --arg id "$CASE_ID"' in workflow
     assert "--jq --arg" not in workflow
+
+
+_TEXT = "--- a/tests/test_x.py\n+++ b/tests/test_x.py\n@@ -0,0 +1 @@\n+x = 1\n"
+
+
+@pytest.mark.parametrize("hidden", [
+    "diff --git a/.github/workflows/tests.yml b/app/x.yml\nsimilarity index 100%\nrename from .github/workflows/tests.yml\nrename to app/x.yml\n",
+    "diff --git a/app/config.py b/app/config.py\nold mode 100644\nnew mode 100755\n",
+    "diff --git a/app/link b/app/link\nnew file mode 120000\n",
+    "diff --git a/app/config.py b/app/config.py\ndeleted file mode 100644\nindex 1..0\n",
+])
+def test_validate_patch_sees_changes_that_no_plus_line_names(hidden: str) -> None:
+    with pytest.raises(AgentError):
+        validate_patch(hidden + "diff --git a/tests/test_x.py b/tests/test_x.py\n" + _TEXT)
+
+
+def test_code_of_the_model_runs_without_the_keys_of_the_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RAILWAY_TOKEN", "secret")
+    assert "RAILWAY_TOKEN" not in environment_for_model_code()

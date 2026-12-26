@@ -3,14 +3,17 @@ airport, terrain, and weather fixes.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import io
 import math
 import random
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from PIL import Image
 
+from app.aircraft import providers
 from app.aircraft.models import NormalizedAircraft
 from app.intelligence import (
     airport_arrival_v6,
@@ -489,11 +492,6 @@ async def test_compute_and_store_horizon_mask_persists_profile_and_ignores_sub_2
     def _synth_elev_at_px(tx: int, ty: int, px: int, py: int) -> float:
         return obs_elev
 
-    class _FakeResp:
-        def __init__(self, content: bytes) -> None:
-            self.status_code = 200
-            self.content = content
-
     # Patch _latlon_to_tile_px / _destination_latlon via exact tile pixel lookup
     center_tx, center_ty, _, _ = th61._latlon_to_tile_px(obs_lat, obs_lon, th61.TERRARIUM_ZOOM)
     # Precompute target pixel coordinates for the exact test rays
@@ -519,22 +517,13 @@ async def test_compute_and_store_horizon_mask_persists_profile_and_ignores_sub_2
             img.save(buf, format="PNG")
             tile_bytes[(tx, ty)] = buf.getvalue()
 
-    class _FakeClient:
-        def __init__(self, **_kw) -> None:
-            pass
+    async def _tiles(request: httpx.Request) -> httpx.Response:
+        parts = str(request.url).removesuffix(".png").split("/")
+        return httpx.Response(200, content=tile_bytes[(int(parts[-2]), int(parts[-1]))])
 
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_a):
-            return None
-
-        async def get(self, url: str):
-            parts = url.rstrip(".png").split("/")
-            tx, ty = int(parts[-2]), int(parts[-1])
-            return _FakeResp(tile_bytes[(tx, ty)])
-
-    monkeypatch.setattr(th61.httpx, "AsyncClient", _FakeClient)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(_tiles))
+    monkeypatch.setattr(providers, "_http_client", client)
+    monkeypatch.setattr(th61, "_tiles", OrderedDict())
 
     mask = await th61.compute_and_store_horizon_mask(obs_lat, obs_lon)
     assert mask is not None

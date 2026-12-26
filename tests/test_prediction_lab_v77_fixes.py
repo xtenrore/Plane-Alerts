@@ -18,6 +18,7 @@ from app.intelligence.elevation_v51 import resolve_observer_elevation
 from app.intelligence.lifecycle import should_finalize_observed_pass
 from app.intelligence.route_guard import DestinationResolver
 from app.intelligence.terrain_visibility_v6 import evaluate_terrain_line_of_sight
+from app.v7.alert_books import alert_books
 from app.v7.db import V7Database
 from app.v7.live_bridge import (
     load_active_v7_monitor_users,
@@ -127,16 +128,16 @@ async def test_resolve_observer_elevation_routes_v7_synthetic_user_to_v7_db(tmp_
     assert synth_uid < 0
 
     fake_resp = SimpleNamespace(status_code=200, headers={}, json=lambda: {"elevation": 112.5})
-    fake_client = AsyncMock()
-    fake_client.__aenter__.return_value.get = AsyncMock(return_value=fake_resp)
+    fake_client = SimpleNamespace(get=AsyncMock(return_value=fake_resp))
 
     with (
-        patch("app.intelligence.elevation_v51.httpx.AsyncClient", return_value=fake_client),
+        patch("app.intelligence.elevation_v51.get_http_client", AsyncMock(return_value=fake_client)),
         patch("app.v7.live_bridge.v7_db", db),
     ):
         elev = await resolve_observer_elevation(synth_uid, 51.5007, -0.1246)
 
     assert elev == pytest.approx(112.5)
+    await alert_books.flushed(2.0)  # saved in the background, so the event loop does not wait for the database
     reloaded = load_active_v7_monitor_users(db=db)
     assert reloaded[0]["location"]["elevation_m"] == pytest.approx(112.5)
 
@@ -175,17 +176,16 @@ def test_multi_pass_terminal_state_does_not_bleed_observed_closest_km():
 
 
 @pytest.mark.asyncio
-async def test_route_guard_cools_down_adsb_lol_on_429_and_empty_201_without_hammering():
-    """HTTP 429 on adsb.lol-single and empty HTTP 201 on adsb.lol bulk trip bounded cooldowns."""
-    resolver = DestinationResolver()
-    resolver.clear()
+async def test_route_guard_cools_down_adsb_lol_after_a_refusal_without_hammering():
+    """adsb.lol is asked about flights adsbdb does not know. HTTP 429 or an empty page trips a bounded cooldown."""
+    from app.aircraft.providers import ProviderManager
+    from app.worker import monitor
 
-    calls: list[tuple[str, str]] = []
+    calls: list[str] = []
 
     class FakeResp:
-        def __init__(self, status_code: int, content: bytes = b"", payload=None, headers=None):
+        def __init__(self, status_code: int, payload=None, headers=None):
             self.status_code = status_code
-            self.content = content
             self._payload = payload
             self.headers = headers or {}
 
@@ -198,45 +198,27 @@ async def test_route_guard_cools_down_adsb_lol_on_429_and_empty_201_without_hamm
                 raise ValueError("Expecting value")
             return self._payload
 
-    adsbdb_payload = {
-        "response": {
-            "flightroute": {
-                "origin": {"icao_code": "EGLL", "iata_code": "LHR", "name": "Heathrow", "latitude": 51.47, "longitude": -0.45},
-                "destination": {"icao_code": "LTFM", "iata_code": "IST", "name": "Istanbul", "latitude": 41.27, "longitude": 28.75},
-            }
-        }
-    }
+    for refusal in (FakeResp(429, headers={"Retry-After": "120"}), FakeResp(201)):
+        resolver = DestinationResolver()
 
-    class FakeClient:
-        async def get(self, url: str, timeout: float = 2.0):
-            calls.append(("GET", url))
-            if "adsbdb.com" in url:
-                return FakeResp(200, b"{}", payload=adsbdb_payload)
-            return FakeResp(429, b"rate limited", headers={"Retry-After": "120"})
+        class FakeClient:
+            async def get(self, url: str, **_kwargs):
+                calls.append(url)
+                return FakeResp(404) if "adsbdb.com" in url else refusal
 
-        async def post(self, url: str, json=None, timeout: float = 2.0):
-            calls.append(("POST", url))
-            return FakeResp(201, b"")
+        with patch("app.intelligence.route_history.get_http_client", AsyncMock(return_value=FakeClient())), patch.object(
+            monitor, "_provider_manager", ProviderManager()
+        ):
+            calls.clear()
+            await resolver._refresh("THY101", 41.1, 28.9)
+            assert ["adsbdb" in url for url in calls] == [True, False]
+            assert resolver._source_cooled_down("adsb.lol") is True
+            assert resolver.cached("THY101").state == "unavailable"
 
-    with patch("app.intelligence.route_guard.get_http_client", AsyncMock(return_value=FakeClient())):
-        # Call 1: hits adsb.lol-single (429), adsb.lol bulk (empty 201), and adsbdb (200)
-        await resolver._refresh("THY101", 41.1, 28.9)
-        assert resolver._source_cooled_down("adsb.lol-single") is True
-        assert resolver._source_cooled_down("adsb.lol") is True
-        entry1 = resolver.cached("THY101")
-        assert entry1 is not None and entry1.resolution is not None
-        assert entry1.resolution.source == "adsbdb"
-        assert entry1.resolution.route.destination.icao == "LTFM"
-
-        # Call 2 for a different callsign: MUST NOT hit adsb.lol-single or adsb.lol bulk at all!
-        calls.clear()
-        await resolver._refresh("THY202", 41.1, 28.9)
-        assert len(calls) == 1
-        assert calls[0][0] == "GET" and "adsbdb.com" in calls[0][1]
-        entry2 = resolver.cached("THY202")
-        assert entry2 is not None and entry2.resolution is not None
-        assert entry2.resolution.source == "adsbdb"
+            # Another flight adsbdb does not know: adsb.lol MUST NOT be asked again.
+            calls.clear()
+            await resolver._refresh("THY202", 41.1, 28.9)
+            assert ["adsbdb" in url for url in calls] == [True]
 
     resolver.clear()
-    assert resolver._source_cooled_down("adsb.lol-single") is False
     assert resolver._source_cooled_down("adsb.lol") is False

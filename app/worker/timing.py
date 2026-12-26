@@ -1,27 +1,39 @@
 """Bounded measurements of full iterations, including heartbeat/storage work."""
 from collections import deque
+from collections.abc import Callable
 from contextlib import contextmanager
 import threading
 import time
+from typing import Any
 
 _lock = threading.Lock()
 _durations = deque(maxlen=720)
 _intervals = deque(maxlen=720)
 _phases: dict[str, deque] = {}
+_reporters: dict[str, Callable[[], Any]] = {}
 _last_start = None
 _last_completed = None
 _last_succeeded = None
 _failed_cycles = 0
+_broken = False
 
 
 def start_cycle():
-    global _last_start
+    global _last_start, _broken
     now = time.monotonic()
     with _lock:
+        _broken = False
         if _last_start is not None:
             _intervals.append((now - _last_start) * 1000)
         _last_start = now
     return now
+
+
+def cycle_broke_down() -> None:
+    """The round under way has failed, although it returns as if nothing had happened."""
+    global _broken
+    with _lock:
+        _broken = True
 
 
 def finish_cycle(start, *, ok: bool = True):
@@ -31,7 +43,7 @@ def finish_cycle(start, *, ok: bool = True):
     with _lock:
         _durations.append(elapsed_ms)
         _last_completed = wall_now
-        if ok:
+        if ok and not _broken:
             _last_succeeded = wall_now
         else:
             _failed_cycles += 1
@@ -46,6 +58,11 @@ def phase(name):
         elapsed_ms = (time.monotonic() - start) * 1000
         with _lock:
             _phases.setdefault(name, deque(maxlen=2048)).append(elapsed_ms)
+
+
+def report(name: str, snapshot_of: Callable[[], Any]) -> None:
+    """Let another part of the loop add its own figures to the snapshot."""
+    _reporters[name] = snapshot_of
 
 
 def _summary(values):
@@ -73,4 +90,5 @@ def snapshot():
         "last_completed_at": last_completed,
         "last_succeeded_at": last_succeeded,
         "failed_cycles": failed_cycles,
+        **{name: snapshot_of() for name, snapshot_of in _reporters.items()},
     }

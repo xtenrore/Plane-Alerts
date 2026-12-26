@@ -146,11 +146,39 @@ def angular_separation_deg(az1: float,el1: float,az2: float,el2: float)->float:
 def aircraft_az_el(observer_lat: float,observer_lon: float,point: ProjectedPoint,observer_alt_m: float=0.0)->tuple[float,float]:
     az=bearing_deg(observer_lat,observer_lon,point.latitude,point.longitude); elev=math.degrees(math.atan2(max(-1000.0,(point.altitude_m or 0.0)-observer_alt_m)/1000.0,max(point.horizontal_km,1e-4))); return az,elev
 
+def _from_observer(observer_lat: float, observer_lon: float, point: ProjectedPoint, observer_alt_m: float) -> tuple[float, float, float]:
+    """Kilometres east, north and up from the observer."""
+    azimuth, elevation = map(math.radians, aircraft_az_el(observer_lat, observer_lon, point, observer_alt_m))
+    away = max(point.horizontal_km, 1e-4)
+    return away * math.sin(azimuth), away * math.cos(azimuth), away * math.tan(elevation)
+
+
 def detect_crossing(path: Iterable[ProjectedPoint],observer_lat: float,observer_lon: float,celestial_az_deg: float,celestial_el_deg: float,*,threshold_deg: float,solar: bool=False,observer_alt_m: float=0.0)->CrossingEstimate:
-    best=999.0; best_t=None
+    """How close the aircraft comes to the Sun or Moon as the observer sees it.
+
+    The points of the path are seconds apart, and an aircraft nearby moves several degrees in that time. So the smallest
+    angle is looked for along the straight line from each point to the next.
+    """
+    azimuth, elevation = math.radians(celestial_az_deg), math.radians(celestial_el_deg)
+    body = math.sin(azimuth) * math.cos(elevation), math.cos(azimuth) * math.cos(elevation), math.sin(elevation)
+    best=999.0; best_t=None; before=None
     for p in path:
-        az,el=aircraft_az_el(observer_lat,observer_lon,p,observer_alt_m); sep=angular_separation_deg(az,el,celestial_az_deg,celestial_el_deg)
-        if sep<best:best,best_t=sep,p.seconds
+        here = _from_observer(observer_lat, observer_lon, p, observer_alt_m)
+        x, y, z, t = *here, p.seconds
+        if before is not None:
+            (x0, y0, z0), t0 = before
+            dx, dy, dz = x - x0, y - y0, z - z0
+            along, step = x0 * body[0] + y0 * body[1] + z0 * body[2], dx * body[0] + dy * body[1] + dz * body[2]
+            square, mixed, length = x0 * x0 + y0 * y0 + z0 * z0, x0 * dx + y0 * dy + z0 * dz, dx * dx + dy * dy + dz * dz
+            slope = along * length - step * mixed
+            f = (step * square - along * mixed) / slope if abs(slope) > 1e-12 else 1.0  # where the angle stops shrinking
+            if 0.0 < f < 1.0:
+                x, y, z, t = x0 + f * dx, y0 + f * dy, z0 + f * dz, t0 + f * (t - t0)
+        for east, north, up, seconds in {(x, y, z, t), (*here, p.seconds)}:
+            distance = math.sqrt(east * east + north * north + up * up)
+            sep = math.degrees(math.acos(clamp((east * body[0] + north * body[1] + up * body[2]) / distance, -1.0, 1.0)))
+            if sep<best:best,best_t=sep,seconds
+        before = here, p.seconds
     warning=None
     if solar and best<=threshold_deg:warning="Solar crossing safety: never look at or aim magnifying optics/camera optical viewfinders at the Sun without a proper certified front-mounted solar filter and safe solar-observation technique."
-    return CrossingEstimate(best<=threshold_deg,round(best,2),best_t,warning)
+    return CrossingEstimate(best<=threshold_deg,round(best,2),best_t if best_t is None else round(best_t,1),warning)

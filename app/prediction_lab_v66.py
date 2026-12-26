@@ -10,8 +10,9 @@ Implements:
    telemetry via `unhelpful` for 1 month (30 days) while still sending
    `trajectory_changed` telemetry normally.
 4. Self-stabilizing Prediction Lab storage governor (`PredictionLabStorageGovernor`):
-   hourly `.ndjson.gz` compaction + oldest-first (FIFO) deletion enforcing
-   `PREDICTION_LAB_MAX_GB` (default 2 GB for community installs; 20 GB on owner host).
+   `.ndjson.gz` compaction + oldest-first (FIFO) deletion enforcing `PREDICTION_LAB_MAX_GB`
+   (default 2 GB for community installs; 20 GB on owner host) and the free space of
+   app/storage_space.py.
 5. Community end-of-day repeated-issue importance clustering
    (`cluster_community_daily_events`) for high-volume community telemetry review.
 """
@@ -21,6 +22,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import gzip
 import hashlib
+import io
 import json
 import logging
 import math
@@ -33,6 +35,7 @@ import time
 from typing import Any, Iterable, Sequence
 
 from app.intelligence import trajectory as traj
+from app.storage_space import disk_space
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +45,9 @@ STRIKE_LIMIT = 3
 MUTE_DURATION_S = 30 * 24 * 3600.0  # 1 month (30 days)
 
 DEFAULT_COMMUNITY_MAX_GB = 2.0
-HOST_MIN_FREE_BYTES = 5 * 1024 * 1024 * 1024  # 5 GiB safety floor on shared host
+# Evidence younger than this stays when others have filled the disk; deleting it would not solve that.
+KEEP_NEWEST_S = 24 * 3600.0
+_COMPACT_MAX_BYTES = 512 * 1024 * 1024
 
 LOW_PRIORITY_KINDS = frozenset({
     "sentinel_poll",
@@ -509,41 +514,38 @@ def _max_prediction_lab_bytes() -> int:
     return int(DEFAULT_COMMUNITY_MAX_GB * 1024 * 1024 * 1024)
 
 
-def _dir_bytes(path: Path) -> int:
-    total = 0
-    if not path.exists():
-        return 0
-    for root, _, files in os.walk(path):
-        for fname in files:
-            try:
-                total += (Path(root) / fname).stat().st_size
-            except OSError:
-                continue
-    return total
-
-
 def _file_priority_tier(file_path: Path) -> int:
     """0 = Low (evict first), 1 = Medium, 2 = Protected (evict last)."""
     name = file_path.name.lower()
-    for low_k in LOW_PRIORITY_KINDS:
-        if low_k in name:
-            return 0
-    for prot_k in PROTECTED_KINDS:
-        if prot_k in name:
-            return 2
-    # Peek kind on small raw json if filename is generic evt-*.json
+    if name.startswith("key-"):
+        return 2
+    if name.startswith("routine-") or any(kind in name for kind in LOW_PRIORITY_KINDS):
+        return 0
+    if any(kind in name for kind in PROTECTED_KINDS):
+        return 2
     if file_path.suffix == ".json":
         try:
-            head = file_path.read_text(encoding="utf-8", errors="ignore")[:512]
-            for prot_k in PROTECTED_KINDS:
-                if f'"kind": "{prot_k}"' in head or f'"kind":"{prot_k}"' in head:
-                    return 2
-            for low_k in LOW_PRIORITY_KINDS:
-                if f'"kind": "{low_k}"' in head or f'"kind":"{low_k}"' in head:
-                    return 0
-        except OSError:
-            pass
+            kind = json.loads(file_path.read_text(encoding="utf-8")).get("kind")
+        except (OSError, ValueError, AttributeError):
+            return 1
+        return 0 if kind in LOW_PRIORITY_KINDS else 2 if kind in PROTECTED_KINDS else 1
     return 1
+
+
+def _gzip_whole(target: Path, source: Path | bytes) -> int:
+    """Write a compressed file that is there completely or not at all, and return its size."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    unfinished = target.with_name(f".{target.name}.tmp")
+    try:
+        with gzip.open(unfinished, "wb", compresslevel=6) as archive, (
+            io.BytesIO(source) if isinstance(source, bytes) else source.open("rb")
+        ) as plain:
+            shutil.copyfileobj(plain, archive, 1 << 20)
+        size = unfinished.stat().st_size
+        os.replace(unfinished, target)
+        return size
+    finally:
+        unfinished.unlink(missing_ok=True)
 
 
 class PredictionLabStorageGovernor:
@@ -560,137 +562,119 @@ class PredictionLabStorageGovernor:
         self.target_after_prune_bytes = int(self.max_bytes * 0.75)
 
     def compact_closed_hours(self, *, min_age_s: float = 3600.0, max_files: int = 5000) -> dict[str, int]:
-        """Bundle closed-hour raw `.json` files into `archive/YYYY-MM-DD/<kind>-HH.ndjson.gz`."""
+        """Compress closed-hour raw files into `archive/YYYY-MM-DD/*.ndjson.gz`: batches one by one, single records together."""
         raw_root = self.root / "raw"
         archive_root = self.root / "archive"
-        if not raw_root.exists():
-            return {"compacted_files": 0, "bundles_written": 0, "bytes_saved": 0}
-
         now_s = time.time()
-        buckets: dict[tuple[str, str, str], list[tuple[Path, str, int]]] = {}
+        singles: dict[tuple[str, str, str], list[tuple[Path, str]]] = {}
+        batches: list[Path] = []
         scanned = 0
-        for day_dir in sorted(raw_root.iterdir()):
-            if not day_dir.is_dir():
-                continue
-            day_name = day_dir.name
-            for fpath in sorted(day_dir.glob("*.json")):
-                if scanned >= max_files:
-                    break
-                try:
-                    st = fpath.stat()
-                except OSError:
+        batch_bytes = 0
+        for fpath in sorted(raw_root.glob("*/*")) if raw_root.exists() else ():
+            if scanned >= max_files or batch_bytes >= _COMPACT_MAX_BYTES:
+                break
+            try:
+                st = fpath.stat()
+                if now_s - st.st_mtime < min_age_s or fpath.name.startswith("."):
                     continue
-                if now_s - st.st_mtime < min_age_s:
-                    continue
-                try:
-                    text = fpath.read_text(encoding="utf-8")
-                    obj = json.loads(text)
+                if fpath.suffix == ".ndjson":
+                    batches.append(fpath)
+                    batch_bytes += st.st_size
+                elif fpath.suffix == ".json":
+                    obj = json.loads(fpath.read_text(encoding="utf-8"))
                     kind = str(obj.get("kind") or "unknown").strip().lower() or "unknown"
-                    line = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
-                except Exception:
+                    hour = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime("%H")
+                    singles.setdefault((fpath.parent.name, kind, hour), []).append((fpath, json.dumps(obj, separators=(",", ":"), ensure_ascii=False)))
+                else:
                     continue
-                hour_str = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime("%H")
-                buckets.setdefault((day_name, kind, hour_str), []).append((fpath, line, st.st_size))
-                scanned += 1
-
-        compacted = 0
-        bundles = 0
-        raw_bytes_total = 0
-        gz_bytes_total = 0
-
-        for (day_name, kind, hour_str), items in buckets.items():
-            if len(items) < 2:
+            except (OSError, ValueError, AttributeError):
                 continue
-            out_dir = archive_root / day_name
-            out_dir.mkdir(parents=True, exist_ok=True)
-            bundle_path = out_dir / f"{kind}-{hour_str}-{int(now_s)}.ndjson.gz"
-            payload = ("\n".join(line for _, line, _ in items) + "\n").encode("utf-8")
+            scanned += 1
+
+        jobs = [(archive_root / path.parent.name / f"{path.name}.gz", [path], None) for path in batches]
+        jobs += [
+            (archive_root / day / f"{kind}-{hour}-{int(now_s)}.ndjson.gz", [path for path, _ in items], "\n".join(line for _, line in items) + "\n")
+            for (day, kind, hour), items in singles.items() if len(items) > 1
+        ]
+        compacted = bundles = saved = 0
+        for target, sources, text in jobs:
             try:
-                with gzip.open(bundle_path, "wb", compresslevel=6) as gz:
-                    gz.write(payload)
-                gz_size = bundle_path.stat().st_size
+                stats = [path.stat() for path in sources]
+                size = _gzip_whole(target, sources[0] if text is None else text.encode("utf-8"))
+                written_at = max(st.st_mtime for st in stats)
+                os.utime(target, (written_at, written_at))  # it is as old as what is in it
             except OSError:
-                continue
+                break  # most likely no room left; deleting old files comes next
             bundles += 1
-            gz_bytes_total += gz_size
-            for fpath, _, orig_size in items:
-                try:
-                    fpath.unlink()
-                    compacted += 1
-                    raw_bytes_total += orig_size
-                except OSError:
-                    pass
-            # Clean empty day dir
+            saved += sum(st.st_size for st in stats) - size
+            for path in sources:
+                path.unlink(missing_ok=True)
+                compacted += 1
             try:
-                day_p = raw_root / day_name
-                if day_p.exists() and not any(day_p.iterdir()):
-                    day_p.rmdir()
+                sources[0].parent.rmdir()  # only works once the day is empty
             except OSError:
                 pass
+        return {"compacted_files": compacted, "bundles_written": bundles, "bytes_saved": max(0, saved)}
 
-        return {
-            "compacted_files": compacted,
-            "bundles_written": bundles,
-            "bytes_saved": max(0, raw_bytes_total - gz_bytes_total),
-        }
-
-    def enforce_budget(self, *, compact_age_s: float = 3600.0) -> dict[str, Any]:
-        """Enforce max_bytes by compacting first, then deleting oldest files FIFO by tier."""
-        used_before = _dir_bytes(self.root)
-        compact_stats = {"compacted_files": 0, "bundles_written": 0, "bytes_saved": 0}
-        deleted_files = 0
-        freed_bytes = 0
-
-        if used_before >= self.soft_bytes:
-            compact_stats = self.compact_closed_hours(min_age_s=min(compact_age_s, 600.0))
-
-        used_now = _dir_bytes(self.root)
-        try:
-            host_free = int(shutil.disk_usage(self.root).free) if self.root.exists() else HOST_MIN_FREE_BYTES + 1
-        except OSError:
-            host_free = HOST_MIN_FREE_BYTES + 1
-
-        need_prune = used_now >= self.soft_bytes or host_free < HOST_MIN_FREE_BYTES
-        if need_prune:
-            target = self.target_after_prune_bytes if used_now >= self.soft_bytes else max(0, used_now - 256 * 1024 * 1024)
-            # Collect evictable files under raw/ and archive/ (never touch runtime/*.sqlite3!)
-            candidates: list[tuple[int, float, int, Path]] = []
-            for sub in ("archive", "raw"):
-                base = self.root / sub
-                if not base.exists():
-                    continue
-                for fpath in base.rglob("*"):
-                    if not fpath.is_file():
-                        continue
-                    try:
-                        st = fpath.stat()
-                    except OSError:
-                        continue
-                    tier = _file_priority_tier(fpath)
-                    # Only allow tier 2 (protected) eviction if we are strictly above max_bytes
-                    candidates.append((tier, st.st_mtime, st.st_size, fpath))
-
-            # Sort: lowest priority tier first, then OLDEST mtime first (FIFO!)
-            candidates.sort(key=lambda item: (item[0], item[1]))
-            for tier, _, size, fpath in candidates:
-                if used_now <= target and host_free >= HOST_MIN_FREE_BYTES:
-                    break
-                if tier == 2 and used_now < self.max_bytes and host_free >= HOST_MIN_FREE_BYTES:
-                    continue
+    def _evidence_files(self) -> list[tuple[Path, float, int]]:
+        """All evidence with its age and size, never the databases next to it. ``fixed/`` holds what releases dealt with."""
+        found = []
+        unfinished_after = time.time() - 3600.0
+        for folder in ("fixed", "archive", "raw"):
+            for path in (self.root / folder).rglob("*"):
                 try:
-                    fpath.unlink()
-                    deleted_files += 1
-                    freed_bytes += size
-                    used_now = max(0, used_now - size)
-                    host_free += size
+                    st = path.stat()
+                    if path.is_file() and not (path.name.startswith(".") and st.st_mtime > unfinished_after):
+                        found.append((path, st.st_mtime, st.st_size))
                 except OSError:
                     continue
+        return found
+
+    def enforce_budget(self, *, compact_age_s: float = 3600.0) -> dict[str, Any]:
+        """Keep the evidence within its budget and the disk above what has to stay free.
+
+        Compresses first. Then the oldest files go: handled ones, routine samples, everything else, and what
+        happened to alerts last.
+        """
+        files = self._evidence_files()
+        used_before = used_now = sum(size for _, _, size in files)
+        space = disk_space(self.root)
+        compact_stats = {"compacted_files": 0, "bundles_written": 0, "bytes_saved": 0}
+        if used_now >= self.soft_bytes or (space is not None and space.state == "low"):
+            compact_stats = self.compact_closed_hours(min_age_s=min(compact_age_s, 600.0))
+            files = self._evidence_files()
+            used_now = sum(size for _, _, size in files)
+            space = disk_space(self.root)
+
+        deleted_files = 0
+        freed_bytes = 0
+        over_budget = used_now - self.target_after_prune_bytes if used_now >= self.soft_bytes else 0
+        # A little more than needed, so that this does not start again five minutes later.
+        short_of_space = int(space.keep_free * 1.02) - space.free if space is not None and space.free < space.keep_free else 0
+        if over_budget > 0 or short_of_space > 0:
+            newest = time.time() - KEEP_NEWEST_S
+            handled = self.root / "fixed"
+            order = sorted((-1 if handled in path.parents else _file_priority_tier(path), mtime, size, path) for path, mtime, size in files)
+            for tier, mtime, size, path in order:
+                if freed_bytes >= max(over_budget, short_of_space):
+                    break
+                for_budget = freed_bytes < over_budget and (tier < 2 or used_now >= self.max_bytes)
+                for_space = freed_bytes < short_of_space and (mtime < newest or (tier < 2 and space.state == "full"))
+                if not for_budget and not for_space:
+                    continue
+                try:
+                    path.unlink()
+                except OSError:
+                    continue
+                deleted_files += 1
+                freed_bytes += size
+                used_now -= size
 
         return {
             "max_bytes": self.max_bytes,
             "soft_bytes": self.soft_bytes,
             "used_before_bytes": used_before,
-            "used_after_bytes": _dir_bytes(self.root),
+            "used_after_bytes": used_now,
             "deleted_files": deleted_files,
             "freed_bytes": freed_bytes,
             **compact_stats,

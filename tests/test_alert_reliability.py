@@ -1,163 +1,59 @@
-"""Regression coverage for Plane? alert reliability guards."""
+"""Short gaps in the flight data must not make aircraft vanish."""
 from __future__ import annotations
 
-import asyncio
-from types import SimpleNamespace
+import time
 
+import httpx
 import pytest
 
+from app.aircraft import api_keys, providers
 from app.aircraft.models import NormalizedAircraft
-from app.intelligence.trajectory import TrajectoryPrediction
-from app.worker import reliability
+from app.intelligence.trajectory import TrajectoryHistoryStore
+from app.worker import monitor
+from app.worker.scale_v53 import build_user_spatial_index
+from app.worker.sky import KEEP_S, Sky, moved_forward
+
+HOME = {"user_id": 1, "location": {"latitude": 41.0, "longitude": 29.0, "radius_km": 15.0}, "preferences": {}}
 
 
-def _aircraft() -> NormalizedAircraft:
-    return NormalizedAircraft(
-        icao24="4bb123",
-        callsign="THY1017",
-        latitude=41.05,
-        longitude=29.02,
-        altitude=3500.0,
-        velocity=205.0,
-        heading=180.0,
-        position_age_s=1.0,
-        aircraft_type="UNKNOWN",
+def test_short_primary_feed_gap_reuses_recent_aircraft(monkeypatch):
+    monkeypatch.setattr(monitor, "_history", TrajectoryHistoryStore())
+    sky, index, now = Sky(), build_user_spatial_index([HOME]), 1_800_000_000.0
+    aircraft = NormalizedAircraft(
+        icao24="4bb123", callsign="THY1017", latitude=41.05, longitude=29.02, altitude=3500.0, velocity=205.0, heading=180.0,
+        timestamp=now - 1.0, aircraft_type="UNKNOWN", source="adsb.fi",
     )
+    assert sky.take([aircraft], now, index)
+    sky.take([], now + 10.0, index)  # the next answer does not have it
+    sky.prune(now + 10.0)
+    recovered = moved_forward(sky.known["4bb123"].aircraft, now + 10.0)
+    assert recovered.position_age_s == pytest.approx(11.0)
+    assert recovered.latitude < 41.05 - 0.015, "it has flown on in the meantime"
 
-
-@pytest.mark.asyncio
-async def test_short_primary_feed_gap_reuses_recent_aircraft(monkeypatch):
-    ac = _aircraft()
-    responses = [
-        ([ac], {"adsb.lol": [ac]}),
-        ([], {"adsb.lol": []}),
-        ([], {"adsb.lol": []}),
-    ]
-
-    async def fake_query(self, **kwargs):
-        return responses.pop(0)
-
-    clock = [1000.0]
-    monkeypatch.setattr(reliability, "_ORIGINAL_QUERY_PROVIDERS", fake_query)
-    monkeypatch.setattr(reliability.time, "time", lambda: clock[0])
-
-    manager = SimpleNamespace(opensky=SimpleNamespace(can_request_now=lambda: False))
-
-    first, _ = await reliability._reliable_query_providers(manager, 41.0, 29.0, 80, None)
-    assert [item.icao24 for item in first] == ["4bb123"]
-
-    clock[0] = 1010.0
-    recovered, _ = await reliability._reliable_query_providers(manager, 41.0, 29.0, 80, None)
-    assert [item.icao24 for item in recovered] == ["4bb123"]
-    assert recovered[0].data_quality == "continuity-cache"
-    assert recovered[0].position_age_s == pytest.approx(11.0)
-
-    clock[0] = 1030.0
-    expired, _ = await reliability._reliable_query_providers(manager, 41.0, 29.0, 80, None)
-    assert expired == []
+    sky.prune(now + KEEP_S)
+    assert "4bb123" not in sky.known, "but not for ever"
 
 
 @pytest.mark.asyncio
 async def test_blank_primary_cycle_uses_opensky_hedge(monkeypatch):
-    ac = _aircraft()
-    calls: list[tuple[str, ...] | None] = []
+    """A page still gets a picture when every public source is out of order and an OpenSky account is configured."""
+    asked = []
 
-    async def fake_query(self, **kwargs):
-        names = kwargs.get("provider_names")
-        calls.append(tuple(names) if names else None)
-        if names == ["opensky"]:
-            return [ac], {"opensky": [ac]}
-        return [], {"adsb.lol": [], "adsb.fi": [], "airplanes.live": [], "adsb.one": []}
+    async def answer(request):
+        asked.append(request.url.host)
+        if request.url.host == "opensky-network.org":
+            state = ["4bb123", "THY1017 ", "Turkey", int(time.time()), int(time.time()), 29.02, 41.05, 3500.0, False, 205.0, 180.0, 0.0, None, 3500.0, None, False, 0]
+            return httpx.Response(200, json={"time": int(time.time()), "states": [state]})
+        return httpx.Response(503)
 
-    monkeypatch.setattr(reliability, "_ORIGINAL_QUERY_PROVIDERS", fake_query)
-    monkeypatch.setattr(reliability.time, "time", lambda: 2000.0)
-    manager = SimpleNamespace(opensky=SimpleNamespace(can_request_now=lambda: True))
+    keys = api_keys.OpenSkyKeyManager()
+    keys._keys = [api_keys.OpenSkyKey("id", "x", "slot", access_token="token", token_expires_at=time.monotonic() + 3000.0)]
+    keys._keys[0].last_reset_day = time.gmtime().tm_yday
+    monkeypatch.setattr(providers, "opensky_key_manager", keys)
+    monkeypatch.setattr(providers, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(answer)))
 
-    aircraft, providers = await reliability._reliable_query_providers(manager, 41.0, 29.0, 80, None)
+    aircraft, by_provider = await providers.ProviderManager().query_providers(41.0, 29.0, 80, None)
 
     assert [item.icao24 for item in aircraft] == ["4bb123"]
-    assert "opensky" in providers
-    assert calls == [None, ("opensky",)]
-
-
-def test_direct_fresh_presence_inside_radius_recovers_late_detection():
-    pred = TrajectoryPrediction(
-        state="Passed",
-        confidence="Uncertain",
-        confidence_score=0.20,
-        current_distance_km=4.0,
-        current_slant_km=5.0,
-        distance_trend_km_s=0.1,
-        projected_closest_km=3.5,
-        projected_closest_slant_km=4.5,
-        time_to_cpa_s=0.0,
-        radius_entry_s=None,
-        enters_alert_radius=False,
-        already_passed=True,
-        turning_away=False,
-        stale=False,
-        turn_rate_deg_s=0.0,
-        acceleration_kts_s=0.0,
-        heading_stability_deg=2.0,
-        speed_stability_kts=3.0,
-        reason="closest approach is behind the current position",
-        path=[],
-    )
-
-    recovered = reliability._recover_direct_presence(pred, 15.0)
-
-    assert recovered.state == "Passing nearby"
-    assert recovered.enters_alert_radius is True
-    assert recovered.already_passed is False
-    assert recovered.radius_entry_s == 0.0
-    assert recovered.confidence_score >= 0.36
-
-
-@pytest.mark.asyncio
-async def test_route_network_refresh_does_not_block_alert_loop():
-    blocker = asyncio.Event()
-
-    class FakeRouteService:
-        def __init__(self):
-            self._route_cache = {}
-
-        async def _historical_paths(self, key):
-            return []
-
-        async def resolve_route(self, ac):
-            await blocker.wait()
-            return None
-
-    service = FakeRouteService()
-    ac = SimpleNamespace(
-        callsign="THY1017",
-        latitude=41.0,
-        longitude=29.0,
-        altitude=5000.0,
-        vertical_rate_mps=0.0,
-        ground_speed=390.0,
-    )
-    pred = SimpleNamespace(
-        current_distance_km=25.0,
-        stale=False,
-        time_to_cpa_s=180.0,
-    )
-
-    result = await asyncio.wait_for(
-        reliability._nonblocking_route_evaluate(
-            service,
-            ac,
-            pred,
-            user_lat=41.1,
-            user_lon=29.1,
-            alert_radius_km=15.0,
-            current_samples=[],
-        ),
-        timeout=0.2,
-    )
-
-    assert result.suppress_alert is False
-    task = service._reliability_route_tasks["THY1017"]
-    assert not task.done()
-    blocker.set()
-    await task
+    assert list(by_provider) == ["opensky"]
+    assert asked[-1] == "opensky-network.org"

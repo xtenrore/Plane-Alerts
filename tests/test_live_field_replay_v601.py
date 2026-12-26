@@ -196,10 +196,7 @@ async def test_live_wzz535_lime_prealps_ridge_blocked_across_dem_cell_boundary(m
     monkeypatch.setattr(monitor, "predict_trajectory", predict)
     collector = DiagnosticCollectorV6(enabled=True, max_records=64)
     monkeypatch.setattr(dr6, "DEFAULT_DIAGNOSTIC_COLLECTOR_V6", collector)
-    async def noop_append(*_a, **_kw):
-        return True
-
-    monkeypatch.setattr(dr6, "append_evidence", noop_append)
+    monkeypatch.setattr(dr6.recorder, "put", lambda *_a, **_k: None)
 
     async def fake_fetch_ridge(olat: float, olon: float, tlat: float, tlon: float, **_kw) -> tv6.TerrainProfileData:
         dist_km = tv6.haversine_km(olat, olon, tlat, tlon)
@@ -329,10 +326,7 @@ async def test_live_foothill_emergence_delivers_alert_when_cpa_dem_resolves_clea
     collector = DiagnosticCollectorV6(enabled=True, max_records=64)
     monkeypatch.setattr(dr6, "DEFAULT_DIAGNOSTIC_COLLECTOR_V6", collector)
 
-    async def noop_append(*_a, **_kw):
-        return True
-
-    monkeypatch.setattr(dr6, "append_evidence", noop_append)
+    monkeypatch.setattr(dr6.recorder, "put", lambda *_a, **_k: None)
 
     obs_lat, obs_lon = 46.1350, 6.2350
 

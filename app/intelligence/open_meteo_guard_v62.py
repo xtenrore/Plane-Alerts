@@ -4,7 +4,10 @@ Eliminates `weather HTTP 429` outages on shared cloud egress IPs (such as Railwa
 1. Process-wide Open-Meteo 429 backoff guard so any rate-limit response immediately
    pauses redundant Open-Meteo calls across weather, sky visibility, upper-air, and
    elevation modules instead of hammering the endpoint every 30–60s.
-2. Keyless, zero-secret meteorological fallback combining:
+2. One daily allowance for everything this server asks Open-Meteo. 10,000 calls a day
+   are free. Answers are kept per map cell for hours, and when the allowance runs
+   low, extras such as contrails and terrain profiles stop first.
+3. Keyless, zero-secret meteorological fallback combining:
    - **MET Norway** (`api.met.no/weatherapi/locationforecast/2.0/compact`):
      global temperature, relative humidity, dew point, cloud layers, wind, gusts,
      pressure, and precipitation.
@@ -19,7 +22,7 @@ import math
 import time
 from typing import Any
 
-import httpx
+from app.aircraft.providers import get_http_client
 
 logger = logging.getLogger(__name__)
 
@@ -29,17 +32,35 @@ MET_NO_USER_AGENT = "PlaneAlerts/6.6 (+https://github.com/xtenrore/Plane-Alerts)
 DEFAULT_429_BACKOFF_S = 300.0
 MAX_429_BACKOFF_S = 1800.0
 FALLBACK_CELL_TTL_S = 900.0
+_CELLS_IN_MEMORY = 1000
 
+CALLS_A_DAY = 9_000.0  # a tenth below the limit, because some calls count as more than one
+_SAVED_UP = 600.0  # what can be used at once, for example after a restart
+_KEPT_FROM_EXTRAS = 0.4
+
+_calls_left: float = _SAVED_UP
+_calls_at: float = -math.inf
 _rate_limit_until_mono: float = 0.0
 _consecutive_429s: int = 0
 _fallback_cache: dict[tuple[float, float], tuple[float, dict[str, Any]]] = {}
-_fallback_lock = asyncio.Lock()
-_fallback_inflight: dict[tuple[float, float], asyncio.Future] = {}
+_fallback_inflight: dict[tuple[float, float], asyncio.Task] = {}
 
 
-def is_open_meteo_rate_limited(now_mono: float | None = None) -> bool:
+def _allowance() -> float:
+    global _calls_left, _calls_at
+    now = time.monotonic()
+    _calls_left = min(_SAVED_UP, _calls_left + max(0.0, now - _calls_at) * CALLS_A_DAY / 86400.0)
+    _calls_at = now
+    return _calls_left
+
+
+def is_open_meteo_rate_limited(now_mono: float | None = None, *, extra: bool = False) -> bool:
+    """Whether Open-Meteo must not be asked now: it refused, or the calls of the day are used up.
+
+    ``extra`` is for what an alert can do without. That stops earlier, so that the rest goes on.
+    """
     now = time.monotonic() if now_mono is None else float(now_mono)
-    return now < _rate_limit_until_mono
+    return now < _rate_limit_until_mono or _allowance() < 1.0 + (_SAVED_UP * _KEPT_FROM_EXTRAS if extra else 0.0)
 
 
 def open_meteo_backoff_remaining_s(now_mono: float | None = None) -> float:
@@ -49,7 +70,8 @@ def open_meteo_backoff_remaining_s(now_mono: float | None = None) -> float:
 
 def record_open_meteo_429(retry_after_header: str | None = None) -> float:
     """Trip shared Open-Meteo cooldown with exponential backoff (respecting Retry-After)."""
-    global _rate_limit_until_mono, _consecutive_429s
+    global _rate_limit_until_mono, _consecutive_429s, _calls_left
+    _calls_left = _allowance() - 1.0
     _consecutive_429s = min(6, _consecutive_429s + 1)
     backoff = min(MAX_429_BACKOFF_S, DEFAULT_429_BACKOFF_S * (2 ** (_consecutive_429s - 1)))
     if retry_after_header:
@@ -68,14 +90,17 @@ def record_open_meteo_429(retry_after_header: str | None = None) -> float:
     return backoff
 
 
-def record_open_meteo_ok() -> None:
-    global _rate_limit_until_mono, _consecutive_429s
+def record_open_meteo_ok(calls: float = 1.0) -> None:
+    """An answer came. More than ten variables count as more than one call: 18 as 1.8."""
+    global _rate_limit_until_mono, _consecutive_429s, _calls_left
+    _calls_left = _allowance() - calls
     _consecutive_429s = 0
     _rate_limit_until_mono = 0.0
 
 
 def reset_open_meteo_guard_for_tests() -> None:
-    global _rate_limit_until_mono, _consecutive_429s
+    global _rate_limit_until_mono, _consecutive_429s, _calls_left
+    _calls_left = _SAVED_UP
     _rate_limit_until_mono = 0.0
     _consecutive_429s = 0
     _fallback_cache.clear()
@@ -134,42 +159,20 @@ def _wmo_code_from_met_symbol(symbol_code: str, precip_mm: float | None) -> int 
 async def fetch_fallback_weather(latitude: float, longitude: float) -> dict[str, Any]:
     """Fetch keyless global weather from MET Norway + nearest NOAA METAR station (single-flight)."""
     key = (round(float(latitude), 1), round(float(longitude), 1))
-    now_m = time.monotonic()
-    loop = asyncio.get_running_loop()
-    inflight_fut: asyncio.Future | None = None
-    is_owner = False
-    async with _fallback_lock:
-        cached = _fallback_cache.get(key)
-        if cached and cached[0] > now_m:
-            return dict(cached[1])
-        existing = _fallback_inflight.get(key)
-        if existing is not None and not existing.done():
-            inflight_fut = existing
-        else:
-            inflight_fut = loop.create_future()
-            _fallback_inflight[key] = inflight_fut
-            is_owner = True
-
-    if not is_owner and inflight_fut is not None:
-        try:
-            res = await inflight_fut
-            return dict(res)
-        except Exception:
-            return {"sources_ok": []}
-
+    cached = _fallback_cache.get(key)
+    if cached and cached[0] > time.monotonic():
+        return dict(cached[1])
+    task = _fallback_inflight.get(key)
+    if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
+        task = _fallback_inflight[key] = asyncio.create_task(_fetch_fallback_weather_uncached(key, latitude, longitude))
+        task.add_done_callback(lambda done: _fallback_inflight.pop(key, None) if _fallback_inflight.get(key) is done else None)
+    # Everybody waits for the same task. One who gives up does not take the answer away from the others.
     try:
-        out = await _fetch_fallback_weather_uncached(key, latitude, longitude)
-        if inflight_fut is not None and not inflight_fut.done():
-            inflight_fut.set_result(out)
-        return dict(out)
-    except Exception as exc:
-        if inflight_fut is not None and not inflight_fut.done():
-            inflight_fut.set_exception(exc)
+        return dict(await asyncio.shield(task))
+    except asyncio.CancelledError:
         raise
-    finally:
-        async with _fallback_lock:
-            if _fallback_inflight.get(key) is inflight_fut:
-                _fallback_inflight.pop(key, None)
+    except Exception:
+        return {"sources_ok": []}
 
 
 async def _fetch_fallback_weather_uncached(
@@ -181,18 +184,17 @@ async def _fetch_fallback_weather_uncached(
         nearest_metar_station_icao,
     )
 
-    station = nearest_metar_station_icao(latitude, longitude)
+    station = await asyncio.to_thread(nearest_metar_station_icao, latitude, longitude)
 
     async def _get_met_no() -> dict[str, Any] | None:
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(6.0),
+            client = await get_http_client()
+            resp = await client.get(
+                MET_NO_COMPACT_URL,
+                params={"lat": f"{key[0]:.4f}", "lon": f"{key[1]:.4f}"},
                 headers={"User-Agent": MET_NO_USER_AGENT},
-            ) as client:
-                resp = await client.get(
-                    MET_NO_COMPACT_URL,
-                    params={"lat": f"{key[0]:.4f}", "lon": f"{key[1]:.4f}"},
-                )
+                timeout=6.0,
+            )
             if resp.status_code == 200:
                 return resp.json()
         except Exception as exc:
@@ -286,8 +288,8 @@ async def _fetch_fallback_weather_uncached(
         out["sources_ok"].append(f"METAR ({metar_obs.station_icao})")
 
     ttl = FALLBACK_CELL_TTL_S if out["sources_ok"] else 60.0
-    async with _fallback_lock:
-        _fallback_cache[key] = (time.monotonic() + ttl, dict(out))
-        while len(_fallback_cache) > 256:
-            _fallback_cache.pop(next(iter(_fallback_cache)))
+    _fallback_cache.pop(key, None)
+    _fallback_cache[key] = (time.monotonic() + ttl, dict(out))
+    while len(_fallback_cache) > _CELLS_IN_MEMORY:
+        _fallback_cache.pop(next(iter(_fallback_cache)))
     return out
