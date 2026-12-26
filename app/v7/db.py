@@ -371,8 +371,11 @@ class V7Database:
         return await asyncio.get_running_loop().run_in_executor(pool, self._ask, query)
 
     async def awrite(self, change: Callable[[OneConnection], T], *, for_alert: bool = False) -> T:
-        """Run `change` in one transaction: all of it is saved, or nothing when it raises. Alerts go first."""
-        return await asyncio.wrap_future(_writer.submit(self._save, change, urgent=for_alert))
+        """Run `change` in one transaction: all of it is saved, or nothing when it raises. Alerts go first.
+
+        It is also saved when the caller is gone before its turn comes, like a connection that has just been closed.
+        """
+        return await asyncio.shield(asyncio.wrap_future(_writer.submit(self._save, change, urgent=for_alert)))
 
     def write_soon(self, change: Callable[[OneConnection], Any]) -> None:
         """Save something small that nobody waits for. It is left out when the database cannot keep up."""

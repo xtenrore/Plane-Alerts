@@ -179,3 +179,26 @@ def test_a_track_that_is_recorded_anew_does_not_break_the_forecast(tmp_path, mon
     assert len(after) == 1
     assert abs(after[0][0].at - before[0][0].at) < 2.0 and abs(after[0][0].km - before[0][0].km) < 0.05
     assert after[0][1].points[after[0][2]] <= after[0][0].at, "the position belongs to the track it comes with"
+
+
+async def test_a_change_is_saved_although_its_caller_is_gone(tmp_path):
+    """A station that hung up while the database was busy stayed "online": its last change left the line with it."""
+    import asyncio
+    import threading
+
+    from app.v7.db import V7Database
+
+    db = V7Database(tmp_path / "v7.db")
+    await db.ainit()
+    let_go = threading.Event()
+    busy = asyncio.create_task(db.awrite(lambda _books: let_go.wait(5.0)))
+    await asyncio.sleep(0.05)
+    leaving = asyncio.create_task(db.aset_settings({"community_relay_enabled": False}))
+    await asyncio.sleep(0.05)
+    leaving.cancel()
+    await asyncio.wait({leaving})
+    let_go.set()
+    await busy
+    await db.awrite(lambda _books: None)
+
+    assert await db.aget_setting("community_relay_enabled", True) is False
