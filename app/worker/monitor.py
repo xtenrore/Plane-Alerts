@@ -32,7 +32,7 @@ from app.intelligence.lifecycle import (
 from app.intelligence.celestial import positions as celestial_positions
 from app.intelligence.elevation_v51 import resolve_observer_elevation
 from app.intelligence.environment import detect_crossing, estimate_atmosphere, estimate_contrail, interpolate_flight_level
-from app.intelligence.prediction_v46 import on_the_ground
+from app.intelligence.prediction_v46 import has_landed, on_the_ground
 from app.intelligence.route_history import route_history_service
 from app.intelligence.route_oracle_client_v68 import route_oracle_client
 from app.route_oracle.models import LiveSampleInput, RouteOracleQuery
@@ -894,12 +894,15 @@ async def _match_aircraft(user: dict, watch: _Watch, ac, results_by_provider: di
             )
         )
     )
+    # Once it is down it neither comes closer nor leaves, so its alert ends here and not half an hour later.
+    landed = bool(active and fresh_observation and has_landed(hist, observer_altitude_m=observer_altitude_m))
     qualifies = (
         live_qualifies
         and not route_suppressed
         and not oracle_suppressed
         and not terrain_suppressed
         and reactivation_allowed
+        and not landed
     )
     route_state = {
         "config_key": config_key,
@@ -1009,6 +1012,7 @@ async def _match_aircraft(user: dict, watch: _Watch, ac, results_by_provider: di
         )
 
     observed_pass = bool(active and fresh_observation and should_finalize_observed_pass(pred, observed_closest, radius))
+    observed_pass = observed_pass or (landed and observed_closest <= radius)
     if observed_pass:
         closest_at = _closest_seen_at(hist, lat, lon, observed_closest)
         await states.update_one(
@@ -1074,7 +1078,7 @@ async def _match_aircraft(user: dict, watch: _Watch, ac, results_by_provider: di
             prediction=pred,
             route_suppressed=False,
         )
-        confirmed = bool(route_conf or traj_conf)
+        confirmed = bool(route_conf or traj_conf or landed)
         confirmation_count = max(route_cnt, traj_cnt)
         if active and confirmed:
             await states.update_one(
