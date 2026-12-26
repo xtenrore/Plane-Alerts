@@ -11,6 +11,7 @@ import pytest
 
 from app import front_door
 from app.config import settings
+from app.bot.next60 import one_row_for_each_aircraft
 from app.main import app
 from app.v7 import daily_summary, verification_dispatcher
 from app.v7.email import layout
@@ -121,3 +122,16 @@ def test_old_pages_are_gone():
         assert client.get("/admin/admin.js").status_code == 404
         telegram = client.get("/next60-ui").text
         assert "Plane?" not in telegram and "Shadow" not in telegram
+
+
+def test_an_aircraft_is_listed_once_even_when_the_callsign_is_only_known_to_the_forecast():
+    """Followed live by its number and expected by its callsign, one aircraft stood in the list twice, minutes apart."""
+    forecast = [{"callsign": "ABC123", "aircraft_icao24": "4BB0E6", "at": 40}, {"callsign": "XYZ9", "aircraft_icao24": "", "at": 20}, {"callsign": "LATE1", "aircraft_icao24": "3c0001", "at": 50}]
+    live = [{"callsign": "4BB0E6", "aircraft_icao24": "4bb0e6", "at": 7}, {"callsign": "XYZ9", "aircraft_icao24": "3c0002", "at": 19}]
+    rows = one_row_for_each_aircraft(forecast, live)
+    assert sorted(row["at"] for row in rows) == [7, 19, 50]
+
+
+def test_every_upcoming_flight_is_in_one_part_of_the_hour():
+    text = (ROOT / "frontend/src/app/Overview.tsx").read_text(encoding="utf-8")
+    assert "a: [0, 15," in text and "b: [15, 30," in text and "c: [30, Infinity," in text

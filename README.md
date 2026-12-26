@@ -13,6 +13,7 @@ Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Tel
 ## v9.0.0 — A First Sign-in That Works on Every Phone, and One Look for Every Email
 
 - **Home Screen first:** setup starts with drawn steps for the phone and browser you are using, because an iPhone only gives alerts to an app on the Home Screen. A computer shows a QR code for the phone.
+- **Every upcoming flight once:** the buttons for 0–15, 15–30 and 30–60 minutes no longer show the same flight.
 - **New emails:** the daily summary, codes and test emails are white, black and easy to read, also in dark mode.
 - **The last old pages are gone:** Next 60 inside Telegram, the page for a full server, the old admin page and the text of the installer.
 - See [release notes](docs/releases/v9.0.0.md).

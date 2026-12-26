@@ -584,16 +584,11 @@ async def get_my_next60(
         raise server_busy(why, retry_after_s)
 
     gone = (not_coming if isinstance(not_coming, set) else set()) | (passed if isinstance(passed, set) else set())
-    docs = {
-        str(doc.get("callsign") or doc.get("aircraft_icao24") or f"#{n}").strip().upper(): doc
-        for n, doc in enumerate(watched.without_flights_not_coming(forecast if isinstance(forecast, list) else [], gone))
-    }
-    # What the alerts are following right now comes from the aircraft itself and counts more than anything else.
-    docs.update((str(doc.get("callsign") or doc.get("aircraft_icao24") or f"live-{n}").strip().upper(), doc) for n, doc in enumerate(live))
+    docs = watched.one_row_for_each_aircraft(watched.without_flights_not_coming(forecast if isinstance(forecast, list) else [], gone), live)
     around = {str(getattr(ac, "icao24", "") or "").lower(): ac for ac in engine.aircraft_known_around(latitude, longitude)} if live else {}
     now = datetime.now(timezone.utc)
     rows = [
-        row for doc in docs.values()
+        row for doc in docs
         if (row := _hour_row(doc, doc.get("aircraft") or around.get(str(doc.get("aircraft_icao24") or "").lower()), now)) is not None
     ]
     rows.sort(key=lambda r: (r["eta_seconds"], r["closest_km"] if r["closest_km"] is not None else 999.0))

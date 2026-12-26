@@ -323,6 +323,18 @@ def without_flights_not_coming(docs: list[dict[str, Any]], not_coming: set[str])
     ]
 
 
+def one_row_for_each_aircraft(forecast: list[dict[str, Any]], live: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Forecast and live rows together. What the alerts follow counts more than a forecast for the same aircraft.
+
+    One of the two may not know the callsign, so the number of the aircraft is compared as well.
+    """
+    rows: dict[str, dict[str, Any]] = {}
+    in_the_air = {_icao24(doc) for doc in live} - {""}
+    for n, doc in enumerate([*(doc for doc in forecast if _icao24(doc) not in in_the_air), *live]):
+        rows[_identity(doc) or f"#{n}"] = doc
+    return list(rows.values())
+
+
 async def _engine_v61_docs(user_id: int, now: datetime) -> list[dict[str, Any]]:
     from app.intelligence import next60_engine_v61
 
@@ -350,8 +362,7 @@ async def build_next60_docs(user_id: int, now: datetime) -> list[dict[str, Any]]
     else:
         for doc in forecast: _record_next60_evidence(user_id, doc, now)
     forecast = without_flights_not_coming(forecast, not_coming if isinstance(not_coming, set) else set())
-    merged = {_identity(doc) or f"#{n}": doc for n, doc in enumerate([*forecast, *live])}  # what the alerts follow comes last and counts
-    docs = [doc for doc in merged.values() if not _is_passed_doc(now, doc)]
+    docs = [doc for doc in one_row_for_each_aircraft(forecast, live) if not _is_passed_doc(now, doc)]
     docs.sort(key=lambda d: _aware(d.get("predicted_cpa_at")) or now)
     return docs[:MAX_ROWS]
 

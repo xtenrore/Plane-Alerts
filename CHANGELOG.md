@@ -5,6 +5,7 @@ Plane Alerts uses separate production releases. Detailed notes live under `docs/
 ## v9.0.0 — A First Sign-in That Works on Every Phone, and One Look for Every Email
 
 - **Home Screen First (`frontend/src/app/Onboarding.tsx`, `homescreen.ts`, `HomeScreen.tsx`):** Setup starts with drawn steps for the detected phone and browser. On an iPhone or iPad, going on without the Home Screen takes a second yes, because no alerts arrive there. Android can install with one button where the browser offers it. A computer shows a QR code.
+- **Every Upcoming Flight Once (`frontend/src/app/Overview.tsx`, `app/bot/next60.py`):** The time buttons no longer overlap, and an aircraft without a known callsign is not listed twice.
 - **One Email Design (`app/v7/email/layout.py`):** Daily summary, codes and test emails share one white and black layout with dark mode. A code is never in the subject, so a locked phone does not show it.
 - **Old Pages Replaced (`app/bot/next60_web.py`, `app/front_door.py`, `app/admin/routes.py`):** Next 60 inside Telegram and the page for a full server are new. `/admin` leads to the admin pages of the website; its API is unchanged.
 - **Installer (`scripts/community_installer_v55.py`):** Shorter questions in plain words. Details: `docs/releases/v9.0.0.md`.
