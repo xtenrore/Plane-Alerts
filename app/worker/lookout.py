@@ -20,6 +20,7 @@ from app.worker.areas import Area, AreaMap
 from app.worker.passes import remember_passes
 from app.worker.scale_v53 import SpatialIndex, build_user_spatial_index, partition_aircraft_by_user
 from app.worker.sky import Sky, flat_km, moved_forward
+from app.worker.world import world
 
 logger = logging.getLogger(__name__)
 
@@ -291,6 +292,7 @@ class Lookout:
             return
         rows = await manager.answer(source, source.get_world())
         if rows is not None:
+            world.take(rows, time.time())
             self._use_scouted(rows)
         await asyncio.sleep(SCOUT_S if math.isfinite(manager.adsb_fi.time_until_ready_s()) else SCOUT_ALONE_S)
 

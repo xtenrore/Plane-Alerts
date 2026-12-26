@@ -293,8 +293,12 @@ async def public_api_overhead(
         "radius_km": radius_km,
         "count": len(rows),
         "aircraft": rows,
+        "sources": sorted({_SOURCE_NAMES.get(ac.source, ac.source) for km, ac in near[:50] if km <= radius_km}),
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
+
+
+_SOURCE_NAMES = {"opensky": "OpenSky Network"}
 
 
 def _overhead_row(km: float, ac: Any) -> dict[str, Any]:
@@ -308,6 +312,8 @@ def _overhead_row(km: float, ac: Any) -> dict[str, Any]:
         "altitude_ft": int(round(ac.altitude * 3.28084)) if ac.altitude is not None else None,
         "ground_speed_kt": round(ac.ground_speed, 1) if ac.ground_speed is not None else None,
         "heading_deg": ac.heading,
+        # How long ago the aircraft was heard. The place is worked out from there.
+        "position_age_s": round(ac.position_age_s) if ac.position_age_s is not None else None,
         "age_years": resolve_aircraft_age_years(SimpleNamespace(built_year=ac.built_year)),
     }
 

@@ -70,19 +70,29 @@ async def _ask(tile: tuple[float, float]) -> tuple[float, list[Any]]:
     return time.time(), [ac for ac in aircraft if ac.has_position]
 
 
-def _around(aircraft: list[Any], latitude: float, longitude: float, reach_km: float) -> list[Any]:
+def _around(aircraft: list[Any], latitude: float, longitude: float, reach_km: float, most_s: float = 60.0) -> list[Any]:
     from app.worker.sky import moved_forward
 
     now, per_lon = time.time(), KM_PER_DEG * math.cos(math.radians(latitude))
     margin_km = reach_km + 20.0  # they move while the picture is kept
     return [
-        moved_forward(ac, now) for ac in aircraft
+        moved_forward(ac, now, most_s) for ac in aircraft
         if math.hypot((ac.latitude - latitude) * KM_PER_DEG, ((ac.longitude - longitude + 540.0) % 360.0 - 180.0) * per_lon) <= margin_km
     ]
 
 
 async def public_picture(latitude: float, longitude: float, reach_km: float) -> list[Any]:
-    """Aircraft around a place where they should be by now, or ``NotNow``."""
+    """Aircraft around a place where they should be by now, or ``NotNow``.
+
+    OpenSky's picture of the world is taken for everybody at fixed times, so it says nothing about the users, and it
+    costs nothing to look into it. Only without it a question goes to adsb.fi.
+    """
+    from app.aircraft.type_register import type_register
+    from app.worker.world import FRESH_S, OLDEST_POSITION_S, world
+
+    if world.is_fresh():
+        found = await asyncio.to_thread(_around, world.near(latitude, longitude, reach_km + 40.0), latitude, longitude, reach_km, FRESH_S + OLDEST_POSITION_S)
+        return [ac if ac.aircraft_type != "UNKNOWN" else ac.model_copy(update={"aircraft_type": type_register.type_of(ac.icao24) or "UNKNOWN"}) for ac in found]
     tile = tile_of(latitude, longitude)
     _, aircraft = await _pictures.get(tile, lambda: _ask(tile))
     return await asyncio.to_thread(_around, aircraft, latitude, longitude, reach_km)

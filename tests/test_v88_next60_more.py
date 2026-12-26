@@ -181,7 +181,7 @@ def test_public_answers_are_the_same_whether_or_not_somebody_lives_there(world, 
                 assert reply.status_code == 200, reply.text
                 body = {k: v for k, v in reply.json().items() if k not in ("generated_at", "timestamp_utc", "solar_elevation_deg")}
                 for row in [*body.get("aircraft", []), *body.get("rows", [])] if "icao_hex" not in body else []:
-                    for moving in ("distance_km", "eta_seconds", "predicted_cpa_at", "closest_km"):
+                    for moving in ("position_age_s", "distance_km", "eta_seconds", "predicted_cpa_at", "closest_km"):
                         row.pop(moving, None)
                 answers.append((question, body, reply.headers.get("cache-control")))
         return answers
