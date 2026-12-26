@@ -687,3 +687,44 @@ async def test_a_wrong_ground_report_does_not_hide_an_aircraft_in_flight(matcher
     home = project_point(*where[0], 7.0, where[1])
     await _roll(monkeypatch, where, home, [260] * 5, reported=True, elevation_m=0.0)
     assert matcher.alerts
+
+
+def _landing(airport: str, runway: str) -> tuple:
+    """A final of 21 km at 140 kt, the landing roll, the way to the gate and five minutes there."""
+    threshold, course = _runway(airport, runway)
+    ground, step_km = airport_height(airport), 140 * 0.000514444 * 5.0
+    rows = [
+        (*project_point(*threshold, 21.0 - i * step_km, course + 180.0), ground + (21.0 - i * step_km) * 52.4, 140.0, course, -3.7, False)
+        for i in range(int(21.0 / step_km))
+    ]
+    rolled = 0.0
+    for speed in [130, 110, 90, 65, 45, 30, 20, 18, 18, 15, 15, 15, 10, 5, *[0] * 60]:
+        rows.append((*project_point(*threshold, rolled, course), None, float(speed), (course if speed > 20 else course + 90.0) % 360.0, 0.0, True))
+        rolled += speed * 0.000514444 * 5.0
+    return threshold, course, ground, rows
+
+
+@pytest.mark.parametrize("airport,runway", _NEXT_TO_THE_RUNWAY)
+@pytest.mark.parametrize("along,aside,radius,ending", [
+    (-6.0, 0.0, 8.0, "passed"), (0.0, 0.0, 8.0, "passed"), (1.5, 0.8, 8.0, "passed"), (1.5, 4.0, 8.0, "passed"),
+    (5.0, 0.0, 8.0, "passed"),  # it lands before it is there, but it was near enough to be seen
+    (7.5, 0.0, 3.0, "cancelled"),  # it lands before it comes near
+])
+async def test_the_alert_of_an_aircraft_that_lands_ends_once_and_for_all(matcher, monkeypatch, airport, runway, along, aside, radius, ending):
+    threshold, course, ground, rows = _landing(airport, runway)
+    home = project_point(*project_point(*threshold, along, course), aside, course + 90.0)
+    began, told, down = time.time() - 1000.0, [], None
+    for i, (lat, lon, height, speed, heading, climb, on_ground) in enumerate(rows):
+        at = began + 5.0 * i
+        monkeypatch.setattr(time, "time", lambda at=at: at)
+        sample = HistorySample(at, lat, lon, height, speed, heading, climb, on_ground=on_ground)
+        plane = _plane(sample)
+        plane.on_ground, plane.timestamp = on_ground, at
+        monitor._history.add(plane.icao24, sample)
+        before = len(matcher.alerts)
+        await monitor._match_user_aircraft(_user(home, radius, height_m=ground), [plane], {})
+        told += [(at, stage) for stage, _ in matcher.alerts[before:]]
+        down = at if on_ground and down is None else down
+    assert told, "set-up: it was announced on its way in"
+    assert told[-1][1] == ending and [stage for _, stage in told].count(ending) == 1
+    assert told[-1][0] <= down + 10.0

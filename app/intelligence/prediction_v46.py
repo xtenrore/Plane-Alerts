@@ -368,6 +368,12 @@ def on_the_ground(samples: list[t.HistorySample], *, observer_altitude_m: float 
     return low and (len(samples) < 3 or _ground_evidence(samples, observer_altitude_m=observer_altitude_m))
 
 
+def has_landed(samples: list[t.HistorySample], *, observer_altitude_m: float | None = None) -> bool:
+    """Whether an announced aircraft is down. One report is not enough to end an alert, two in a row are."""
+    said_so = [item.on_ground is True and float(item.speed_kts or 0.0) <= _FASTEST_ON_THE_GROUND_KT for item in samples[-2:]]
+    return (len(said_so) == 2 and all(said_so)) or _ground_evidence(samples, observer_altitude_m=observer_altitude_m)
+
+
 def _confidence_evidence(
     motion: SharedMotionProjection,
     prediction: t.TrajectoryPrediction,
