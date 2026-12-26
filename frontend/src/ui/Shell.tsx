@@ -4,12 +4,12 @@ import { Ellipsis, LogOut, Monitor, Moon, Sun } from "lucide-react";
 import { Sources } from "./Sources";
 import { Brand, Button, Dialog, Segmented, useTheme } from "./kit";
 
-export interface NavItem<T extends string> { id: T; label: string; icon: React.ComponentType<{ "aria-hidden"?: boolean }> }
+export interface NavItem<T extends string> { id: T; label: string; icon: React.ComponentType<{ "aria-hidden"?: boolean }>; /** How many things wait there. */ count?: number }
 /** Shared frame for the app and the admin area: a rail on desktop, a bar on phones. */
 export function Shell<T extends string>({ items, active, onPick, who, extra, onLogout, children }: { items: NavItem<T>[]; active: T; onPick: (id: T) => void; who: string; extra?: React.ReactNode; onLogout: () => void; children: React.ReactNode }) {
   const [theme, setTheme] = useTheme(), [more, setMore] = useState(false), main = useRef<HTMLElement>(null), first = useRef(true);
   useEffect(() => { if (first.current) { first.current = false; return; } window.scrollTo(0, 0); main.current?.focus({ preventScroll: true }); }, [active]);
-  const nav = (i: NavItem<T>, close = false) => <button key={i.id} type="button" className="nav-i" aria-current={active === i.id ? "page" : undefined} onClick={() => { onPick(i.id); if (close) setMore(false); }}><i.icon aria-hidden /><span>{i.label}</span></button>;
+  const nav = (i: NavItem<T>, close = false) => <button key={i.id} type="button" className="nav-i" aria-current={active === i.id ? "page" : undefined} onClick={() => { onPick(i.id); if (close) setMore(false); }}><i.icon aria-hidden /><span>{i.label}</span>{i.count ? <em className="num" aria-label={`${i.count} waiting`}>{i.count}</em> : null}</button>;
   const bar = items.length > 5 ? items.slice(0, 4) : items, rest = items.slice(bar.length);
   const foot = <>
     <Segmented label="Colour theme" value={theme} onChange={setTheme} options={[{ id: "auto", label: "Auto" }, { id: "light", label: "Light" }, { id: "dark", label: "Dark" }]} />
