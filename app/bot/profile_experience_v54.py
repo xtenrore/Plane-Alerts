@@ -40,16 +40,6 @@ def _b(text: str, data: str):
     return legacy._button(text, data)
 
 
-def brand_next60_html_v54(html: str) -> str:
-    """Return the existing Next 60 Mini App with current product terminology."""
-    return (
-        str(html)
-        .replace("<title>Plane? · Next 60</title>", "<title>Plane Alerts · Next 60</title>")
-        .replace("PLANE? · FORECAST", "PLANE ALERTS · FORECAST")
-        .replace("Plane? Telegram bot", "Plane Alerts Telegram bot")
-    )
-
-
 async def _home_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
     active = await get_active_profile(user_id)
     profiles = await list_profiles(user_id)

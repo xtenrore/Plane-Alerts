@@ -1,12 +1,6 @@
 import { ApiError, apiDelete, apiGet, apiPost, urlBase64ToUint8Array } from "@/lib/api";
+import { isApple, whichPlace } from "./homescreen";
 import type { PushSub } from "./types";
-export type Device = "safari_ios" | "chrome_google_ios" | "chrome_android" | "other_android" | "desktop";
-export function device(): Device {
-  const ua = navigator.userAgent, ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  if (ios) return /CriOS|GSA|FxiOS|EdgiOS/.test(ua) ? "chrome_google_ios" : "safari_ios";
-  if (/Android/.test(ua)) return /Chrome\//.test(ua) && !/SamsungBrowser|Firefox|OPR|EdgA/.test(ua) ? "chrome_android" : "other_android";
-  return "desktop";
-}
 export const standalone = () => matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true;
 export const pushReady = () => ({ secure: window.isSecureContext, supported: "serviceWorker" in navigator && "PushManager" in window && "Notification" in window, permission: "Notification" in window ? Notification.permission : "unsupported", standalone: standalone() });
 /** Which entry of "Your devices" is this browser. */
@@ -44,7 +38,7 @@ export async function keepPush(): Promise<boolean> {
 export async function enablePush() {
   const r = pushReady();
   if (!r.secure) throw new Error("Notifications need HTTPS. Open this site through its https address.");
-  if (!r.supported) throw new Error(device() === "safari_ios" || device() === "chrome_google_ios" ? "On iPhone and iPad, add Plane Alerts to the Home Screen first and open it from there." : "This browser does not support push notifications.");
+  if (!r.supported) throw new Error(isApple(whichPlace()) ? "On iPhone and iPad, add Plane Alerts to the Home Screen first and open it from there." : "This browser does not support push notifications.");
   if ((await Notification.requestPermission()) !== "granted") throw new Error("Notifications are blocked for this site. Allow them in the browser settings and try again.");
   await navigator.serviceWorker.register("/sw.js"); const reg = await navigator.serviceWorker.ready;
   await connect(reg, await serverKey());

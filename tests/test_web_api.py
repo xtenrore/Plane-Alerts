@@ -56,21 +56,10 @@ def test_stats_endpoint(client):
     assert "cooldown_minutes" in data
 
 
-def test_admin_dashboard_html(client):
-    resp = client.get("/admin")
-    assert resp.status_code == 200
-    assert "text/html" in resp.headers["content-type"]
-    assert "Aircraft Alert Bot" in resp.text
-
-
-def test_admin_static_assets(client):
-    css_resp = client.get("/admin/admin.css")
-    assert css_resp.status_code == 200
-    assert "text/css" in css_resp.headers["content-type"]
-
-    js_resp = client.get("/admin/admin.js")
-    assert js_resp.status_code == 200
-    assert "application/javascript" in js_resp.headers["content-type"]
+def test_the_old_admin_address_leads_to_the_new_pages(client):
+    for address in ("/admin", "/admin/"):
+        answer = client.get(address, follow_redirects=False)
+        assert (answer.status_code, answer.headers["location"]) == (302, "/admin-v7")
 
 
 def test_admin_sensitive_api_fails_closed_without_password(client, monkeypatch):

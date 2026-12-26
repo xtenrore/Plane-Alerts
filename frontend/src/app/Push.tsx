@@ -6,22 +6,24 @@ import { Button, Dialog, Empty, Note, Segmented, Skeleton, Switch, useNotify } f
 import { Confirm, Group, PageHead } from "@/ui/Shell";
 import type { PushSub, TelegramLink } from "./types";
 import { useResource } from "./useResource";
-import { type Device, device, enablePush, pushReady } from "./push";
+import { HomeScreen } from "./HomeScreen";
+import { isApple, type Place, whichPlace } from "./homescreen";
+import { enablePush, pushReady } from "./push";
 
-const GUIDES: Record<Device, { label: string; steps: string[] }> = {
-  safari_ios: { label: "iPhone, Safari", steps: ["Open this site in Safari. iOS 16.4 or newer is needed.", "Tap the Share button, then Add to Home Screen.", "Open Plane Alerts from the new icon on your Home Screen. It has to be the icon, not the Safari tab.", "Come back to this page and press Turn on notifications, then Allow."] },
-  chrome_google_ios: { label: "iPhone, Chrome", steps: ["Tap the Share button in the address bar, then Add to Home Screen. If it is missing, open the site in Safari.", "Open Plane Alerts from the Home Screen icon.", "Come back to this page and press Turn on notifications, then Allow."] },
-  chrome_android: { label: "Android, Chrome", steps: ["Press Turn on notifications on this page, then Allow.", "For alerts that arrive on time, open the Chrome menu and choose Add to Home screen or Install app.", "In Android settings, set battery use for Chrome to Unrestricted so alerts are not held back."] },
-  other_android: { label: "Android, other", steps: ["Samsung Internet, Firefox and Edge all work. Press Turn on notifications on this page, then Allow.", "Add the site to your Home screen from the browser menu.", "In Android settings, let the browser run in the background."] },
-  desktop: { label: "Computer", steps: ["Press Turn on notifications on this page, then Allow.", "Check that your system allows notifications from the browser: System Settings on a Mac, Settings and Notifications on Windows.", "Keep the browser running. Alerts arrive even when no tab is open."] },
-};
+const ANDROID = ["Open Plane Alerts, go to Alerts and press Turn on notifications, then Allow.", "In the Android settings, set battery use to Unrestricted for Plane Alerts and for your browser. Otherwise alerts can come late."];
+const APPLE = ["Go to Alerts and press Turn on notifications, then Allow. It has to be the app from the Home Screen, not a browser tab."];
+const PLACES: [Place, string][] = [["ios_safari", "iPhone, Safari"], ["ios_other", "iPhone, other browser"], ["ipad", "iPad"], ["android_chrome", "Android, Chrome"], ["samsung", "Samsung Internet"], ["firefox", "Android, Firefox"], ["desktop", "Computer"]];
+const THEN = (p: Place) => (p === "desktop" ? ["Press Turn on notifications on this page, then Allow.", "Check that your system allows notifications from the browser: System Settings on a Mac, Settings and Notifications on Windows.", "Keep the browser running. Alerts arrive even when no tab is open."] : isApple(p) ? APPLE : ANDROID);
+/** The guide for this very browser stands in for its group, for example the newest Safari for all of Safari. */
+const mine = whichPlace(), group: Place = PLACES.some(([p]) => p === mine) ? mine : mine === "ios_safari_new" ? "ios_safari" : isApple(mine) ? "ios_other" : "android_chrome";
 export function PushGuide({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const [d, setD] = useState<Device>(device), r = pushReady();
+  const [d, setD] = useState<Place>(group), r = pushReady(), shown = d === group ? mine : d;
   const lamp = (ok: boolean, yes: string, no: string) => <span className={`tag ${ok ? "go" : "warn"}`}>{ok ? <Check size={14} aria-hidden /> : <X size={14} aria-hidden />}{ok ? yes : no}</span>;
   return (
     <Dialog open={open} onClose={onClose} title="Get alerts on this device" sub="We picked the guide that fits. Change it if we guessed wrong.">
-      <div className="ob"><Segmented label="Device" value={d} onChange={setD} options={(Object.keys(GUIDES) as Device[]).map((k) => ({ id: k, label: GUIDES[k].label }))} />
-        <ol className="steps">{GUIDES[d].steps.map((s) => <li key={s}><span>{s}</span></li>)}</ol>
+      <div className="ob"><Segmented label="Device" value={d} onChange={setD} options={PLACES.map(([id, label]) => ({ id, label }))} />
+        {shown === "desktop" || (r.standalone && d === group) ? null : <HomeScreen place={shown} />}
+        <ol className="steps">{THEN(shown).map((s) => <li key={s}><span>{s}</span></li>)}</ol>
         <div><p className="field-label" style={{ marginBottom: 8 }}>This browser</p><div className="ready">{lamp(r.secure, "Secure connection", "Not on HTTPS")}{lamp(r.supported, "Supports push", "No push support here")}{lamp(r.permission === "granted", "Permission given", r.permission === "denied" ? "Permission blocked" : "Not asked yet")}{lamp(r.standalone, "Installed", "Running in a tab")}</div></div></div>
     </Dialog>
   );

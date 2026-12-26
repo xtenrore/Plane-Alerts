@@ -34,7 +34,7 @@ def _base() -> dict:
 
 
 def test_release_identity_and_physical_predictor_are_pinned():
-    assert VERSION == "8.8.0"
+    assert VERSION == "9.0.0"
     assert PREDICTION_VERSION == "5.3-3d-proximity-age-aware"
 
 
@@ -134,11 +134,9 @@ def test_new_callback_data_and_button_labels_fit_telegram():
 
 
 def test_next60_mini_app_uses_plane_alerts_branding():
-    branded = ux.brand_next60_html_v54(next60_web.NEXT60_HTML)
-    assert "Plane Alerts · Next 60" in branded
-    assert "PLANE ALERTS · FORECAST" in branded
-    assert "Plane? Telegram bot" not in branded
-    assert main_runtime.NEXT60_HTML == branded
+    assert "Plane Alerts · Next 60" in next60_web.NEXT60_HTML
+    assert "Plane?" not in next60_web.NEXT60_HTML
+    assert main_runtime.NEXT60_HTML == next60_web.NEXT60_HTML
 
 
 def test_preset_module_has_no_prediction_or_network_dependency():

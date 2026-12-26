@@ -12,6 +12,7 @@ from typing import Any
 from uuid import uuid4
 
 from app.v7.db import V7Database, utc_now_iso, v7_db
+from app.v7.email import layout
 
 logger = logging.getLogger(__name__)
 
@@ -50,29 +51,24 @@ async def dispatch_auth_code_email(
     log_id = uuid4().hex
     now = utc_now_iso()
     if purpose == "password_reset":
-        subject = "Plane Alerts — Password Reset Verification Code"
-        action_label = "reset your Plane Alerts password"
+        title, what = "Choose a new password.", "to choose a new password"
+        subject = "Your code for a new password"
     elif purpose == "email_change":
-        subject = "Plane Alerts — Confirm Your New Email Address"
-        action_label = "confirm your new Plane Alerts email address"
+        title, what = "Confirm your new email address.", "to use this email address for your account"
+        subject = "Your code for the new email address"
     else:
-        subject = "Plane Alerts — Verify Your Email Address"
-        action_label = "verify your Plane Alerts account"
-
-    text_body = (
-        f"Hi {username},\n\n"
-        f"Use this 6-digit verification code to {action_label}:\n\n"
-        f"    {code}\n\n"
-        f"This code expires in {ttl_minutes} minutes. If you did not request this, you can safely ignore this email.\n\n"
-        f"— Plane Alerts"
-    )
-    html_body = (
-        f"<div style=\"font-family:Inter,system-ui,-apple-system,sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#0f172a\">"
-        f"<h2 style=\"margin:0 0 12px;font-size:20px\">Plane Alerts Verification</h2>"
-        f"<p style=\"margin:0 0 16px;color:#334155\">Hi {username}, enter this 6-digit code to {action_label}:</p>"
-        f"<div style=\"font-size:32px;font-weight:700;letter-spacing:8px;padding:16px 20px;background:#f1f5f9;border-radius:10px;text-align:center;color:#0f172a\">{code}</div>"
-        f"<p style=\"margin:16px 0 0;font-size:13px;color:#64748b\">Expires in {ttl_minutes} minutes. If you did not request this, ignore this message.</p>"
-        f"</div>"
+        title, what = "Confirm your email address.", "to finish your account"
+        subject = "Your Plane Alerts code"
+    ends = f"It works for {ttl_minutes} minutes."
+    ignore = "You did not ask for this? Then you do not have to do anything, and nobody can use your account."
+    text_body = f"Hi {username},\n\ntype this code on the Plane Alerts page {what}:\n\n    {code}\n\n{ends}\n\n{ignore}\n\nPlane Alerts"
+    html_body = layout.letter(
+        title,
+        layout.text(f"Hi {username}, type this code on the Plane Alerts page {what}."),
+        layout.code(code),
+        layout.text(ends, quiet=True),
+        preview=ends,
+        why=ignore,
     )
 
     active_mode = str(await db.aget_setting("active_email_mode", "local_smtp"))

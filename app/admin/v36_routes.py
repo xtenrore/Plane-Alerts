@@ -7,12 +7,10 @@ monitoring endpoints.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import Path
 import re
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app.admin.auth import get_admin_actor, make_delegated_admin_token, require_root
@@ -22,7 +20,6 @@ from app.intelligence.diagnostics_v6 import DEFAULT_DIAGNOSTIC_COLLECTOR_V6
 from app.version import VERSION
 
 router = APIRouter(tags=["admin-v3.6"])
-STATIC_DIR = Path(__file__).parent / "static"
 
 
 class UserControlsPatch(BaseModel):
@@ -58,16 +55,6 @@ async def _audit(actor: dict[str, Any], action: str, target_user_id: int | None,
         })
     except Exception:
         pass
-
-
-@router.get("/v36.css", include_in_schema=False)
-async def v36_css() -> FileResponse:
-    return FileResponse(STATIC_DIR / "v36.css", media_type="text/css")
-
-
-@router.get("/v36.js", include_in_schema=False)
-async def v36_js() -> FileResponse:
-    return FileResponse(STATIC_DIR / "v36.js", media_type="application/javascript")
 
 
 @router.get("/api/v36/session")

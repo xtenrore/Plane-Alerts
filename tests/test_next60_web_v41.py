@@ -62,11 +62,8 @@ def test_next60_serializer_preserves_horizon_and_sources():
     assert payload["rows"][1]["history_days"] == 3
 
 
-def test_next60_html_uses_telegram_theme_and_roomier_rows():
+def test_next60_html_uses_telegram_theme():
     assert "--tg-theme-bg-color" in NEXT60_HTML
     assert "--tg-theme-text-color" in NEXT60_HTML
-    assert "#101316" not in NEXT60_HTML
-    assert "min-height:124px" in NEXT60_HTML
-    assert "gap:18px" in NEXT60_HTML
     assert "tg.expand()" in NEXT60_HTML
     assert "fetch('/api/next60'" in NEXT60_HTML

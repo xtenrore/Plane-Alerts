@@ -174,10 +174,17 @@ Scope = MutableMapping[str, Any]
 Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
 Receive = Callable[[], Awaitable[MutableMapping[str, Any]]]
 
-_PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<meta http-equiv="refresh" content="{seconds}"><title>Plane Alerts</title>
-<body style="margin:0;min-height:100vh;display:grid;place-content:center;text-align:center;background:#000;color:#fff;font:18px system-ui">
-<p style="font-size:28px;margin:0">Many people are here right now.</p><p>This page tries again by itself in {seconds} seconds. Alerts keep running.</p>"""
+# Everything is inside the page itself, because the server has no time for a second question.
+_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="{seconds}"><meta name="color-scheme" content="light dark"><title>Plane Alerts</title><style>
+:root{{color-scheme:light dark;--p:#fff;--i:#0b0d10;--q:#5d656e;--l:#c3c9d0;--r:#e0202f}}@media(prefers-color-scheme:dark){{:root{{--p:#0b0d10;--i:#f4f6f8;--q:#a9b1ba;--l:#3d444d;--r:#ff4d59}}}}
+body{{margin:0;min-height:100vh;min-height:100dvh;display:grid;grid-template-rows:auto 1fr;background:var(--p);color:var(--i);font:18px/1.5 "Mona Sans Variable","Helvetica Neue",Helvetica,Arial,sans-serif;overflow-x:hidden}}
+header{{display:flex;align-items:center;gap:10px;padding:20px 24px;font-weight:600}}header svg{{width:28px;height:28px}}
+main{{align-self:center;width:min(100% - 48px,760px);margin:0 auto;padding-bottom:14vh}}h1{{margin:0 0 14px;font-size:clamp(36px,7vw,68px);line-height:1;letter-spacing:-.04em;font-weight:600}}p{{margin:0;color:var(--q);max-width:44ch}}
+.a{{display:block;width:100%;height:120px;overflow:visible;margin-bottom:34px}}.a path{{fill:none;stroke:var(--l);stroke-width:1.5;vector-effect:non-scaling-stroke}}.a g path{{fill:var(--i);stroke:none}}
+</style></head><body><header><svg viewBox="0 0 64 64" aria-hidden="true"><path fill="currentColor" d="M4 58C15 56 20 50 24.5 41L40 7H57L53 58Z"/><circle fill="var(--r)" cx="15" cy="17" r="9.5"/></svg>Plane Alerts</header><main>
+<svg class="a" viewBox="0 0 760 120" aria-hidden="true"><path id="w" d="M760 116Q380 -92 0 116"/><g><path transform="rotate(90) scale(.42) translate(-51 -50)" d="M48 5c1-4 5-4 6 0l3 36 28 13c3 2 2 5-1 5l-27-6 3 23 10 8c2 2 1 4-1 4l-15-4-4 11c-1 3-4 3-5 0l-4-11-15 4c-2 0-3-2-1-4l10-8 3-23-27 6c-3 0-4-3-1-5l28-13 3-36z"/><animateMotion dur="{seconds}s" repeatCount="indefinite" rotate="auto"><mpath href="#w"/></animateMotion></g></svg>
+<h1>Many people are here right now.</h1><p>This page tries again by itself in {seconds} seconds. Alerts keep running.</p></main></body></html>"""
 
 
 class FrontDoor:

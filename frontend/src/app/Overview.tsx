@@ -12,13 +12,17 @@ const atOf = (r: HourRow) => { const t = Date.parse(r.predicted_cpa_at); return 
 export const seedOf = (r: HourRow): PlaneSeed => ({ icao_hex: r.icao_hex, callsign: r.callsign, aircraft_type: r.aircraft_type, registration: r.registration, operator: r.operator, category: r.category, cpa_km: r.closest_km, altitude_ft: r.altitude_ft, ground_speed_kt: r.ground_speed_kt, at: atOf(r), confidence: r.confidence, source_detail: r.source_detail, links: r.links, next60: true });
 const seedOfPass = (p: PassRow): PlaneSeed => ({ pass_id: p.id, icao_hex: p.icao_hex, callsign: p.callsign, aircraft_type: p.aircraft_type, registration: p.registration, operator: p.operator, category: p.category, cpa_km: p.cpa_km, altitude_ft: p.min_alt_ft, rarity_score: p.rarity_score, rarity_reasons: p.rarity_reasons, spotted_at_utc: p.spotted_at_utc, links: p.links });
 
+/** Every flight is in exactly one of the three parts of the hour. */
+const PARTS = { all: [0, Infinity, "in the next 60 minutes"], a: [0, 15, "in the next 15 minutes"], b: [15, 30, "in 15 to 30 minutes"], c: [30, Infinity, "in 30 to 60 minutes"] } as const;
+type Part = keyof typeof PARTS;
+
 export function Overview({ onOpen, goProfiles, notReady }: { onOpen: (p: PlaneSeed) => void; goProfiles: () => void; notReady?: React.ReactNode }) {
-  const [win, setWin] = useState<"15" | "30" | "60">("60"), [full, setFull] = useState(false), [spin, setSpin] = useState(false), now = useTick(5000);
+  const [win, setWin] = useState<Part>("all"), [full, setFull] = useState(false), [spin, setSpin] = useState(false), now = useTick(5000);
   const hour = useResource<HourRes>("/api/v7/me/next60", 30_000);
   const passes = useResource<{ items: PassRow[] }>(full ? "/api/v7/me/passes?limit=40" : "/api/v7/me/passes?limit=25&max_age_minutes=20", 30_000);
   const rows = useMemo(() => (hour.data?.rows ?? []).map((r) => ({ r, at: atOf(r) })).filter((x) => x.at > now).sort((a, b) => a.at - b.at), [hour.data, now]);
-  const shown = rows.filter((x) => (x.at - now) / 60_000 <= Number(win));
-  const count = (m: number) => rows.filter((x) => (x.at - now) / 60_000 <= m).length;
+  const within = (p: Part) => rows.filter((x) => { const m = (x.at - now) / 60_000; return m > PARTS[p][0] && m <= PARTS[p][1]; });
+  const shown = within(win);
   const seen = (passes.data?.items ?? []).filter((p) => full || now - Date.parse(p.spotted_at_utc) < 20 * 60_000);
   const prof = hour.data?.profile, next = rows[0];
   const refresh = async () => { setSpin(true); await Promise.all([hour.reload(), passes.reload()]); setSpin(false); };
@@ -32,7 +36,7 @@ export function Overview({ onOpen, goProfiles, notReady }: { onOpen: (p: PlaneSe
       {hour.error ? <Note tone="warn">{hour.error}{hour.data ? " This is the last list we got." : ""}</Note> : hour.data?.incomplete ? <Note tone="warn">The forecast is not ready. For now you only see aircraft that your alerts already follow.</Note> : null}
       {hour.loading ? <Skeleton rows={1} height={320} /> : !hour.data ? null : !prof ? <Empty title="No active profile" action={<Button variant="sign" onClick={goProfiles}>Create a profile</Button>}>A profile is a place, a radius and the aircraft you want to hear about.</Empty> : <>
         <HourChart items={rows.map((x) => ({ key: x.r.id, callsign: x.r.callsign, type: x.r.aircraft_type, category: x.r.category, at: x.at, closest: x.r.closest_km, confidence: x.r.confidence }))} radius={prof.radius_km} onPick={(k) => { const h = rows.find((x) => x.r.id === k); if (h) onOpen(seedOf(h.r)); }} />
-        <div className="list-h"><h2>Coming up</h2><Segmented label="Time window" value={win} onChange={setWin} options={[{ id: "15", label: "15 min", count: count(15) }, { id: "30", label: "30 min", count: count(30) }, { id: "60", label: "60 min", count: count(60) }]} /></div>
+        <div className="list-h"><h2>Coming up</h2><Segmented label="Minutes from now" value={win} onChange={setWin} options={[{ id: "all", label: "All", count: rows.length }, { id: "a", label: "0–15", count: within("a").length }, { id: "b", label: "15–30", count: within("b").length }, { id: "c", label: "30–60 min", count: within("c").length }]} /></div>
         {shown.length ? <ul className="flights">{shown.map(({ r, at }) => <li key={r.id}><button type="button" onClick={() => onOpen(seedOf(r))}>
           <PlaneGlyph type={r.aircraft_type} category={r.category} size={38} heading={r.heading_deg ?? 0} />
           <span className="fl-id"><b className="mono">{r.callsign}</b><span>{typeName(r.aircraft_type) || (/^(aircraft|unknown)?$/i.test(r.aircraft_type) ? "Type not known" : r.aircraft_type)}{r.operator ? `, ${r.operator}` : ""}</span></span>
@@ -40,7 +44,7 @@ export function Overview({ onOpen, goProfiles, notReady }: { onOpen: (p: PlaneSe
           <span className="fl-n"><b className="num">{km(r.closest_km)}</b><span>closest</span></span>
           <span className="fl-n opt"><b className="num">{feet(r.altitude_ft)}</b><span>height</span></span>
           <span className="fl-c"><span className={`tag ${/high|confirmed/i.test(r.confidence) ? "go" : /low/i.test(r.confidence) ? "" : "edge"}`}>{r.confidence || "Estimate"}</span></span>
-        </button></li>)}</ul> : <Empty title={`Nothing in the next ${win} minutes`}>{rows.length ? `${plural(rows.length, "aircraft", "aircraft")} later in the hour.` : "The list fills in as flights come within reach."}</Empty>}
+        </button></li>)}</ul> : <Empty title={`Nothing ${PARTS[win][2]}`}>{rows.length ? `${plural(rows.length, "aircraft", "aircraft")} at another time in this hour.` : "The list fills in as flights come within reach."}</Empty>}
       </>}
       <div className="list-h"><h2>{full ? "Passes recorded" : "Just passed"}</h2><Segmented label="Pass history" value={full ? "all" : "now"} onChange={(v) => setFull(v === "all")} options={[{ id: "now", label: "Last 20 min" }, { id: "all", label: "History" }]} /></div>
       {passes.error && passes.error !== hour.error ? <Note tone="warn">{passes.error}</Note> : null}

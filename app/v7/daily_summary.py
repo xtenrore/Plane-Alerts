@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from html import escape
 import json
 import logging
 import math
@@ -19,6 +18,7 @@ from app.storage_pressure import extras_paused
 from app.v7.channels.base import FlightAlertPayload
 from app.v7.channels.dispatcher import notification_dispatcher
 from app.v7.db import OneConnection, V7Database, v7_db
+from app.v7.email import layout
 from app.v7.email.manager import EmailManager, email_manager, extras_a_day
 from app.v7.email.providers import DEFAULT_SUMMARY_FROM, EmailMessagePayload
 from app.v7.frontend_routes import configured_address
@@ -151,76 +151,43 @@ def render_daily_summary_email(
     public_url: str = "",
     every_days: int = 1,
 ) -> tuple[str, str, str]:
-    """Return (subject, plain_text, gmail_safe_html) for a Daily Rarest Planes digest."""
-    rhythm = f"Many people get this email, so yours comes every {every_days} days. The website has a new summary every day." if every_days > 1 else ""
-    top_label = ""
-    if planes:
-        lead = planes[0]
-        top_label = f" — Top: {lead.get('callsign') or lead.get('aircraft_type') or 'Rare Aircraft'}"
-    subject = f"Plane Alerts Daily Rare Summary ({local_date}){top_label}"
-
-    lines = [
-        f"Plane Alerts — Daily Rarest Planes Summary ({local_date} · {tz_name})",
-        "",
-        narrative,
-        "",
-    ]
-    for idx, p in enumerate(planes, start=1):
-        cpa = f"{p['cpa_km']:.1f} km" if p.get("cpa_km") is not None else "—"
-        alt = f"{int(p['min_alt_ft']):,} ft" if p.get("min_alt_ft") is not None else "—"
-        reasons = ", ".join(p.get("rarity_reasons") or [])
-        lines.append(
-            f"{idx}. [{p.get('local_time')}] {p.get('callsign') or 'N/A'} ({p.get('aircraft_type') or 'UNK'}) "
-            f"| Rarity {p.get('rarity_score')}/100 | CPA {cpa} | Alt {alt} | {reasons}"
-        )
+    """Return (subject, plain_text, html) for a Daily Rarest Planes digest."""
+    try:
+        moment = datetime.strptime(local_date, "%Y-%m-%d")
+        day = f"{moment.day} {moment:%B}"
+    except ValueError:
+        day = local_date
+    lead = planes[0] if planes else None
+    named = str((lead.get("callsign") or lead.get("aircraft_type") or "a rare aircraft") if lead else "")
+    subject = f"Your sky, {day}: {named}" if lead else f"Your sky, {day}"
+    title = f"{named} was the rarest over you." if lead else "A quiet day over you."
     link = f"{public_url.rstrip('/')}/summaries" if public_url else ""
-    lines.extend(["", *([f"Open full summary: {link}"] if link else []), *([rhythm] if rhythm else [])])
-    text_body = "\n".join(lines)
-    button = (
-        f"<a href=\"{escape(link, quote=True)}\" style=\"display:inline-block;padding:10px 18px;border-radius:8px;background:#38bdf8;color:#082f49;text-decoration:none;font-weight:700;font-size:13px\">Open Interactive Summary</a>"
-        if link else ""
-    )
+    rhythm = f"Many people get this email, so yours comes every {every_days} days. The website has a new summary every day." if every_days > 1 else ""
 
-    rows_html = []
-    for p in planes:
-        cpa = f"{p['cpa_km']:.1f} km" if p.get("cpa_km") is not None else "—"
-        alt = f"{int(p['min_alt_ft']):,} ft" if p.get("min_alt_ft") is not None else "—"
-        reasons = escape(", ".join((p.get("rarity_reasons") or [])[:3]))
-        rows_html.append(
-            f"<tr>"
-            f"<td style=\"padding:10px 12px;border-bottom:1px solid #1e293b;color:#cbd5e1;font-family:monospace\">{escape(str(p.get('local_time') or '--:--'))}</td>"
-            f"<td style=\"padding:10px 12px;border-bottom:1px solid #1e293b;color:#f8fafc;font-weight:600\">{escape(str(p.get('callsign') or '—'))}<br><span style=\"color:#94a3b8;font-size:12px;font-weight:400\">{escape(str(p.get('aircraft_type') or 'UNK'))} · {escape(str(p.get('operator') or p.get('category') or ''))}</span></td>"
-            f"<td style=\"padding:10px 12px;border-bottom:1px solid #1e293b;color:#cbd5e1\">{escape(cpa)}<br><span style=\"color:#94a3b8;font-size:12px\">{escape(alt)}</span></td>"
-            f"<td style=\"padding:10px 12px;border-bottom:1px solid #1e293b\"><span style=\"display:inline-block;padding:3px 8px;border-radius:999px;background:#0ea5e9;color:#082f49;font-weight:700;font-size:12px\">{int(p.get('rarity_score') or 0)}/100</span><div style=\"color:#94a3b8;font-size:11px;margin-top:4px\">{reasons}</div></td>"
-            f"</tr>"
-        )
+    def small_print(p: dict[str, Any]) -> tuple[str, str]:
+        far = f"{p['cpa_km']:.1f} km away" if p.get("cpa_km") is not None else ""
+        high = f"{int(p['min_alt_ft']):,} ft" if p.get("min_alt_ft") is not None else ""
+        return far, high
 
-    table_html = (
-        "<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"border-collapse:collapse;margin-top:16px;background:#0f172a;border:1px solid #1e293b;border-radius:10px\">"
-        "<thead><tr style=\"background:#1e293b;text-align:left;font-size:11px;text-transform:uppercase;color:#94a3b8\">"
-        "<th style=\"padding:10px 12px\">Time</th><th style=\"padding:10px 12px\">Aircraft</th><th style=\"padding:10px 12px\">Pass</th><th style=\"padding:10px 12px\">Rarity</th>"
-        "</tr></thead><tbody>"
-        + "".join(rows_html)
-        + "</tbody></table>"
-        if rows_html
-        else "<p style=\"color:#94a3b8;font-size:14px\">No rare passes crossed your threshold today.</p>"
+    lines, items = [f"Plane Alerts, {day} ({tz_name})", "", narrative, ""], []
+    for idx, p in enumerate(planes, start=1):
+        far, high = small_print(p)
+        who = str(p.get("callsign") or p.get("registration") or p.get("icao_hex") or "No callsign")
+        kind = ", ".join(str(x) for x in (p.get("aircraft_type"), p.get("operator") or p.get("category")) if x)
+        score, reasons = f"Rarity {int(p.get('rarity_score') or 0)} of 100", ", ".join((p.get("rarity_reasons") or [])[:3])
+        when = str(p.get("local_time") or "--:--")
+        items.append((who, (kind, reasons), when, (far, high, score)))
+        lines.append(f"{idx}. {when}  {who}" + "".join(f", {x}" for x in (kind, far, high, score, reasons) if x))
+    lines.extend(["", *([f"See it on the website: {link}"] if link else []), *([rhythm] if rhythm else [])])
+    html_body = layout.letter(
+        title,
+        layout.text(narrative),
+        layout.rows(items),
+        layout.button("Open your summary", link) if link else layout.Part(""),
+        preview=narrative[:140],
+        why=" ".join(x for x in (rhythm, f"Times are for {tz_name}. You get this because the daily summary is on for {username}. You can turn it off under Rarity.") if x),
     )
-
-    html_body = (
-        f"<div style=\"background:#020617;padding:24px 12px;font-family:Inter,system-ui,-apple-system,sans-serif\">"
-        f"<div style=\"max-width:620px;margin:0 auto;background:#0b1220;border:1px solid #1e293b;border-radius:14px;padding:24px;color:#e2e8f0\">"
-        f"<div style=\"font-size:12px;letter-spacing:0.08em;text-transform:uppercase;color:#38bdf8;font-weight:600\">Plane Alerts · Daily Rare Briefing</div>"
-        f"<h1 style=\"margin:8px 0 6px;font-size:22px;color:#f8fafc\">Rarest Planes for {escape(username)}</h1>"
-        f"<div style=\"font-size:13px;color:#94a3b8;margin-bottom:16px\">{escape(local_date)} · {escape(tz_name)}</div>"
-        f"<div style=\"background:#111c33;border-left:3px solid #38bdf8;padding:14px 16px;border-radius:8px;color:#e2e8f0;line-height:1.55;font-size:14px\">{escape(narrative)}</div>"
-        f"{table_html}"
-        f"<div style=\"margin-top:20px;text-align:center\">"
-        f"{button}"
-        f"<p style=\"color:#94a3b8;font-size:12px\">{rhythm}</p>"
-        f"</div>"
-        f"</div></div>"
-    )
-    return subject, text_body, html_body
+    return subject, "\n".join(lines), html_body
 
 
 async def generate_and_deliver_summary_for_user(

@@ -7,5 +7,7 @@ import "./styles/ui.css";
 import "./styles/pages.css";
 import "./styles/app.css";
 import { App } from "./App";
+import { watchInstall } from "./lib/install";
 
+watchInstall();
 createRoot(document.getElementById("root")!).render(<App />);

@@ -1,4 +1,4 @@
-"""Admin dashboard API routes and static asset serving.
+"""Admin dashboard API routes.
 
 All API endpoints are available at both ``/admin/api/*`` and ``/admin/*``.
 The admin HTML dashboard is served directly at ``/admin``.
@@ -7,13 +7,12 @@ The admin HTML dashboard is served directly at ``/admin``.
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 import platform
 import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from app.admin.auth import password_is_right
@@ -37,7 +36,6 @@ logger = logging.getLogger(__name__)
 admin_router = APIRouter(tags=["admin"])
 router = admin_router
 
-STATIC_DIR = Path(__file__).parent / "static"
 
 _security = HTTPBasic(auto_error=False)
 _start_time = time.time()
@@ -78,29 +76,11 @@ async def _get_effective_cycle_stats() -> dict[str, Any]:
     return stats
 
 
-@admin_router.api_route("", methods=["GET", "HEAD"], response_class=FileResponse, include_in_schema=False)
-@admin_router.api_route("/", methods=["GET", "HEAD"], response_class=FileResponse, include_in_schema=False)
-async def serve_admin_index() -> FileResponse:
-    html_file = STATIC_DIR / "admin.html"
-    if not html_file.exists():
-        raise HTTPException(status_code=404, detail="Admin dashboard HTML not found")
-    return FileResponse(html_file, media_type="text/html")
-
-
-@admin_router.api_route("/admin.css", methods=["GET", "HEAD"], response_class=FileResponse, include_in_schema=False)
-async def serve_admin_css() -> FileResponse:
-    css_file = STATIC_DIR / "admin.css"
-    if not css_file.exists():
-        raise HTTPException(status_code=404, detail="admin.css not found")
-    return FileResponse(css_file, media_type="text/css")
-
-
-@admin_router.api_route("/admin.js", methods=["GET", "HEAD"], response_class=FileResponse, include_in_schema=False)
-async def serve_admin_js() -> FileResponse:
-    js_file = STATIC_DIR / "admin.js"
-    if not js_file.exists():
-        raise HTTPException(status_code=404, detail="admin.js not found")
-    return FileResponse(js_file, media_type="application/javascript")
+@admin_router.api_route("", methods=["GET", "HEAD"], include_in_schema=False)
+@admin_router.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+async def open_admin_page() -> RedirectResponse:
+    """The admin pages are part of the website now."""
+    return RedirectResponse("/admin-v7", status_code=302)
 
 
 @admin_router.get("/overview")

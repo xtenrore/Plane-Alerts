@@ -57,19 +57,19 @@ def detect_lan_ip() -> str:
     return "127.0.0.1"
 
 
+def heading(title: str) -> None:
+    """The same quiet look for every step."""
+    print(f"\n  {title}\n  {'-' * len(title)}")
+
+
 def print_lan_gui_banner(port: int = 8000, exposure_mode: str = "lan_only") -> str:
-    """Print clear 0.0.0.0 LAN GUI setup URL + Static IP recommendation."""
+    """Say where the website of this server is."""
     lan_ip = detect_lan_ip()
     setup_url = f"http://{lan_ip}:{port}/setup"
-    print("\n" + "=" * 68)
-    print("  Plane Alerts v7.0 — Web GUI & Headless LAN Access")
-    print("=" * 68)
-    print(f"  Bind Address  : 0.0.0.0:{port} (reachable from phones & PCs on LAN)")
-    print(f"  Browser Setup : {setup_url}")
-    print(f"  Exposure Mode : {exposure_mode}")
-    print(f"  TIP (Static IP): Reserve {lan_ip} as a Static DHCP IP in your router")
-    print(f"                   so {setup_url} never changes after reboot.")
-    print("=" * 68 + "\n")
+    heading("Plane Alerts is running.")
+    print(f"  Open this address on your phone or computer:\n\n      {setup_url}\n")
+    print("  It works inside your own network." if exposure_mode == "lan_only" else f"  Access: {exposure_mode}.")
+    print(f"  Tell your router to always give this computer the address {lan_ip}, so the link stays the same.\n")
     return setup_url
 
 
@@ -298,18 +298,18 @@ def check_receiver(url: str) -> tuple[bool, str]:
 
 def choose(prompt: str, options: list[str], default: int = 1) -> int:
     while True:
-        print(f"\n{prompt}")
+        print(f"\n  {prompt}\n")
         for index, option in enumerate(options, 1):
             suffix = " (recommended)" if index == default else ""
-            print(f"  [{index}] {option}{suffix}")
-        answer = input(f"Choose [{default}]: ").strip()
+            print(f"    {index}  {option}{suffix}")
+        answer = input(f"\n  Number [{default}]: ").strip()
         if not answer:
             return default
         if answer.lower() in {"q", "quit", "cancel", "c"}:
             raise KeyboardInterrupt
         if answer.isdigit() and 1 <= int(answer) <= len(options):
             return int(answer)
-        print("Please enter one of the numbers shown, or type Cancel.")
+        print("  Type one of the numbers, or Cancel.")
 
 
 def prompt_secret(label: str, existing: bool = False) -> str:
@@ -450,13 +450,13 @@ def configure(root: Path, *, reconfigure: bool = False) -> dict[str, Any]:
     else:
         updates["V7_EXPOSURE_MODE"] = "lan_only"
 
-    print("\nNotifications: v7 Native Web Push GUI works on Android, iPhone & Desktop without Telegram.")
-    print("Legacy Telegram is optional — press Enter to skip, or paste your @BotFather token to enable it too.")
+    print("\nAlerts go straight to your phone and computer. Telegram is not needed.")
+    print("To use the Telegram bot as well, paste the token from @BotFather. Press Enter to go on without it.")
     while True:
         token = prompt_secret("Legacy Telegram bot token (optional, Enter to skip)", existing=bool(current.get("TELEGRAM_BOT_TOKEN")))
         token = token or current.get("TELEGRAM_BOT_TOKEN", "")
         if not token:
-            print("Skipped Legacy Telegram — v7 Native Web Push GUI is active.")
+            print("No Telegram. Alerts come from the website.")
             break
         ok, detail = validate_telegram(token)
         print(detail)
@@ -1229,7 +1229,7 @@ def support_bundle(root: Path) -> Path:
 
 
 def install(root: Path) -> None:
-    print("\nPlane Alerts Setup\n==================")
+    heading("Plane Alerts")
     print(f"System: {platform.system()} {platform.release()} / {platform.machine()}")
     if sys.version_info < (3, 11):
         raise RuntimeError("Plane Alerts requires Python 3.11 or newer")
@@ -1245,7 +1245,6 @@ def install(root: Path) -> None:
     write_json_atomic(metadata_path, metadata)
     port = int(parse_env(env_path).get("PORT") or 8000)
     write_json_atomic(checkpoint_path, {"step": "ready", "updated_at": now_iso(), "secrets": "not-stored"})
-    print("\nInstallation complete.")
     print_lan_gui_banner(port=port, exposure_mode=str(metadata.get("exposure_mode") or "lan_only"))
 
 
@@ -1288,7 +1287,7 @@ def browser_bootstrap(root: Path) -> None:
 
 def menu(root: Path) -> None:
     while True:
-        print("\nPlane Alerts Setup\n==================")
+        heading("Plane Alerts")
         option = choose("Choose an action", ["Install Plane Alerts", "Repair Existing Installation", "Change Configuration", "Update Plane Alerts", "Run Diagnostics", "Uninstall", "Exit"], 1)
         if option == 1: install(root); return
         if option == 2: repair(root); return

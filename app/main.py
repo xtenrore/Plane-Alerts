@@ -43,7 +43,7 @@ from app.bot.handlers import register_handlers
 from app.bot.next60 import build_next60_docs, register_next60_handlers
 from app.bot.next60_web import NEXT60_HTML, serialize_next60, validate_telegram_init_data
 from app.bot.profile_handlers import register_profile_handlers
-from app.bot.profile_experience_v54 import brand_next60_html_v54, register_v54_handlers
+from app.bot.profile_experience_v54 import register_v54_handlers
 from app.bot.profile_legacy import register_profile_legacy_handlers
 from app.bot.storage_failure_v48 import register_storage_failure_handler
 from app.config import settings
@@ -72,8 +72,6 @@ from app.worker.monitor import get_cycle_stats, init_services
 from app.worker.notifications import close_delivery
 from app.worker.optional_work import terrain_dem_cache
 from app.worker.v36 import run_monitor_cycle_v36 as run_monitor_cycle
-
-NEXT60_HTML = brand_next60_html_v54(NEXT60_HTML)
 
 logger = logging.getLogger(__name__)
 telegram_app: Application | None = None
