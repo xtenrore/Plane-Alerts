@@ -39,8 +39,13 @@ def detect_lan_ip() -> str:
     return "127.0.0.1"
 
 
+_CLOUD = "https://planealerts-api.xtenrore.com"
+
+
 def cloud_http_to_relay_ws_url(cloud_url: str) -> str:
-    base = str(cloud_url or "https://planealerts.xtenrore.com").strip().rstrip("/")
+    base = str(cloud_url or _CLOUD).strip().rstrip("/")
+    if base.lower() == "https://planealerts.xtenrore.com":
+        base = _CLOUD  # the website and the server have had addresses of their own since 9.2
     if base.startswith("https://"):
         ws_base = "wss://" + base[len("https://") :]
     elif base.startswith("http://"):
@@ -95,7 +100,7 @@ class CommunityRelayClient:
         return os.getenv("V7_NODE_TOKEN", "").strip() or settings.v7_node_token.strip()
 
     def _cloud_url(self) -> str:
-        return os.getenv("V7_CLOUD_URL", "").strip() or settings.v7_cloud_url.strip() or "https://planealerts.xtenrore.com"
+        return os.getenv("V7_CLOUD_URL", "").strip() or settings.v7_cloud_url.strip() or _CLOUD
 
     def is_configured(self) -> bool:
         mode = (os.getenv("V7_EXPOSURE_MODE", "").strip() or settings.v7_exposure_mode.strip() or "lan_only").lower()

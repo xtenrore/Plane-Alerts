@@ -19,7 +19,7 @@ router = APIRouter(prefix="/setup", tags=["v7-setup"])
 
 class SetupExposureRequest(BaseModel):
     exposure_mode: str = Field(..., pattern="^(lan_only|lan_plus_cloud|hosted)$")
-    cloud_url: str = Field(default="https://planealerts.xtenrore.com", max_length=200)
+    cloud_url: str = Field(default="https://planealerts-api.xtenrore.com", max_length=200)
 
 
 @router.get("/info")

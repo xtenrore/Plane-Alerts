@@ -1,3 +1,4 @@
+import { API, API_SHOWN } from "@/lib/api";
 import { useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
@@ -22,11 +23,11 @@ export function Api() {
     if (!lat.trim() || !lon.trim() || !(Math.abs(a) <= 90) || !(Math.abs(o) <= 180)) { setRep({ ok: false, text: "Latitude goes from -90 to 90 and longitude from -180 to 180." }); return; }
     setBusy(true); const t = performance.now();
     try {
-      const r = await fetch(`/api/v1/overhead?lat=${a}&lon=${o}&radius_km=50`, { headers: { Accept: "application/json" } }), b = await r.json();
+      const r = await fetch(`${API}/api/v1/overhead?lat=${a}&lon=${o}&radius_km=50`, { headers: { Accept: "application/json" } }), b = await r.json();
       setRep(r.ok ? { ok: true, lat: String(a), lon: String(o), rows: b.aircraft ?? [], ms: performance.now() - t } : { ok: false, text: r.status === 429 ? "Too many requests from your address. Wait a minute and try again." : b.detail?.message || "The server could not answer that one." });
     } catch { setRep({ ok: false, text: "The request did not reach the server." }); } finally { setBusy(false); }
   };
-  const url = `${location.origin}/api/v1/overhead?lat=${encodeURIComponent(lat.trim() || "0")}&lon=${encodeURIComponent(lon.trim() || "0")}`;
+  const url = `${API_SHOWN}/api/v1/overhead?lat=${encodeURIComponent(lat.trim() || "0")}&lon=${encodeURIComponent(lon.trim() || "0")}`;
   return (
     <section ref={box} className="api2" id="api" aria-label="API">
       <div className="api2-pin"><div className="api2-sheet" ref={sheet}><div className="api2-in" ref={inner}>
