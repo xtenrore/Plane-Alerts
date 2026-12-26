@@ -29,6 +29,8 @@ export interface AuthConfig {
   read_only_lockdown: boolean;
   exposure_mode: string;
   authenticated: boolean;
+  /** Set when sign-in is protected by Cloudflare Turnstile. */
+  captcha_site_key?: string | null;
 }
 
 interface AuthContextValue {

@@ -5,6 +5,7 @@ from fastapi import APIRouter
 
 from app.v7.admin_routes import router as v7_admin_router
 from app.v7.auth_routes import router as v7_auth_router
+from app.v7.live_pages import router as v7_live_router
 from app.v7.node_routes import router as v7_node_router
 from app.v7.own_keys import router as v7_own_keys_router
 from app.v7.push_routes import admin_push_router as v7_admin_push_router
@@ -24,6 +25,7 @@ router.include_router(v7_smart_router)
 router.include_router(v7_push_router)
 router.include_router(v7_requests_router)
 router.include_router(v7_own_keys_router)
+router.include_router(v7_live_router)
 router.include_router(v7_admin_requests_router)
 router.include_router(v7_node_router)
 router.include_router(v7_admin_router)
