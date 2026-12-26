@@ -318,7 +318,7 @@ class ADSBLolProvider(_V2Provider):
         self.allowance = DailyAllowance(int(os.getenv("ADSB_LOL_REQUESTS_PER_DAY", "").strip() or 500))
 
     def _headers(self) -> dict[str, str]:
-        return {"api-auth": self._key} if self._key else {}
+        return {"x-api-key": self._key} if self._key else {}
 
 
 class ADSBFiProvider(_V2Provider):

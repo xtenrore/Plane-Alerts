@@ -34,6 +34,7 @@ from app.v7.db import v7_db
 from app.v7.email.manager import email_manager
 from app.v7.frontend_routes import frontend_router, has_built_frontend, serve_spa_index
 from app.v7.housekeeping import accounts_housekeeping_loop
+from app.v7.own_keys import own_keys_loop
 from app.v7.public_api_v1 import router as public_api_v1_router
 from app.v7.relay_client import community_relay_client
 from app.v7.requests_desk import requests_loop
@@ -257,6 +258,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     relay_client_task = asyncio.create_task(community_relay_client.run_forever(), name="v7-community-relay-client")
     housekeeping_task = asyncio.create_task(accounts_housekeeping_loop(), name="v7-accounts-housekeeping")
     requests_task = asyncio.create_task(requests_loop(), name="v7-requests")
+    own_keys_task = asyncio.create_task(own_keys_loop(), name="v7-own-keys")
     spare_memory_task = asyncio.create_task(give_back_now_and_then(), name="spare-memory")
 
     # A full garbage collection stops everything while it looks at every object, 0.2 s every few seconds with 100
@@ -270,7 +272,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Shutting down Plane Alerts v%s...", VERSION)
     background = (
         monitor_task, sentinel_task, storage_task, accounts_task, maintenance_task, pressure_task,
-        ai_ops_scheduler_task, telemetry_task, daily_summary_task, relay_client_task, housekeeping_task, requests_task, spare_memory_task,
+        ai_ops_scheduler_task, telemetry_task, daily_summary_task, relay_client_task, housekeeping_task, requests_task, own_keys_task, spare_memory_task,
     )
     if telegram_task is not None:
         await stop_tasks((telegram_task,))

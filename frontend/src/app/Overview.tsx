@@ -6,6 +6,7 @@ import { Button, Empty, Note, PlaneGlyph, Segmented, Skeleton } from "@/ui/kit";
 import { HourChart } from "@/ui/HourChart";
 import { PageHead } from "@/ui/Shell";
 import type { HourRes, HourRow, PassRow, PlaneSeed } from "./types";
+import { OwnSky } from "./OwnKeys";
 import { useResource, useTick } from "./useResource";
 
 const atOf = (r: HourRow) => { const t = Date.parse(r.predicted_cpa_at); return Number.isNaN(t) ? Date.now() + r.eta_seconds * 1000 : t; };
@@ -46,6 +47,7 @@ export function Overview({ onOpen, goProfiles, notReady }: { onOpen: (p: PlaneSe
           <span className="fl-c"><span className={`tag ${/high|confirmed/i.test(r.confidence) ? "go" : /low/i.test(r.confidence) ? "" : "edge"}`}>{r.confidence || "Estimate"}</span></span>
         </button></li>)}</ul> : <Empty title={`Nothing ${PARTS[win][2]}`}>{rows.length ? `${plural(rows.length, "aircraft", "aircraft")} at another time in this hour.` : "The list fills in as flights come within reach."}</Empty>}
       </>}
+      {hour.data?.own_sky ? <OwnSky /> : null}
       <div className="list-h"><h2>{full ? "Passes recorded" : "Just passed"}</h2><Segmented label="Pass history" value={full ? "all" : "now"} onChange={(v) => setFull(v === "all")} options={[{ id: "now", label: "Last 20 min" }, { id: "all", label: "History" }]} /></div>
       {passes.error && passes.error !== hour.error ? <Note tone="warn">{passes.error}</Note> : null}
       {passes.loading ? <Skeleton rows={3} /> : !passes.data ? null : seen.length ? <ul className="flights past">{seen.map((p) => <li key={p.id}><button type="button" onClick={() => onOpen(seedOfPass(p))}>

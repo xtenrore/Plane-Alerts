@@ -25,6 +25,7 @@ from app.v7.live_bridge import (
     normalize_profile_filter,
     v7_synthetic_user_id,
 )
+from app.v7 import own_keys
 from app.v7.outside import looks_inside
 from app.v7.profile_rules import validate_profile_rules
 from app.v7.rarity import get_user_rarity_config, infer_category, record_spotted_pass
@@ -604,6 +605,7 @@ async def get_my_next60(
         "rows": rows[: engine.ROWS],
         "count": len(rows[: engine.ROWS]),
         "incomplete": isinstance(forecast, BaseException),
+        "own_sky": own_keys.has_picture(ctx.user_id),
     }
 
 
