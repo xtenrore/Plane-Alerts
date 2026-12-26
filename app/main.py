@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncGenerator
 
 from fastapi import FastAPI, Request, Response, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from telegram import BotCommand, Update
@@ -317,6 +318,15 @@ app = FastAPI(
     version=VERSION,
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def _not_understood(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    """What is wrong and where, without repeating the input: a NaN or half a character in it cannot be sent back."""
+    wrong = [{"type": item["type"], "loc": [str(part).encode("ascii", "replace").decode() if isinstance(part, str) else part for part in item["loc"]], "msg": item["msg"]} for item in exc.errors()]
+    return JSONResponse({"detail": wrong}, status_code=422)
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

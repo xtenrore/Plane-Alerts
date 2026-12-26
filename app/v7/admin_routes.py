@@ -549,7 +549,7 @@ async def admin_list_users(
     suspended: bool | None = Query(default=None),
     sort: str = Query(default="created_at", pattern="^(created_at|last_login_at|username|email)$"),
     limit: int = Query(default=25, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000_000),
     _: AuthContext = Depends(require_admin),
 ) -> dict[str, Any]:
     where: list[str] = []
@@ -956,7 +956,7 @@ async def admin_revoke_invite(
 async def admin_telegram_users(
     search: str = Query(default="", max_length=80),
     limit: int = Query(default=25, ge=5, le=100),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000_000),
     _: AuthContext = Depends(require_admin),
 ) -> dict[str, Any]:
     needle = search.strip().lstrip("@")
@@ -1410,7 +1410,7 @@ async def admin_list_push_devices(
     platform_filter: str = Query(default="", alias="platform", max_length=24),
     active_only: bool | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000_000),
     _: AuthContext = Depends(require_admin),
 ) -> dict[str, Any]:
     where: list[str] = []
@@ -1680,7 +1680,7 @@ async def admin_email_logs(
     status_filter: str = Query(default="", alias="status", max_length=20),
     purpose: str = Query(default="", max_length=32),
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000_000),
     _: AuthContext = Depends(require_admin),
 ) -> dict[str, Any]:
     where: list[str] = []
@@ -1717,7 +1717,7 @@ async def admin_audit_logs(
     q: str = Query(default="", max_length=100),
     action: str = Query(default="", max_length=64),
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000_000),
     _: AuthContext = Depends(require_admin),
 ) -> dict[str, Any]:
     where: list[str] = []

@@ -728,3 +728,39 @@ async def test_the_alert_of_an_aircraft_that_lands_ends_once_and_for_all(matcher
     assert told, "set-up: it was announced on its way in"
     assert told[-1][1] == ending and [stage for _, stage in told].count(ending) == 1
     assert told[-1][0] <= down + 10.0
+
+
+@pytest.mark.parametrize("gap_s", [5.0, 25.0, 30.0, 35.0])
+async def test_a_plane_that_is_only_heard_now_and_then_is_announced(matcher, monkeypatch, gap_s):
+    """With many places to look at, one place gets a report every half minute. That made every flight there silent."""
+    home, began = (52.3, 4.8), time.time() - 1000.0
+    start = project_point(*project_point(*home, 3.0, 90.0), 80.0, 180.0)
+    first, passes_at = None, 80.0 / (350.0 * 0.000514444)
+    at = 0.0
+    while at < passes_at:
+        now = began + at
+        monkeypatch.setattr(time, "time", lambda now=now: now)
+        sample = HistorySample(now, *project_point(*start, 350.0 * 0.000514444 * at, 0.0), 2000.0, 350.0, 0.0, 0.0, on_ground=False)
+        plane = _plane(sample)
+        plane.timestamp = now
+        monitor._history.add(plane.icao24, sample)
+        await monitor._match_user_aircraft(_user(home, 8.0, height_m=0.0), [plane], {})
+        if matcher.alerts and first is None:
+            first = at
+        at += gap_s
+    assert first is not None and passes_at - first >= 120.0
+
+
+def test_reports_far_apart_only_belong_together_on_a_straight_way():
+    from app.intelligence.trajectory import _contiguous_recent
+
+    def two(gap_s: float, turned: float = 0.0, aside_km: float = 0.0) -> int:
+        there = project_point(*project_point(52.0, 5.0, 350.0 * 0.000514444 * gap_s, 0.0), aside_km, 90.0)
+        return len(_contiguous_recent([
+            HistorySample(1000.0, 52.0, 5.0, 2000.0, 350.0, 0.0, 0.0),
+            HistorySample(1000.0 + gap_s, *there, 2000.0, 350.0, turned, 0.0),
+        ]))
+
+    assert two(20.0, turned=40.0) == 2, "close together it always counts"
+    assert two(40.0) == 2
+    assert two(40.0, turned=20.0) == two(40.0, aside_km=2.0) == two(50.0) == 1

@@ -202,3 +202,19 @@ async def test_a_change_is_saved_although_its_caller_is_gone(tmp_path):
     await db.awrite(lambda _books: None)
 
     assert await db.aget_setting("community_relay_enabled", True) is False
+
+
+def test_input_that_makes_no_sense_is_refused_and_not_a_crash():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    from app.v7.profile_rules import validate_profile_rules
+
+    client = TestClient(app, raise_server_exceptions=False)
+    for body in ('{"identifier": NaN, "password": "x"}', '{"identifier": "\\ud800", "password": Infinity}'):
+        answer = client.post("/api/v7/auth/login", content=body, headers={"content-type": "application/json"})
+        assert answer.status_code == 422, answer.text
+        assert answer.json()["detail"][0]["loc"][0] == "body"
+    for mode in ([], {}, ["suppress"], 3):
+        with pytest.raises(ValueError, match="poor_conditions_mode"):
+            validate_profile_rules({"poor_conditions_mode": mode})
