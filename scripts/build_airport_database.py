@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+from http.client import HTTPException
 import json
 import math
 import os
@@ -17,7 +18,9 @@ from pathlib import Path
 import shutil
 import sqlite3
 import tempfile
+import time
 from typing import Any, Iterable
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,8 +75,16 @@ def _cell(latitude: float, longitude: float) -> tuple[int, int]:
 def _download(url: str, destination: Path) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     request = Request(url, headers={"User-Agent": USER_AGENT})
-    with urlopen(request, timeout=60) as response, destination.open("wb") as handle:
-        shutil.copyfileobj(response, handle, length=1024 * 1024)
+    for wait_s in (3.0, 10.0, 25.0, None):  # an installation must not fail because the server was full for a moment
+        try:
+            with urlopen(request, timeout=60) as response, destination.open("wb") as handle:
+                shutil.copyfileobj(response, handle, length=1024 * 1024)
+            return
+        except (OSError, HTTPException) as exc:
+            if wait_s is None or (isinstance(exc, HTTPError) and exc.code < 500 and exc.code != 429):
+                raise
+            print(f"Download failed ({exc}). Trying again in {wait_s:g} s.", flush=True)
+            time.sleep(wait_s)
 
 
 def _assert_headers(reader: csv.DictReader, required: set[str], label: str) -> None:

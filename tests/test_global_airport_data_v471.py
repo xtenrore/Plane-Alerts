@@ -151,3 +151,33 @@ def test_global_layer_can_resolve_nearest_airport_without_destination_metadata(m
     assert airport is not None
     assert airport.icao == "KJFK"
     assert airport.runways
+
+
+def test_a_download_that_fails_for_a_moment_is_tried_again(tmp_path, monkeypatch):
+    import io
+    from urllib.error import HTTPError
+
+    import pytest
+
+    from scripts import build_airport_database as builder
+
+    answers, waited = [], []
+
+    def server(request, timeout):
+        answer = answers.pop(0)
+        if isinstance(answer, int):
+            raise HTTPError(request.full_url, answer, "no", None, None)
+        return io.BytesIO(answer)
+
+    monkeypatch.setattr(builder, "urlopen", server)
+    monkeypatch.setattr(builder.time, "sleep", waited.append)
+    answers[:] = [503, 503, b"runways"]
+    builder._download("https://example.org/runways.csv", tmp_path / "runways.csv")
+    assert (tmp_path / "runways.csv").read_bytes() == b"runways" and len(waited) == 2
+    answers[:] = [404, b"never asked"]
+    with pytest.raises(HTTPError):
+        builder._download("https://example.org/runways.csv", tmp_path / "gone.csv")
+    assert len(waited) == 2, "a file that does not exist is not asked for again"
+    answers[:] = [503] * 4
+    with pytest.raises(HTTPError):
+        builder._download("https://example.org/runways.csv", tmp_path / "gone.csv")

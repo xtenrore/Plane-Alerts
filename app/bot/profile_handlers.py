@@ -127,17 +127,39 @@ async def _start_watching(user_id: int, profile: dict[str, Any]) -> None:
     storage_runtime.invalidate_user_config(int(user_id))
 
 
+_MOST_PROFILES = 40
+_TOO_MANY = f"You have {_MOST_PROFILES} profiles, which is the most a chat can hold. Delete one first."
+
+
+async def _has_room(user_id: int) -> bool:
+    return len(await list_profiles(user_id)) < _MOST_PROFILES
+
+
+def _profile_list(profiles: list[dict[str, Any]], active_id: str, open_prefix: str) -> tuple[list[str], list[list[InlineKeyboardButton]]]:
+    """Text and buttons for a list of profiles, never more than Telegram takes: 4096 characters and 100 buttons."""
+    lines: list[str] = []
+    rows: list[list[InlineKeyboardButton]] = []
+    room, left_out = 3000, 0
+    for profile in sorted(profiles, key=lambda one: one["profile_id"] != active_id) if len(profiles) > _MOST_PROFILES else profiles:
+        marker = "✓ " if profile["profile_id"] == active_id else ""
+        about = [f"<b>{marker}{_esc(profile.get('name'))}</b>", _esc(profile_summary(profile)), ""]
+        room -= sum(len(line) + 1 for line in about)
+        if room > 0:
+            lines.extend(about)
+        else:
+            left_out += 1
+        if len(rows) < 90:
+            rows.append([_button(f"{marker}{profile.get('name')}", f"{open_prefix}{profile['profile_id']}")])
+    if left_out:
+        lines.append(f"{left_out} more below.")
+    return lines, rows
+
+
 async def _profiles_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
     active = await get_active_profile(user_id)
     profiles = await list_profiles(user_id)
-    lines = ["<b>Profiles</b>", ""]
-    rows: list[list[InlineKeyboardButton]] = []
-    for profile in profiles:
-        marker = "✓ " if active and profile["profile_id"] == active["profile_id"] else ""
-        lines.append(f"<b>{marker}{_esc(profile.get('name'))}</b>")
-        lines.append(_esc(profile_summary(profile)))
-        lines.append("")
-        rows.append([_button(f"{marker}{profile.get('name')}", f"pf:o:{profile['profile_id']}")])
+    entries, rows = _profile_list(profiles, str((active or {}).get("profile_id") or ""), "pf:o:")
+    lines = ["<b>Profiles</b>", "", *entries]
     rows.append([_button("New Profile", "pf:new"), _button("Close", "pf:close")])
     return "\n".join(lines).rstrip(), InlineKeyboardMarkup(rows)
 
@@ -209,6 +231,9 @@ async def _render_profile_detail(update: Update, user_id: int, profile_id: str, 
 
 
 async def _start_create(update: Update, user_id: int) -> None:
+    if not await _has_room(user_id):
+        await _show(update, _note(_TOO_MANY).rstrip(), InlineKeyboardMarkup([[_button("Back", "pf:home")]]))
+        return
     active = await ensure_default_profile(user_id)
     draft = blank_config_from(active.get("config") or {})
     await _set_state(user_id, "profile:name", {"profile_flow": "create", "profile_draft": draft})
@@ -853,6 +878,9 @@ async def profile_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                 await _set_state(uid, "profile:rename", {"rename_profile_id": parts[2]})
                 await _show(update, "<b>Rename Profile</b>\n\nSend the new profile name.", InlineKeyboardMarkup([[_button("Cancel", f"pf:o:{parts[2]}")]]))
         elif action == "d" and len(parts) == 3:
+            if not await _has_room(uid):
+                await _render_profile_detail(update, uid, parts[2], _TOO_MANY)
+                return
             duplicate = await duplicate_profile(uid, parts[2])
             await _render_profile_detail(update, uid, duplicate["profile_id"])
         elif action == "x" and len(parts) == 3:

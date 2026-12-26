@@ -454,4 +454,5 @@ async def cb_next60_more(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 def register_next60_handlers(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(cb_next60_more, pattern=rf"^{MORE_PREFIX}"), group=-1)
-    app.add_handler(CommandHandler("next60", cmd_next60)); app.add_handler(CommandHandler("forecast", cmd_next60))
+    # A forecast can take seconds. block=False: meanwhile the bot goes on answering everybody else.
+    app.add_handler(CommandHandler(["next60", "forecast"], cmd_next60, block=False))

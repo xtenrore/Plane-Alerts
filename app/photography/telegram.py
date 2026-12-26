@@ -17,7 +17,7 @@ _LENS_PROMPT="🔭 <b>Lens setup</b>\n\nType the lens you use for aircraft. Know
 _MODES={"maximum-detail":"Maximum detail","standard":"Standard aviation","standard-aviation":"Standard aviation","prop-blur":"Prop blur","night":"Night aircraft","night-aircraft":"Night aircraft","silhouette":"Silhouette","contrail":"Contrail shot","contrail-shot":"Contrail shot","emergency":"Emergency quick setup","emergency-quick-setup":"Emergency quick setup"}
 
 def register_photography_handlers(app:Application)->None:
-    app.add_handler(CommandHandler("help",cmd_photo_help),group=-1); app.add_handler(CommandHandler("camera",cmd_camera),group=-1); app.add_handler(CommandHandler("lens",cmd_lens),group=-1); app.add_handler(CommandHandler("photo",cmd_photo),group=-1); app.add_handler(CommandHandler("conditions",cmd_conditions),group=-1); app.add_handler(CommandHandler("spotting",cmd_spotting),group=-1); app.add_handler(CallbackQueryHandler(handle_photo_callback,pattern=rf"^{PHOTO_CALLBACK_PREFIX}"),group=-1); app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,_photo_text_router),group=-1)
+    app.add_handler(CommandHandler("help",cmd_photo_help),group=-1); app.add_handler(CommandHandler("camera",cmd_camera),group=-1); app.add_handler(CommandHandler("lens",cmd_lens),group=-1); app.add_handler(CommandHandler("photo",cmd_photo,block=False),group=-1); app.add_handler(CommandHandler("conditions",cmd_conditions,block=False),group=-1); app.add_handler(CommandHandler("spotting",cmd_spotting),group=-1); app.add_handler(CallbackQueryHandler(handle_photo_callback,pattern=rf"^{PHOTO_CALLBACK_PREFIX}"),group=-1); app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,_photo_text_router),group=-1)
 
 async def cmd_photo_help(update:Update,context:ContextTypes.DEFAULT_TYPE)->None:
     if update.message is None:raise ApplicationHandlerStop
@@ -126,6 +126,7 @@ async def handle_photography_text(update:Update,user_id:int,text:str,state:UserS
 async def _handle_camera_text(update:Update,user_id:int,text:str)->None:
     msg=update.message
     if msg is None:return
+    if len(text)>120:await msg.reply_text("That is too long for a camera name. Send only the name.");return
     if len(text.strip())<2:await msg.reply_text("Type a camera model, e.g. <code>Canon R7</code>.",parse_mode=ParseMode.HTML);return
     pending=await get_temp_data(user_id)
     try:camera=await identify_and_save_camera(user_id,text.strip())
@@ -138,6 +139,7 @@ async def _handle_camera_text(update:Update,user_id:int,text:str)->None:
 async def _handle_lens_text(update:Update,user_id:int,text:str)->None:
     msg=update.message
     if msg is None:return
+    if len(text)>120:await msg.reply_text("That is too long for a lens name. Send only the name.");return
     if len(text.strip())<2:await msg.reply_text("Type a lens, e.g. <code>RF 200-800mm</code>.",parse_mode=ParseMode.HTML);return
     try:lens=await identify_and_save_lens(user_id,text.strip())
     except Exception:logger.exception("lens_profile_failed user=%s",user_id);await msg.reply_text("⚠️ Lens profile could not be saved.");return
