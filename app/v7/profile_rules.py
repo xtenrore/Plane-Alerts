@@ -109,7 +109,7 @@ def validate_profile_rules(raw: Any) -> dict[str, Any]:
         for key, value in by_type.items():
             text_list(value, f"excluded_airlines_by_type.{str(key)[:16]}")
     mode = raw.get("poor_conditions_mode")
-    if mode not in (None, "") and mode not in POOR_CONDITION_MODES:
+    if mode not in (None, "") and not (isinstance(mode, str) and mode in POOR_CONDITION_MODES):
         raise ValueError("poor_conditions_mode must be suppress or alert_with_warning.")
     cloud = raw.get("poor_cloud_threshold_pct")
     if cloud is not None and (_finite(cloud) is None or not 0 <= float(cloud) <= 100):

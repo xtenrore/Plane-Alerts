@@ -19,6 +19,8 @@ from app.intelligence.proximity3d_v51 import assess_proximity_3d
 EARTH_RADIUS_KM = 6371.0088
 KNOTS_TO_KM_S = 0.0005144444444444444
 _MAX_CONTIGUOUS_GAP_S = 22.0
+# Up to this long when the aircraft is where its last speed and heading had to bring it.
+_MAX_STEADY_GAP_S = 45.0
 _RECENT_MODEL_WINDOW_S = 75.0
 _TURN_DECAY_S = 45.0
 _ACCEL_DECAY_S = 20.0
@@ -218,13 +220,25 @@ class TrajectoryHistoryStore:
                 self._data.pop(key, None)
 
 
+def _flew_straight_on(before: HistorySample, after: HistorySample) -> bool:
+    """Whether nothing happened between two reports: same heading, same speed, and the place that follows from them."""
+    if None in (before.heading_deg, after.heading_deg, before.speed_kts, after.speed_kts):
+        return False
+    if abs(_angle_delta(after.heading_deg, before.heading_deg)) > 5.0 or abs(after.speed_kts - before.speed_kts) > 25.0:
+        return False
+    way_km = before.speed_kts * KNOTS_TO_KM_S * (after.timestamp - before.timestamp)
+    expected = project_point(before.latitude, before.longitude, way_km, before.heading_deg)
+    return haversine_km(*expected, after.latitude, after.longitude) <= 0.3 + 0.08 * way_km
+
+
 def _contiguous_recent(samples: list[HistorySample]) -> list[HistorySample]:
     if not samples:
         return []
     latest_t = samples[-1].timestamp
     kept = [samples[-1]]
     for item in reversed(samples[:-1]):
-        if kept[0].timestamp - item.timestamp > _MAX_CONTIGUOUS_GAP_S:
+        gap_s = kept[0].timestamp - item.timestamp
+        if gap_s > _MAX_CONTIGUOUS_GAP_S and not (gap_s <= _MAX_STEADY_GAP_S and _flew_straight_on(item, kept[0])):
             break
         if latest_t - item.timestamp > _RECENT_MODEL_WINDOW_S:
             break
