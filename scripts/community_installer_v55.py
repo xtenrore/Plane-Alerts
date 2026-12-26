@@ -593,6 +593,12 @@ NoNewPrivileges=yes
 OOMScoreAdjust=-600
 OOMPolicy=continue
 MemoryMax=80%
+# The server says every few seconds that it is well. When it hangs completely, it is started again, and after
+# repeated failures with longer and longer pauses.
+WatchdogSec=120
+NotifyAccess=main
+RestartSteps=5
+RestartMaxDelaySec=300
 
 [Install]
 WantedBy=multi-user.target

@@ -21,6 +21,7 @@ from typing import Any
 from anyio import to_thread
 from fastapi import HTTPException, status
 
+from app.blackbox import blackbox
 from app.site_origins import open_to
 
 logger = logging.getLogger(__name__)
@@ -211,6 +212,7 @@ class FrontDoor:
             await self._app(scope, receive, send)
             return
         crowd.watch()
+        blackbox.requests += 1
         if not await self._may_come_in(scope):
             crowd.note()
             await _come_back(scope, send, "Many people are here right now.")
