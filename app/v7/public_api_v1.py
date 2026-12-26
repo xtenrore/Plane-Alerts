@@ -1,8 +1,8 @@
 """Plane Alerts Public No-Auth Developer API (`/api/v1/*`) with Generous Per-IP Rate Limits.
 
 Designed to be exposed at `api.planealerts.xtenrore.com` and `planealerts.xtenrore.com/api/v1`.
-Requires zero account or API key — limits are tracked strictly per client IP with generous
-burst and daily allowances.
+Requires zero account or API key — limits are tracked per client IP with generous burst and daily
+allowances. With a key of an account (``api_access.py``) the limits of that account count instead.
 
 No answer here may tell where a user lives, neither by what it says nor by being there at all. So nothing is read
 that exists because of a user: not the pictures the alert loop takes, not recorded tracks or passes, not weather or
@@ -30,6 +30,7 @@ from app.intelligence.next60_desk import Desk, NotNow
 from app.intelligence.solar_conditions import evaluate_spotting_conditions
 from app.intelligence.trajectory import haversine_km
 from app.storage_pressure import extras_paused
+from app.v7.api_access import api_access, key_in
 from app.v7.rarity import infer_category
 from app.v7.security import client_network
 from app.version import VERSION as APP_VERSION
@@ -127,8 +128,20 @@ class PublicIPRateLimiter:
 public_rate_limiter = PublicIPRateLimiter()
 
 
-def enforce_public_rate_limit(request: Request, response: Response) -> dict[str, Any]:
-    status_info = public_rate_limiter.check_and_consume(client_network(request))
+_HEAVY = ("/api/v1/next60",)
+
+
+async def enforce_public_rate_limit(request: Request, response: Response) -> dict[str, Any]:
+    key = key_in(request.headers.get("authorization", ""))
+    if key is None:
+        status_info = public_rate_limiter.check_and_consume(client_network(request))
+    else:
+        account = await api_access.account_of(key)
+        if account is None:
+            # Guessing keys is counted like any other request without one.
+            public_rate_limiter.check_and_consume(client_network(request))
+            raise HTTPException(status_code=401, detail="This API key does not exist or was deleted.", headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"})
+        status_info = api_access.take(account, heavy=request.url.path in _HEAVY)
     headers = {
         "X-RateLimit-Limit-Minute": str(status_info["limit_minute"]),
         "X-RateLimit-Remaining-Minute": str(status_info["remaining_minute"]),

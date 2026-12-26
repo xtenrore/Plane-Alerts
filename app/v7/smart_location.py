@@ -18,6 +18,7 @@ from app.v7.ai_profile_builder import add_to_profile, as_an_addition, build_ai_p
 from app.v7.db import OneConnection, utc_now_iso, v7_db
 from app.v7.profile_rules import coerce_profile_rules
 from app.v7.live_bridge import invalidate_live_v7_monitor_cache, normalize_profile_filter
+from app.v7.requests_desk import add_request
 from app.v7.security import AuthContext, require_auth, require_auth_csrf
 from app.v7.user_routes import check_room_for_profile
 
@@ -294,22 +295,8 @@ async def create_setting_request(
     payload: SettingRequestCreate,
     ctx: AuthContext = Depends(require_auth_csrf),
 ) -> dict[str, Any]:
-    req_id = str(uuid4())
     now = utc_now_iso()
-    await v7_db.aexecute(
-        """
-        INSERT INTO setting_requests (id, user_id, title, description, context_json, status, created_at)
-        VALUES (?, ?, ?, ?, ?, 'submitted', ?)
-        """,
-        (
-            req_id,
-            ctx.user_id,
-            payload.title.strip(),
-            payload.description.strip(),
-            json.dumps(payload.context or {}, separators=(",", ":")),
-            now,
-        ),
-    )
+    req_id = await add_request(ctx.user_id, "feature", payload.title.strip(), payload.description.strip())
     await _append_setting_request_to_prediction_lab(
         {
             "request_id": req_id,

@@ -27,6 +27,7 @@ from app.database import (
     users_col,
 )
 from app.intelligence.diagnostics_v6 import DEFAULT_DIAGNOSTIC_COLLECTOR_V6
+from app.v7.api_access import api_access
 from app.v7.auth_routes import _issue_verification_code
 from app.v7.db import OneConnection, utc_now_iso, v7_db
 from app.v7.live_bridge import invalidate_live_v7_monitor_cache
@@ -752,6 +753,7 @@ async def admin_update_user(
     for node_id in await v7_db.awrite(save):
         await relay_hub.disconnect_node(node_id, reason="Account suspended")
     invalidate_live_v7_monitor_cache()
+    api_access.forget(user_id)
 
     await v7_db.awrite_audit(
         action="admin_update_user",
@@ -848,6 +850,7 @@ async def admin_delete_user(
     for node_id in await v7_db.awrite(remove):
         await relay_hub.disconnect_node(node_id, reason="Account deleted")
     invalidate_live_v7_monitor_cache()
+    api_access.forget(user_id)
     await v7_db.awrite_audit(
         action="admin_delete_user",
         actor_user_id=ctx.user_id,
