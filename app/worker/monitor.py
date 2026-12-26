@@ -32,6 +32,7 @@ from app.intelligence.lifecycle import (
 from app.intelligence.celestial import positions as celestial_positions
 from app.intelligence.elevation_v51 import resolve_observer_elevation
 from app.intelligence.environment import detect_crossing, estimate_atmosphere, estimate_contrail, interpolate_flight_level
+from app.intelligence.prediction_v46 import on_the_ground
 from app.intelligence.route_history import route_history_service
 from app.intelligence.route_oracle_client_v68 import route_oracle_client
 from app.route_oracle.models import LiveSampleInput, RouteOracleQuery
@@ -649,6 +650,8 @@ async def _match_aircraft(user: dict, watch: _Watch, ac, results_by_provider: di
             if max_alt_ft is not None and alt_ft > float(max_alt_ft):
                 return 0
     hist = _history.get(ac.icao24)
+    if not active and on_the_ground(hist, observer_altitude_m=observer_altitude_m):
+        return 0
     try:
         with phase("prediction"):
             pred = predict_trajectory(

@@ -345,6 +345,29 @@ def _ground_evidence(
     return implied_kts <= 65.0
 
 
+_FASTEST_ON_THE_GROUND_KT = 200.0  # no aircraft rolls faster, so the report must be wrong
+_TAXI_KT = 45.0
+_NEAR_THE_GROUND_M = 150.0
+
+
+def on_the_ground(samples: list[t.HistorySample], *, observer_altitude_m: float | None = None) -> bool:
+    """Whether an aircraft is parked, taxiing or rolling on a runway, so that nobody should be told that it is coming.
+
+    Its own report counts from the first moment, also at take-off speed: it is announced once it is in the air. Without
+    one, something slow and low is looked at three times before it is taken for a helicopter.
+    """
+    if not samples:
+        return False
+    latest = samples[-1]
+    speed = float(latest.speed_kts) if latest.speed_kts is not None else None
+    if latest.on_ground is True:
+        return speed is None or speed <= _FASTEST_ON_THE_GROUND_KT
+    if speed is None or speed > _TAXI_KT:
+        return False
+    low = latest.altitude_m is None or float(latest.altitude_m) - float(observer_altitude_m or 0.0) <= _NEAR_THE_GROUND_M
+    return low and (len(samples) < 3 or _ground_evidence(samples, observer_altitude_m=observer_altitude_m))
+
+
 def _confidence_evidence(
     motion: SharedMotionProjection,
     prediction: t.TrajectoryPrediction,

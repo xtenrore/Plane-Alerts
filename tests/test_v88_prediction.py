@@ -622,3 +622,68 @@ async def test_prediction_6_lowest_angle_does_not_hold_back_a_pass_overhead(matc
 
     await monitor._match_user_aircraft(user, [_plane(live[-1])], {})
     assert matcher.alerts, "it will pass at about 85 degrees, but nothing is sent until it is nearly there"
+
+
+# ── living next to an airport ────────────────────────────────────────────────
+
+
+async def _roll(monkeypatch, runway, home, speeds, *, reported, elevation_m, airborne_from=None):
+    """An aircraft moving along a runway, five seconds between two reports. In the air it climbs with 10 m/s."""
+    threshold, course = runway
+    began, gone_km, height = time.time() - 100.0, 0.0, elevation_m
+    for i, speed in enumerate(speeds):
+        at = began + 5.0 * i
+        monkeypatch.setattr(time, "time", lambda at=at: at)
+        flying = airborne_from is not None and i >= airborne_from
+        height += 50.0 if flying else 0.0
+        on_ground = False if flying else reported
+        sample = HistorySample(
+            at, *project_point(*threshold, gone_km, course), altitude_m=None if on_ground else height, speed_kts=float(speed),
+            heading_deg=course, vertical_rate_mps=10.0 if flying else 0.0, on_ground=on_ground,
+        )
+        plane = _plane(sample)
+        plane.on_ground, plane.timestamp = on_ground, at
+        monitor._history.add(plane.icao24, sample)
+        await monitor._match_user_aircraft(_user(home, 8.0, height_m=elevation_m), [plane], {})
+        gone_km += speed * 0.000514444 * 5.0
+
+
+def airport_height(ident: str) -> float:
+    with sqlite3.connect(f"file:{AIRPORTS}?mode=ro&immutable=1", uri=True) as conn:
+        return float(conn.execute("SELECT elevation_m FROM airports WHERE ident = ?", (ident,)).fetchone()[0] or 0.0)
+
+
+_NEXT_TO_THE_RUNWAY = [("EHAM", "27"), ("KDEN", "16R"), ("LEMD", "32L"), ("RJTT", "34L")]
+
+
+@pytest.mark.parametrize("airport,runway", _NEXT_TO_THE_RUNWAY)
+@pytest.mark.parametrize("reported", [True, None])
+@pytest.mark.parametrize("home_km", [1.0, 4.0])
+@pytest.mark.parametrize("speeds", [[0] * 8, [12] * 10, [25] * 12, [40] * 10, [30, 30]])
+async def test_parked_and_taxiing_aircraft_are_not_announced(matcher, monkeypatch, airport, runway, reported, home_km, speeds):
+    where = _runway(airport, runway)
+    home = project_point(*where[0], home_km, where[1])
+    await _roll(monkeypatch, where, home, speeds, reported=reported, elevation_m=airport_height(airport))
+    assert not matcher.alerts
+
+
+@pytest.mark.parametrize("airport,runway", _NEXT_TO_THE_RUNWAY)
+async def test_rolling_on_the_runway_is_not_announced_but_the_flight_after_it_is(matcher, monkeypatch, airport, runway):
+    where, height = _runway(airport, runway), airport_height(airport)
+    home = project_point(*where[0], 6.5, where[1])
+    await _roll(monkeypatch, where, home, [135, 125, 105, 80, 60, 45, 30, 20], reported=True, elevation_m=height)
+    assert not matcher.alerts, "landing roll"
+    monkeypatch.setattr(monitor, "_history", TrajectoryHistoryStore(max_age_s=120, max_samples=64))
+    take_off = [20, 50, 85, 115, 145]
+    await _roll(monkeypatch, where, home, take_off, reported=True, elevation_m=height)
+    assert not matcher.alerts, "take-off roll"
+    monkeypatch.setattr(monitor, "_history", TrajectoryHistoryStore(max_age_s=120, max_samples=64))
+    await _roll(monkeypatch, where, home, [*take_off, 155, 165, 170], reported=True, elevation_m=height, airborne_from=5)
+    assert matcher.alerts, "it is in the air and comes over"
+
+
+async def test_a_wrong_ground_report_does_not_hide_an_aircraft_in_flight(matcher, monkeypatch):
+    where = _runway("EHAM", "27")
+    home = project_point(*where[0], 7.0, where[1])
+    await _roll(monkeypatch, where, home, [260] * 5, reported=True, elevation_m=0.0)
+    assert matcher.alerts
