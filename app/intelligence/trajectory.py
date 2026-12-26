@@ -135,7 +135,7 @@ class TrajectoryPrediction:
     altitude_uncertainty_m: float | None = None
     altitude_relevance_applied: bool = False
     altitude_relevance_reason: str = ""
-    v46_diagnostics: dict | None = None
+    v46_diagnostics: object | None = None  # read it with prediction_v46.diagnostics_for
 
 
 class TrajectoryHistoryStore:

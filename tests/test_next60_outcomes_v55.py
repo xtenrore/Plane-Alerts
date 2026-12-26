@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from app.next60_outcomes_v55 import resolve_next60_outcomes
+from app.operational_volume_v561 import _append_route_sample_sync
 from app.prediction_lab_files_v55 import write_evidence
 
 
@@ -38,11 +39,10 @@ class _Collection:
 
 
 class _DB:
-    def __init__(self, *, route):
+    def __init__(self):
         self.collections = {
             "users": _Collection([{"user_id": 1, "setup_complete": True}]),
             "locations": _Collection([{"user_id": 1, "latitude": 0.0, "longitude": 0.0, "radius_km": 5.0}]),
-            "flight_route_samples": _Collection(one=route),
         }
 
     def __getitem__(self, name):
@@ -79,7 +79,8 @@ def _raw_docs(root: Path) -> list[dict]:
 
 
 @pytest.mark.asyncio
-async def test_next60_outcome_resolver_records_observed_positive_without_private_location(tmp_path):
+async def test_next60_outcome_resolver_records_observed_positive_without_private_location(tmp_path, monkeypatch):
+    monkeypatch.setenv("PREDICTION_LAB_ROOT", str(tmp_path))
     now = datetime(2026, 9, 24, 12, 0, tzinfo=timezone.utc)
     expected = _expectation(tmp_path, now)
     predicted = expected["predicted_cpa_at"]
@@ -88,11 +89,9 @@ async def test_next60_outcome_resolver_records_observed_positive_without_private
         {"t": predicted.timestamp(), "lat": 0.01, "lon": 0.0},
         {"t": (predicted + timedelta(seconds=20)).timestamp(), "lat": 0.05, "lon": 0.0},
     ]
-    result = await resolve_next60_outcomes(
-        _DB(route={"points": points, "aircraft_type": "A320"}),
-        now=now,
-        root=tmp_path,
-    )
+    for point in points:
+        _append_route_sample_sync("TEST123", f"{predicted:%Y-%m-%d}", point, captured_at=point["t"], aircraft_type="A320")
+    result = await resolve_next60_outcomes(_DB(), now=now, root=tmp_path)
     assert result == {"examined": 1, "resolved": 1, "scoreable": 1, "inconclusive": 0}
     outcome = next(doc for doc in _raw_docs(tmp_path) if doc.get("kind") == "next60_outcome")
     assert outcome["scoreable"] is True
@@ -105,7 +104,8 @@ async def test_next60_outcome_resolver_records_observed_positive_without_private
 
 
 @pytest.mark.asyncio
-async def test_next60_missing_adsb_coverage_is_inconclusive_not_miss(tmp_path):
+async def test_next60_missing_adsb_coverage_is_inconclusive_not_miss(tmp_path, monkeypatch):
+    monkeypatch.setenv("PREDICTION_LAB_ROOT", str(tmp_path))
     now = datetime(2026, 9, 24, 12, 40, tzinfo=timezone.utc)
     predicted = now - timedelta(seconds=3600)
     write_evidence(
@@ -124,7 +124,7 @@ async def test_next60_missing_adsb_coverage_is_inconclusive_not_miss(tmp_path):
         },
         root=tmp_path,
     )
-    result = await resolve_next60_outcomes(_DB(route=None), now=now, root=tmp_path)
+    result = await resolve_next60_outcomes(_DB(), now=now, root=tmp_path)
     assert result == {"examined": 1, "resolved": 1, "scoreable": 0, "inconclusive": 1}
     outcome = next(doc for doc in _raw_docs(tmp_path) if doc.get("kind") == "next60_outcome")
     assert outcome["scoreable"] is False

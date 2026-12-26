@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 import json
 from pathlib import Path
 
@@ -125,13 +124,3 @@ def test_volume_inventory_reports_runtime_and_archive_sizes(tmp_path: Path):
     assert inventory["categories"]["runtime"]["bytes"] >= 100
     assert inventory["categories"]["archive"]["bytes"] >= 200
     assert any(item["path"].endswith("part.ndjson") for item in inventory["largest_files"])
-
-
-def test_sentinel_runs_critical_recovery_before_initial_delay_and_rechecks_frequently():
-    import app.sentinel_network as sentinel
-
-    source = inspect.getsource(sentinel.run_sentinel_network)
-    assert source.index("await _recover_volume_startup()") < source.index("await asyncio.sleep(12.0)")
-    assert sentinel.VOLUME_HEADROOM_CHECK_S <= 300.0
-    assert "recover_critical_headroom" in inspect.getsource(sentinel._recover_volume_startup)
-    assert "prune_acknowledged_evidence" in inspect.getsource(sentinel._maintain_volume_headroom)

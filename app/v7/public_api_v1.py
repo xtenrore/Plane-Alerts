@@ -3,6 +3,11 @@
 Designed to be exposed at `api.planealerts.xtenrore.com` and `planealerts.xtenrore.com/api/v1`.
 Requires zero account or API key — limits are tracked strictly per client IP with generous
 burst and daily allowances.
+
+No answer here may tell where a user lives, neither by what it says nor by being there at all. So nothing is read
+that exists because of a user: not the pictures the alert loop takes, not recorded tracks or passes, not weather or
+airframes that were looked up for somebody. What is asked for here is looked up for the asker, once for everybody
+who asks the same, and kept apart from the rest.
 """
 from __future__ import annotations
 
@@ -13,17 +18,20 @@ from datetime import datetime, timezone
 import logging
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from app.aircraft.airframe_age import get_cached_airframe, resolve_aircraft_age_years
-from app.intelligence.solar_conditions import cached_cloud_cover_pct, evaluate_spotting_conditions
+from app.aircraft.airframe_age import parse_built_year, resolve_aircraft_age_years
+from app.aircraft.providers import DailyAllowance, get_http_client
+from app.intelligence.next60_desk import Desk, NotNow
+from app.intelligence.solar_conditions import evaluate_spotting_conditions
 from app.intelligence.trajectory import haversine_km
-from app.v7.db import v7_db
+from app.storage_pressure import extras_paused
 from app.v7.rarity import infer_category
-from app.v7.security import client_ip
+from app.v7.security import client_network
 from app.version import VERSION as APP_VERSION
 
 logger = logging.getLogger(__name__)
@@ -120,8 +128,7 @@ public_rate_limiter = PublicIPRateLimiter()
 
 
 def enforce_public_rate_limit(request: Request, response: Response) -> dict[str, Any]:
-    ip = client_ip(request)
-    status_info = public_rate_limiter.check_and_consume(ip)
+    status_info = public_rate_limiter.check_and_consume(client_network(request))
     headers = {
         "X-RateLimit-Limit-Minute": str(status_info["limit_minute"]),
         "X-RateLimit-Remaining-Minute": str(status_info["remaining_minute"]),
@@ -147,6 +154,13 @@ def enforce_public_rate_limit(request: Request, response: Response) -> dict[str,
             headers=headers,
         )
     return status_info
+
+
+def _for_everybody(response: Response, seconds: int) -> None:
+    """Caches on the way may keep this answer for a moment, so what is meant for one caller only stays out of it."""
+    for name in [name for name in response.headers if name.lower().startswith("x-ratelimit-")]:
+        del response.headers[name]
+    response.headers["Cache-Control"] = f"public, max-age={seconds}"
 
 
 @router.get("/health")
@@ -180,10 +194,33 @@ async def public_api_limits(
     }
 
 
-@router.get("/stats")
-async def public_api_stats(
-    _rl: dict[str, Any] = Depends(enforce_public_rate_limit),
-) -> dict[str, Any]:
+# The totals grow with every alert somebody gets. Counted once an hour, they do not give away when that was.
+_totals = Desk("public-totals", at_once=1, in_line=1, fresh_s=3600.0, usable_s=86400.0, kept=1)
+_forecasts = Desk("public-next60", at_once=1, in_line=6, fresh_s=30.0, usable_s=90.0)
+_airframes = Desk("public-airframes", at_once=2, in_line=10, fresh_s=86400.0, usable_s=7 * 86400.0, kept=4096)
+_routes = Desk("public-routes", at_once=2, in_line=4, fresh_s=900.0, usable_s=86400.0, kept=4096)
+_airframe_allowance, _route_allowance = DailyAllowance(2000), DailyAllowance(2000)
+
+
+async def _ask_register(url: str, allowance: DailyAllowance) -> dict[str, Any]:
+    """The answer of a free public register, or an empty one when it does not know. ``NotNow`` when it does not answer."""
+    wait_s = allowance.wait_s()
+    if wait_s > 0.0:
+        raise NotNow("Too many of these have been looked up.", wait_s)
+    allowance.left -= 1.0
+    try:
+        answer = await (await get_http_client()).get(url, timeout=4.0)
+        if answer.status_code == 404:
+            return {}
+        answer.raise_for_status()
+        found = answer.json()
+    except Exception as exc:
+        logger.warning("public_register_failed host=%s error=%s", url.split("/")[2], type(exc).__name__)
+        raise NotNow("The public register does not answer.", 30.0) from None
+    return found if isinstance(found, dict) else {}
+
+
+async def _count_totals() -> dict[str, Any]:
     from app.v7.node_routes import public_local_hosters_leaderboard
 
     lb = await public_local_hosters_leaderboard(sort="score", limit=10)
@@ -195,14 +232,26 @@ async def public_api_stats(
     }
 
 
+@router.get("/stats")
+async def public_api_stats(
+    response: Response,
+    _rl: dict[str, Any] = Depends(enforce_public_rate_limit),
+) -> dict[str, Any]:
+    totals = await _totals.get("totals", _count_totals)
+    _for_everybody(response, 600)
+    return totals
+
+
 @router.get("/visibility")
 async def public_api_visibility(
+    response: Response,
     lat: float = Query(..., ge=-90.0, le=90.0),
     lon: float = Query(..., ge=-180.0, le=180.0),
     _rl: dict[str, Any] = Depends(enforce_public_rate_limit),
 ) -> dict[str, Any]:
-    cloud = cached_cloud_cover_pct(lat, lon)
-    assessment = evaluate_spotting_conditions(lat, lon, cloud_cover_pct=cloud)
+    # Clouds are only known where a user lives, so they are not mentioned here.
+    assessment = evaluate_spotting_conditions(lat, lon)
+    _for_everybody(response, 60)
     return {
         "latitude": lat,
         "longitude": lon,
@@ -213,211 +262,153 @@ async def public_api_visibility(
 
 @router.get("/overhead")
 async def public_api_overhead(
+    response: Response,
     lat: float = Query(..., ge=-90.0, le=90.0),
     lon: float = Query(..., ge=-180.0, le=180.0),
     radius_km: float = Query(default=25.0, ge=1.0, le=150.0),
     _rl: dict[str, Any] = Depends(enforce_public_rate_limit),
 ) -> dict[str, Any]:
-    rows: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    try:
-        from app.intelligence.next60_engine_v61 import recent_live_aircraft
+    from app.intelligence.next60_public_sky import public_picture
 
-        for acs in (recent_live_aircraft(),):
-            for ac in acs:
-                icao = str(getattr(ac, "icao24", "") or "").strip().upper()
-                if not icao or icao in seen:
-                    continue
-                ac_lat = getattr(ac, "latitude", None)
-                ac_lon = getattr(ac, "longitude", None)
-                if ac_lat is None or ac_lon is None:
-                    continue
-                dist = haversine_km(lat, lon, float(ac_lat), float(ac_lon))
-                if dist > radius_km:
-                    continue
-                seen.add(icao)
-                alt_m = getattr(ac, "altitude", None)
-                alt_ft = int(round(float(alt_m) * 3.28084)) if alt_m is not None else None
-                ac_type = str(getattr(ac, "aircraft_type", "") or "").strip().upper()
-                rows.append(
-                    {
-                        "icao_hex": icao,
-                        "callsign": str(getattr(ac, "callsign", "") or "").strip().upper(),
-                        "aircraft_type": ac_type,
-                        "category": infer_category(ac_type) if ac_type else "Commercial",
-                        "distance_km": round(dist, 2),
-                        "altitude_ft": alt_ft,
-                        "ground_speed_kt": getattr(ac, "ground_speed", None),
-                        "heading_deg": getattr(ac, "heading", None),
-                        "age_years": resolve_aircraft_age_years(ac),
-                    }
-                )
-    except Exception:
-        rows = []
-
-    rows.sort(key=lambda r: r["distance_km"])
+    aircraft = await public_picture(lat, lon, radius_km)
+    near = sorted(((haversine_km(lat, lon, ac.latitude, ac.longitude), ac) for ac in aircraft), key=lambda row: row[0])
+    rows = [_overhead_row(km, ac) for km, ac in near[:50] if km <= radius_km]
+    _for_everybody(response, 10)
     return {
         "latitude": lat,
         "longitude": lon,
         "radius_km": radius_km,
-        "count": len(rows[:50]),
-        "aircraft": rows[:50],
+        "count": len(rows),
+        "aircraft": rows,
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 
 
-_FORECAST_TTL_S = 30.0
-_FORECAST_CACHE_MAX = 256
-_forecasts: dict[tuple[float, float, float], tuple[float, asyncio.Task[list[dict[str, Any]]]]] = {}
-_forecast_slots = asyncio.Semaphore(2)
+def _overhead_row(km: float, ac: Any) -> dict[str, Any]:
+    kind = "" if ac.aircraft_type == "UNKNOWN" else ac.aircraft_type
+    return {
+        "icao_hex": ac.icao24.upper(),
+        "callsign": ac.callsign.strip().upper(),
+        "aircraft_type": kind,
+        "category": infer_category(kind) if kind else "Commercial",
+        "distance_km": round(km, 2),
+        "altitude_ft": int(round(ac.altitude * 3.28084)) if ac.altitude is not None else None,
+        "ground_speed_kt": round(ac.ground_speed, 1) if ac.ground_speed is not None else None,
+        "heading_deg": ac.heading,
+        "age_years": resolve_aircraft_age_years(SimpleNamespace(built_year=ac.built_year)),
+    }
 
 
-async def _compute_forecast(lat: float, lon: float, radius_km: float, now: datetime) -> list[dict[str, Any]]:
-    from app.intelligence.next60_engine_v61 import build_next60_engine_docs_for_location
+async def _forecast(lat: float, lon: float, radius_km: float) -> list[dict[str, Any]]:
+    from app.intelligence import next60_engine_v61 as engine
 
-    async with _forecast_slots:
-        try:
-            return await asyncio.wait_for(
-                build_next60_engine_docs_for_location(
-                    ulat=lat,
-                    ulon=lon,
-                    radius=radius_km,
-                    prefs={"selected_categories": ["All Aircraft"], "custom_aircraft": [], "disabled_types": []},
-                    now=now,
-                ),
-                timeout=20.0,
+    if extras_paused():
+        raise NotNow("The server is busy with alerts.", 60.0)
+    try:
+        async with asyncio.timeout(20.0):
+            return await engine.build_next60_engine_docs_for_location(
+                ulat=lat, ulon=lon, radius=radius_km, prefs=engine.EVERYTHING, now=datetime.now(timezone.utc), public=True
             )
-        except Exception:
-            logger.warning("public_next60_failed", exc_info=True)
-            return []
+    except TimeoutError:
+        raise NotNow("The forecast took too long.", 30.0) from None
 
 
-async def _shared_forecast(lat: float, lon: float, radius_km: float, now: datetime) -> list[dict[str, Any]]:
-    """One forecast per place for 30 seconds, however many callers ask, and two at a time overall."""
-    key = (round(lat, 3), round(lon, 3), round(radius_km, 1))
-    clock = time.monotonic()
-    loop = asyncio.get_running_loop()
-    entry = _forecasts.get(key)
-    if entry is None or entry[0] <= clock or entry[1].get_loop() is not loop:
-        for stale in [k for k, v in _forecasts.items() if v[0] <= clock and v[1].done()]:
-            del _forecasts[stale]
-        if len(_forecasts) >= _FORECAST_CACHE_MAX:
-            raise HTTPException(status_code=503, detail="Too many forecasts are running. Try again shortly.", headers={"Retry-After": "10"})
-        entry = (clock + _FORECAST_TTL_S, loop.create_task(_compute_forecast(lat, lon, radius_km, now)))
-        _forecasts[key] = entry
-    # A caller that hangs up must not cancel the work the others are waiting for.
-    return await asyncio.shield(entry[1])
+async def _shared_forecast(lat: float, lon: float, radius_km: float) -> list[dict[str, Any]]:
+    """One forecast per place, however many callers ask, and only a few places at a time."""
+    place = round(lat, 3), round(lon, 3), round(radius_km, 1)
+    return await _forecasts.get(place, lambda: _forecast(*place))
 
 
 @router.get("/next60")
 async def public_api_next60(
+    response: Response,
     lat: float = Query(..., ge=-90.0, le=90.0),
     lon: float = Query(..., ge=-180.0, le=180.0),
     radius_km: float = Query(default=20.0, ge=2.0, le=100.0),
     _rl: dict[str, Any] = Depends(enforce_public_rate_limit),
 ) -> dict[str, Any]:
+    docs = await _shared_forecast(lat, lon, radius_km)
     now = datetime.now(timezone.utc)
-    docs = await _shared_forecast(lat, lon, radius_km, now)
-
-    rows = []
-    for doc in docs:
-        cpa_at = doc.get("predicted_cpa_at")
-        if not isinstance(cpa_at, datetime):
-            continue
-        cpa_utc = cpa_at.replace(tzinfo=timezone.utc) if cpa_at.tzinfo is None else cpa_at.astimezone(timezone.utc)
-        eta_s = (cpa_utc - now).total_seconds()
-        if eta_s <= 0 or eta_s > 3600:
-            continue
-        rows.append(
-            {
-                "callsign": str(doc.get("callsign") or doc.get("aircraft_icao24") or "").upper(),
-                "icao_hex": str(doc.get("aircraft_icao24") or "").upper(),
-                "aircraft_type": str(doc.get("aircraft_type") or "").upper(),
-                "eta_seconds": int(round(eta_s)),
-                "closest_km": doc.get("predicted_closest_km"),
-                "confidence": doc.get("confidence") or "Low",
-                "source": doc.get("source") or "history",
-                "predicted_cpa_at": cpa_utc.isoformat(),
-            }
-        )
+    rows = [row for doc in docs if 0 < (row := _forecast_row(doc, now))["eta_seconds"] <= 3600]
     rows.sort(key=lambda r: r["eta_seconds"])
+    _for_everybody(response, 20)
     return {
         "latitude": lat,
         "longitude": lon,
         "radius_km": radius_km,
-        "count": len(rows[:30]),
-        "rows": rows[:30],
+        "count": len(rows),
+        "rows": rows,
         "generated_at": now.isoformat(),
+    }
+
+
+def _forecast_row(doc: dict[str, Any], now: datetime) -> dict[str, Any]:
+    passes_at = doc["predicted_cpa_at"].astimezone(timezone.utc)
+    return {
+        "callsign": str(doc.get("callsign") or doc.get("aircraft_icao24") or "").upper(),
+        "icao_hex": str(doc.get("aircraft_icao24") or "").upper(),
+        "aircraft_type": str(doc.get("aircraft_type") or "").upper(),
+        "eta_seconds": int(round((passes_at - now).total_seconds())),
+        "closest_km": doc.get("predicted_closest_km"),
+        "confidence": doc.get("confidence") or "Low",
+        "source": doc.get("source") or "history",
+        "predicted_cpa_at": passes_at.isoformat(),
     }
 
 
 @router.get("/aircraft/{icao_hex}")
 async def public_api_aircraft(
     icao_hex: str,
+    response: Response,
     _rl: dict[str, Any] = Depends(enforce_public_rate_limit),
 ) -> dict[str, Any]:
     clean = icao_hex.strip().upper()
     if len(clean) != 6 or any(ch not in "0123456789ABCDEF" for ch in clean):
         raise HTTPException(status_code=400, detail="icao_hex must be a 6-character hex code.")
-    cached = get_cached_airframe(clean)
-    recent_pass = await v7_db.afetch_one(
-        """
-        SELECT callsign, registration, aircraft_type, operator, category, rarity_score, spotted_at_utc
-        FROM spotted_passes WHERE UPPER(icao_hex) = ? ORDER BY spotted_at_utc DESC LIMIT 1
-        """,
-        (clean,),
-    )
-    ac_type = (cached or {}).get("aircraft_type") or (recent_pass or {}).get("aircraft_type") or ""
-    built_year = (cached or {}).get("built_year")
-    age_years = round(max(0.0, datetime.now(timezone.utc).year - int(built_year)), 1) if built_year else None
+    # Not a word about where or whether a user has seen it: with public tracks at hand that would point to their home.
+    found = await _airframes.get(clean, lambda: _ask_register(f"https://hexdb.io/api/v1/aircraft/{clean.lower()}", _airframe_allowance))
+    kind = str(found.get("ICAOTypeCode") or "").strip().upper()
+    built_year = parse_built_year(found.get("Built")) or parse_built_year(found.get("FirstFlightDate")) or parse_built_year(found.get("Year"))
+    _for_everybody(response, 3600)
     return {
         "icao_hex": clean,
-        "registration": (cached or {}).get("registration") or (recent_pass or {}).get("registration") or "",
-        "aircraft_type": ac_type,
-        "category": infer_category(ac_type) if ac_type else ((recent_pass or {}).get("category") or ""),
-        "operator": (cached or {}).get("operator_icao") or (recent_pass or {}).get("operator") or "",
-        "manufacturer": (cached or {}).get("manufacturer") or "",
+        "registration": str(found.get("Registration") or "").strip().upper(),
+        "aircraft_type": kind,
+        "category": infer_category(kind) if kind else "",
+        "operator": str(found.get("RegisteredOwners") or found.get("OperatorFlagCode") or "").strip(),
+        "manufacturer": str(found.get("Manufacturer") or "").strip(),
         "built_year": built_year,
-        "age_years": age_years,
-        "last_spotted": recent_pass,
+        "age_years": round(max(0.0, datetime.now(timezone.utc).year - built_year), 1) if built_year else None,
     }
 
 
-async def _lookup_route(callsign: str) -> dict[str, Any] | None:
-    """Route of a flight that is in the air near a watched place, or one looked up recently."""
-    from app.intelligence.next60_engine_v61 import recent_live_aircraft
-    from app.intelligence.route_history import route_history_service
+async def _look_up_route(callsign: str) -> dict[str, Any] | None:
+    from app.intelligence.route_guard import _route_from_adsbdb
 
-    live = next(
-        (ac for ac in recent_live_aircraft() if str(getattr(ac, "callsign", "") or "").strip().upper() == callsign), None
-    )
-    info = await route_history_service.resolve_route(live) if live is not None else route_history_service.cached_route(callsign)
-    if info is None or (info.origin is None and info.destination is None):
+    route = _route_from_adsbdb(callsign, await _ask_register(f"https://api.adsbdb.com/v0/callsign/{callsign}", _route_allowance))
+    if route is None or (route.origin is None and route.destination is None):
         return None
     return {
-        "origin": asdict(info.origin) if info.origin else None,
-        "destination": asdict(info.destination) if info.destination else None,
-        "plausible": info.plausible,
+        "origin": asdict(route.origin) if route.origin else None,
+        "destination": asdict(route.destination) if route.destination else None,
     }
 
 
 @router.get("/routes/{callsign}")
 async def public_api_route(
     callsign: str,
+    response: Response,
     _rl: dict[str, Any] = Depends(enforce_public_rate_limit),
 ) -> dict[str, Any]:
-    clean = callsign.strip().upper()[:16]
-    if not clean:
-        raise HTTPException(status_code=400, detail="Callsign is required.")
-    route_info: dict[str, Any] | None = None
-    try:
-        route_info = await asyncio.wait_for(_lookup_route(clean), timeout=6.0)
-    except Exception:
-        logger.warning("public_route_lookup_failed callsign=%s", clean, exc_info=True)
+    clean = callsign.strip().upper()
+    if not clean.isascii() or not clean.isalnum() or not 3 <= len(clean) <= 8:
+        raise HTTPException(status_code=400, detail="callsign must have 3 to 8 letters and digits.")
+    route = await _routes.get(clean, lambda: _look_up_route(clean))
+    _for_everybody(response, 900)
     return {
         "callsign": clean,
-        "found": bool(route_info),
-        "route": route_info,
+        "found": route is not None,
+        "route": route,
     }
 
 
@@ -450,12 +441,12 @@ _API_DOCS_HTML = """<!doctype html>
     <div class="grid">
       <div class="card"><div class="ep">GET /api/v1/health</div><p class="desc">Service status, active version, and rate-limit policy.</p></div>
       <div class="card"><div class="ep">GET /api/v1/limits</div><p class="desc">Inspect your IP's live remaining per-minute and daily quota.</p></div>
-      <div class="card"><div class="ep">GET /api/v1/stats</div><p class="desc">Live community + server spotting totals and rare catch counts.</p></div>
-      <div class="card"><div class="ep">GET /api/v1/overhead?lat=0&amp;lon=0&amp;radius_km=25</div><p class="desc">Real-time cached aircraft overhead with distance, altitude, category, and age.</p></div>
-      <div class="card"><div class="ep">GET /api/v1/next60?lat=0&amp;lon=0&amp;radius_km=20</div><p class="desc">Live + corridor Next 60 minute pass forecast for any coordinates.</p></div>
-      <div class="card"><div class="ep">GET /api/v1/aircraft/{icao_hex}</div><p class="desc">Airframe type, operator, manufacture year, age, and latest spotted pass.</p></div>
-      <div class="card"><div class="ep">GET /api/v1/visibility?lat=0&amp;lon=0</div><p class="desc">Deterministic NOAA solar elevation (daylight/twilight/night) + cloud cover assessment.</p></div>
-      <div class="card"><div class="ep">GET /api/v1/routes/{callsign}</div><p class="desc">Historical flight route lookup via the Route History Oracle.</p></div>
+      <div class="card"><div class="ep">GET /api/v1/stats</div><p class="desc">Community and server spotting totals, counted once an hour.</p></div>
+      <div class="card"><div class="ep">GET /api/v1/overhead?lat=0&amp;lon=0&amp;radius_km=25</div><p class="desc">Aircraft around any point right now, with distance, altitude, category and age.</p></div>
+      <div class="card"><div class="ep">GET /api/v1/next60?lat=0&amp;lon=0&amp;radius_km=20</div><p class="desc">Aircraft expected to pass any point within the next 60 minutes.</p></div>
+      <div class="card"><div class="ep">GET /api/v1/aircraft/{icao_hex}</div><p class="desc">Airframe type, operator, manufacturer and age from the public register.</p></div>
+      <div class="card"><div class="ep">GET /api/v1/visibility?lat=0&amp;lon=0</div><p class="desc">Sun height and light (daylight, twilight or night) at any point.</p></div>
+      <div class="card"><div class="ep">GET /api/v1/routes/{callsign}</div><p class="desc">Where a flight comes from and where it goes.</p></div>
     </div>
   </div>
 </body>

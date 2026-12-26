@@ -18,9 +18,12 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 
+from app.aircraft.models import NormalizedAircraft
 from app.bot import next60 as bot_next60
+from app.intelligence import next60_desk
 from app.intelligence import next60_engine_v61 as engine
 from app.intelligence import route_oracle_client_v68 as archive
+from app.intelligence.next60_passes import Pass, PassRecorder, save_passes, spot_key
 from app.intelligence.route_history import AirportInfo, FlightRouteInfo
 from app.intelligence.route_oracle_fallback_v68 import LocalRegionalRouteFallback
 from app.intelligence.trajectory import HistorySample, haversine_km
@@ -31,6 +34,7 @@ from app.route_oracle.models import FlightLeg, Next60CorridorCadence, RouteOracl
 from app.route_oracle.oracle_engine import RouteOracleEngine
 from app.v7 import auth_routes, live_bridge, public_api_v1, user_routes
 from app.v7.db import utc_now_iso, v7_db
+from app.v7.security import auth_rate_limiter
 
 ALL = {"selected_categories": ["All Aircraft"], "custom_aircraft": [], "disabled_types": []}
 HOME = (51.5007, -0.1246)
@@ -43,13 +47,12 @@ HOME = (51.5007, -0.1246)
 def lab(tmp_path, monkeypatch):
     """An empty pass store, empty caches and no live traffic for every test."""
     monkeypatch.setenv("PREDICTION_LAB_ROOT", str(tmp_path / "lab"))
-    engine._adsb_cache.clear()
-    public_api_v1._forecasts.clear()
+    for memory in (engine._adsb_cache, engine._members, engine._places, engine._ways_on, public_api_v1._forecasts, auth_rate_limiter):
+        memory.clear()
     public_api_v1.public_rate_limiter.reset()
-    monkeypatch.setattr(public_api_v1, "_forecast_slots", asyncio.Semaphore(2))
     yield tmp_path / "lab"
-    engine._adsb_cache.clear()
-    public_api_v1._forecasts.clear()
+    for memory in (engine._adsb_cache, engine._members, engine._places, public_api_v1._forecasts):
+        memory.clear()
     public_api_v1.public_rate_limiter.reset()
 
 
@@ -106,14 +109,10 @@ def _plane(icao: str, callsign: str, **over) -> SimpleNamespace:
     return SimpleNamespace(**{**base, **over})
 
 
-def _passes(callsign: str, moments, place=HOME, *, kind: str = "A320", km: float = 1.0) -> None:
-    """Store earlier passes of one flight ``km`` north of a place, as the alert loop does."""
-    lat, lon = destination_point(*place, 0.0, km)
-    for at in moments:
-        engine.record_observed_pass_sync(
-            callsign=callsign, observer_lat=place[0], observer_lon=place[1], pass_lat=lat, pass_lon=lon, closest_km=km,
-            observed_at=at.timestamp(), aircraft_type=kind,
-        )
+def _passes(callsign: str, moments, place=HOME, *, kind: str = "A320", km: float = 1.0, bearing: float = 0.0, **more) -> None:
+    """Store earlier passes of one flight ``km`` away from a place, as the alert loop does."""
+    lat, lon = destination_point(*place, bearing, km)
+    save_passes((spot_key(*place), Pass(callsign, at.timestamp(), km, lat, lon, aircraft_type=kind, **more)) for at in moments)
 
 
 def _archive_client(handler, tmp_path, **fallback) -> archive.RouteOracleClient:
@@ -257,7 +256,7 @@ def test_next60_13_an_old_sighting_is_not_mixed_with_todays_aircraft_of_the_same
         "icao_hex": "4BB0E6", "callsign": "THY354", "registration": "TC-LGA", "aircraft_type": "A359", "cpa_km": 2.3, "min_alt_ft": 10500,
     }).json()["pass"]
     other = _plane("4ba9f1", "THY354", aircraft_type="B38M", registration="TC-LCA", altitude=11000.0, ground_speed=455.0)
-    engine._adsb_cache[(41.0, 29.0)] = (time.monotonic() + 45.0, [other])
+    engine._adsb_cache[(51.5, 0.0)] = (time.monotonic() + 45.0, [other])  # it flies where the user lives
     plane = site.get("/api/v7/me/plane-info", params={"pass_id": seen["id"]}).json()["plane"]
     told = {k: plane[k] for k in ("icao_hex", "aircraft_type", "registration", "is_live", "altitude_ft", "ground_speed_kt")}
     assert told == {
@@ -299,15 +298,8 @@ async def test_next60_3_a_forecast_at_a_busy_place_does_not_freeze_the_server(sk
         for day in range(0, 29):
             at = now.replace(hour=0) - timedelta(days=day) + timedelta(seconds=usual + rng.gauss(0, 400))
             if at < now and rng.random() < 0.75:
-                rows.append((
-                    f"BAW{flight}", at.date().isoformat(), engine._region_cell(*HOME), at.timestamp(),
-                    at.hour * 3600 + at.minute * 60 + at.second, at.weekday(), "summer", "CALM", 3.0, HOME[0] + 0.02, HOME[1],
-                    90.0, 900.0, "A320", "", "",
-                ))
-    conn = engine._connect_pass_db()
-    conn.executemany("INSERT OR REPLACE INTO next60_passes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
-    conn.commit()
-    conn.close()
+                rows.append((spot_key(*HOME), Pass(f"BAW{flight}", at.timestamp(), 3.0, HOME[0] + 0.02, HOME[1], 90.0, 900.0, "A320")))
+    save_passes(rows)
     docs: list = []
 
     async def _forecast() -> None:
@@ -322,15 +314,13 @@ async def test_next60_6_neighbours_do_not_overwrite_each_others_passes(sky):
     """Two users 11 km apart. One flight passes both of them every day, less than 2 km from each."""
     south, north = (41.00, 29.00), (41.10, 29.00)
     now = datetime(2026, 6, 17, 13, 30, tzinfo=timezone.utc)
-    for day in range(1, 11):
-        for step in range(-16, 28):  # flying north at 250 m/s, one position every 5 s
+    recorder = PassRecorder()
+    for day in range(10, 0, -1):
+        for step in range(-16, 60):  # flying north at 250 m/s, one picture every 5 s
             lat, lon = destination_point(41.00, 29.005, 0.0, 1.25 * step)
-            for home in (south, north):
-                engine.record_observed_pass_sync(
-                    callsign="THY7AB", observer_lat=home[0], observer_lon=home[1], pass_lat=lat, pass_lon=lon,
-                    closest_km=haversine_km(*home, lat, lon), aircraft_type="A321",
-                    observed_at=(now + timedelta(minutes=30, seconds=5 * step) - timedelta(days=day)).timestamp(),
-                )
+            at = (now + timedelta(minutes=30, seconds=5 * step) - timedelta(days=day)).timestamp()
+            plane = _plane("4bb001", "THY7AB", aircraft_type="A321", latitude=lat, longitude=lon, heading=0.0, ground_speed=486.0, timestamp=at)
+            recorder.observe([(*south, 10.0), (*north, 10.0)], [plane], at)
     listed = {}
     for name, home in (("south", south), ("north", north)):
         docs = await engine.build_next60_engine_docs_for_location(ulat=home[0], ulon=home[1], radius=10.0, prefs=ALL, now=now)
@@ -516,10 +506,12 @@ async def test_next60_17_a_slow_archive_does_not_hold_up_the_alert_round(tmp_pat
     started = time.monotonic()
     for user in (1, 2):
         await alert_round._match_user_aircraft(
-            {"user_id": user, "location": {"latitude": HOME[0], "longitude": HOME[1], "radius_km": 15.0}, "preferences": ALL, "admin_control": {}},
+            {"user_id": user, "location": {"latitude": HOME[0] + 0.01 * user, "longitude": HOME[1], "radius_km": 15.0}, "preferences": ALL,
+             "admin_control": {}},
             aircraft, {},
         )
     spent = time.monotonic() - started
+    await asyncio.sleep(0.05)
     assert len(asked) == 6
     assert spent < 0.75, f"2 users with 3 approaching aircraft waited {spent:.1f} s for the archive"
 
@@ -548,9 +540,9 @@ async def test_next60_19_archive_requests_share_one_connection(tmp_path, monkeyp
 
 
 async def test_next60_11_a_public_forecast_that_waits_is_not_started_again(monkeypatch):
-    """Two forecasts run at a time. One that waits longer than 30 s for its turn is queued again by the next caller."""
+    """A few forecasts run at a time. One that waited longer than 30 s for its turn was queued again by the next caller."""
     clock = SimpleNamespace(now=1000.0)
-    monkeypatch.setattr(public_api_v1, "time", SimpleNamespace(monotonic=lambda: clock.now, time=time.time))
+    monkeypatch.setattr(next60_desk, "time", SimpleNamespace(monotonic=lambda: clock.now))
     free, computed = asyncio.Event(), []
 
     async def _forecast(*, ulat, **_k):
@@ -559,8 +551,7 @@ async def test_next60_11_a_public_forecast_that_waits_is_not_started_again(monke
         return []
 
     monkeypatch.setattr(engine, "build_next60_engine_docs_for_location", _forecast)
-    now = datetime.now(timezone.utc)
-    ask = lambda lat: asyncio.create_task(public_api_v1._shared_forecast(lat, 0.0, 20.0, now))  # noqa: E731
+    ask = lambda lat: asyncio.create_task(public_api_v1._shared_forecast(lat, 0.0, 20.0))  # noqa: E731
     callers = [ask(1.0), ask(2.0), ask(3.0)]
     await asyncio.sleep(0.01)
     for _ in range(3):
@@ -577,16 +568,32 @@ def test_next60_20_public_answers_do_not_give_away_where_a_user_lives(monkeypatc
     home = (51.4321, -0.3217)
     rng = random.Random(7)
     traffic = {
-        f"{n:06x}": _plane(f"{n:06x}", f"T{n}", latitude=home[0] + rng.uniform(-4, 4), longitude=home[1] + rng.uniform(-6, 6))
+        f"{n:06x}": NormalizedAircraft(
+            icao24=f"{n:06x}", callsign=f"T{n}", latitude=home[0] + rng.uniform(-4, 4), longitude=home[1] + rng.uniform(-6, 6),
+            altitude=3000.0, velocity=128.0, heading=0.0, timestamp=time.time(), source="adsb.fi",
+        )
         for n in range(1500)
     }
 
     class _Source:
-        async def query_providers(self, *, latitude, longitude, radius_nm, provider_names=None):
-            near = [a for a in traffic.values() if haversine_km(latitude, longitude, a.latitude, a.longitude) <= radius_nm * 1.852]
-            return near, {}
+        async def take_turn(self, *_a):
+            return True
 
-    monkeypatch.setattr("app.worker.monitor.get_provider_manager", lambda: _Source())
+        async def get_aircraft_in_area(self, latitude, longitude, radius_nm):
+            return [a for a in traffic.values() if haversine_km(latitude, longitude, a.latitude, a.longitude) <= radius_nm * 1.852]
+
+    class _Manager:
+        adsb_fi, shared_picture = _Source(), None
+
+        async def answer(self, _source, question):
+            return await question
+
+        async def query_providers(self, *, latitude, longitude, radius_nm, priority):
+            near = await self.adsb_fi.get_aircraft_in_area(latitude, longitude, radius_nm)
+            return near, {"adsb.fi": near}
+
+    manager = _Manager()
+    monkeypatch.setattr("app.worker.monitor.get_provider_manager", lambda: manager)
     asyncio.run(engine._regional_live_aircraft(*home, 15.0))  # what opening the page does
 
     # A stranger without an account: 100 questions, 120 a minute are allowed. Where all aircraft are, any public tracker shows.
@@ -601,8 +608,7 @@ def test_next60_20_public_answers_do_not_give_away_where_a_user_lives(monkeypatc
                 for row in answer.json()["aircraft"]:
                     ac = traffic[row["icao_hex"].lower()]
                     shown[ac.icao24] = (ac.latitude, ac.longitude)
-    if not shown:
-        return
+    assert shown, "the answers are empty, so this proves nothing"
     # The middle of a circle is the point whose farthest member is nearest.
     farthest = lambda c: max(haversine_km(*c, *p) for p in shown.values())  # noqa: E731
     middle, step = (51.5, 0.0), 0.5
@@ -621,12 +627,7 @@ async def test_next60_21_a_flight_that_has_landed_is_not_listed_as_departing(sky
     )
     monkeypatch.setattr(engine.route_history_service, "resolve_route", AsyncMock(return_value=route))
     now = datetime(2026, 6, 17, 14, 0, tzinfo=timezone.utc)
-    for day in range(1, 11):
-        lat, lon = destination_point(*HOME, 180.0, 2.5)
-        engine.record_observed_pass_sync(
-            callsign="BAW123", observer_lat=HOME[0], observer_lon=HOME[1], pass_lat=lat, pass_lon=lon, closest_km=2.5,
-            observed_at=(now - timedelta(days=day, minutes=5)).timestamp(), track_deg=268.0, altitude_m=750.0, aircraft_type="A320",
-        )
+    _passes("BAW123", [now - timedelta(days=day, minutes=5) for day in range(1, 11)], km=2.5, bearing=180.0, course=268.0, altitude_m=750.0)
     sky.append(_plane("400abc", "BAW123", latitude=51.4706, longitude=-0.4619, altitude=25.0, ground_speed=12.0, heading=90.0))
     docs = await engine.build_next60_engine_docs_for_location(ulat=HOME[0], ulon=HOME[1], radius=15.0, prefs=ALL, now=now)
     assert [(d["callsign"], d["source_detail"]) for d in docs] == []
@@ -658,22 +659,21 @@ async def test_next60_22_the_forecast_does_not_depend_on_where_midnight_utc_fall
 async def test_next60_23_a_route_lookup_that_takes_longer_is_not_thrown_away(sky, monkeypatch):
     """Next 60 waits 1.2 s for the destination of a departure, then cancels the lookup and starts it again on every refresh."""
     from app.intelligence import route_history
+    from app.intelligence.route_guard import destination_resolver
 
     requests = []
 
     async def _service(request):
         requests.append(request)
         await asyncio.sleep(1.4)
-        return httpx.Response(200, json=[{
-            "callsign": "BAW55", "plausible": True, "airport_codes": "EGLL-EHAM",
-            "_airports": [
-                {"icao": "EGLL", "iata": "LHR", "lat": 51.4706, "lon": -0.4619}, {"icao": "EHAM", "iata": "AMS", "lat": 52.3086, "lon": 4.7639},
-            ],
-        }])
+        airport = lambda icao, iata, lat, lon: {"icao_code": icao, "iata_code": iata, "name": icao, "latitude": lat, "longitude": lon}  # noqa: E731
+        return httpx.Response(200, json={"response": {"flightroute": {
+            "callsign": "BAW55", "origin": airport("EGLL", "LHR", 51.4706, -0.4619), "destination": airport("EHAM", "AMS", 52.3086, 4.7639),
+        }}})
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(_service))
     monkeypatch.setattr(route_history, "get_http_client", AsyncMock(return_value=client))
-    engine.route_history_service._route_cache.clear()
+    destination_resolver.clear()
     sky.append(_plane("400abd", "BAW55", latitude=51.4706, longitude=-0.4619, altitude=25.0, ground_speed=12.0, heading=90.0))
     ask = lambda: engine.build_next60_engine_docs_for_location(  # noqa: E731
         ulat=HOME[0], ulon=HOME[1], radius=15.0, prefs=ALL, now=datetime.now(timezone.utc)
@@ -703,16 +703,10 @@ async def test_next60_25_a_narrow_choice_of_aircraft_does_not_make_a_rare_flight
     Whoever watches only the A380 is told it "passed on 7 of 7 recorded days": the days without it are not counted any more.
     """
     now = datetime(2026, 6, 17, 12, 0, tzinfo=timezone.utc)
-    lat, lon = destination_point(*HOME, 0.0, 1.0)
     for n in range(8):  # ordinary daily flights, the first three of them already seen today
         usual = now + timedelta(minutes=7 * n - 25)
         _passes(f"BAW{n}", [usual - timedelta(days=day) for day in range(0 if n < 3 else 1, 21)])
-    for day in range(2, 21, 3):
-        engine.record_observed_pass_sync(
-            callsign="UAE1", observer_lat=HOME[0], observer_lon=HOME[1], pass_lat=lat, pass_lon=lon, closest_km=1.0,
-            observed_at=(now + timedelta(minutes=30) - timedelta(days=day)).timestamp(), track_deg=180.0, altitude_m=900.0,
-            aircraft_type="A388",
-        )
+    _passes("UAE1", [now + timedelta(minutes=30) - timedelta(days=day) for day in range(2, 21, 3)], kind="A388", course=180.0, altitude_m=900.0)
 
     async def ask(**choice):
         docs = await engine.build_next60_engine_docs_for_location(
@@ -743,7 +737,10 @@ async def test_next60_26_too_many_requests_is_not_an_outage(tmp_path):
     client = _archive_client(_limited, tmp_path, auto_start_ingestor=False)
     for user in range(1, 101):  # one round of the alert loop: 100 users with two approaching aircraft each
         for n in range(2):
-            await client.poll_or_start_evaluation(user_id=user, query=_question(f"40000{n}"))
+            question = _question(f"40000{n}")
+            question.user_lat += 0.01 * user  # neighbours at the very same place would share the answers
+            await client.poll_or_start_evaluation(user_id=user, query=question, inline_wait_s=0.5)
+    assert 100 < asked <= 180, f"{asked} requests in one round, 180 a minute are allowed"
     assert client.circuit_state == "CLOSED", f"given up after {asked} requests"
 
 
@@ -761,7 +758,7 @@ async def test_next60_27_slow_forecasts_do_not_cut_the_alerts_off_from_the_archi
     client = _archive_client(_slow_forecasts, tmp_path, auto_start_ingestor=False)
     for _ in range(3):
         await client.project_next60(user_lat=HOME[0], user_lon=HOME[1], alert_radius_km=15.0, now_utc=time.time(), aircraft_list=[])
-    result = await client.poll_or_start_evaluation(user_id=1, query=_question("400001"))
+    result = await client.poll_or_start_evaluation(user_id=1, query=_question("400001"), inline_wait_s=1.0)
     assert (result.decision.action, result.decision.oracle_source) == ("SUPPRESS_TURN_EXPECTED", "homelab")
 
 
@@ -792,7 +789,8 @@ async def test_next60_29_old_answers_of_the_archive_are_dropped(tmp_path, monkey
     monkeypatch.setattr(archive, "time", SimpleNamespace(monotonic=lambda: clock.now, time=time.time, perf_counter=time.perf_counter))
     client = _archive_client(lambda _r: httpx.Response(200, json={"action": "ALLOW", "callsign": "X"}), tmp_path, auto_start_ingestor=False)
     for n in range(100):
-        await client.poll_or_start_evaluation(user_id=1, query=_question(f"{n:06x}"))
+        answer = await client.poll_or_start_evaluation(user_id=1, query=_question(f"{n:06x}"), inline_wait_s=1.0)
+        assert answer.status == "READY"
         clock.now += 60.0
     assert len(client._cache) <= 10, f"{len(client._cache)} answers kept, one of them less than a minute old"
 

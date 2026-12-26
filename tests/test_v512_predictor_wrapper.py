@@ -244,11 +244,11 @@ def test_v53_shared_base_preserves_complete_wrapper_output(monkeypatch):
 
 def test_v53_production_install_order_keeps_safety_wrappers_above_shared_base():
     worker_init = Path("app/worker/__init__.py").read_text(encoding="utf-8")
-    v35_source = Path("app/worker/v35.py").read_text(encoding="utf-8")
+    round_source = Path("app/worker/v36.py").read_text(encoding="utf-8")
     shared_install = worker_init.index("_trajectory_core.predict_trajectory = _predict_trajectory_v53")
     v43_install = worker_init.index("install_trajectory_hotfix_v43()")
     v44_install = worker_init.index("install_direct_presence_guard_v44()")
     v46_install = worker_init.index("install_prediction_v46()")
     critical_install = worker_init.index("install_critical_timing_guards()")
     assert shared_install < v43_install < v44_install < v46_install < critical_install
-    assert "monitor.predict_trajectory = predict_trajectory_v53" not in v35_source
+    assert "monitor.predict_trajectory = predict_trajectory_v53" not in round_source

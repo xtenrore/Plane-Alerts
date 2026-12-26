@@ -17,6 +17,7 @@ import httpx
 import pytest
 
 from app import operational_volume_v561 as volume
+from app.aircraft.models import NormalizedAircraft
 from app.intelligence import route_oracle_fallback_v68, traffic_flow
 from app.intelligence.environment import detect_crossing
 from app.intelligence.lifecycle import should_cancel_active_alert
@@ -37,9 +38,10 @@ from app.intelligence.trajectory import (
 )
 from app.route_oracle import RouteIndexStore, RouteOracleEngine, RouteOracleQuery, ingestor, segment_readsb_trace
 from app.route_oracle.models import DiscoveredRelease
-from app.worker import monitor, v35, v36
+from app.worker import monitor, v36
+from app.worker.scale_v53 import build_user_spatial_index
 
-AIRPORTS = Path(__file__).resolve().parents[2] / "data/aviation/compiled/global_airports.sqlite3"
+AIRPORTS = Path(__file__).resolve().parents[1] / "data/aviation/compiled/global_airports.sqlite3"
 FT = 3.28084
 
 
@@ -100,6 +102,7 @@ async def _record(way, callsign: str, first: float) -> None:
             callsign=callsign, latitude=lat, longitude=lon, altitude=altitude, heading=heading, aircraft_type="B738"
         )
         await volume.observe_route_volume(recorder, aircraft, now=first + t)
+    volume.tracks.flush()
 
 
 @pytest.fixture()
@@ -169,7 +172,7 @@ def matcher(monkeypatch):
     monkeypatch.setattr(monitor, "get_db", lambda: {"approach_states": states})
     monkeypatch.setattr(monitor, "_history", TrajectoryHistoryStore(max_age_s=120, max_samples=64))
     flow = LiveFlow(RoutePointIndex())
-    for module in (monitor, traffic_flow, v35, v36):
+    for module in (monitor, traffic_flow, v36):
         monkeypatch.setattr(module, "live_flow", flow, raising=False)
     monkeypatch.setattr(monitor.route_history_service, "evaluate", _gate)
     monkeypatch.setattr(monitor.route_oracle_client, "poll_or_start_evaluation", _oracle)
@@ -205,12 +208,8 @@ async def test_prediction_1_running_alert_loop_uses_the_recorded_traffic(matcher
     for sample in live[:-1]:
         monitor._history.add("4ca8e1", sample)
     user = _user(home, 5.0)
-    fresh = v35.PollResult([_plane(live[-1])], {}, True, False, 1, "adsb.lol", 0.0)
-    cached = v35.PollResult(fresh.aircraft, {}, False, True, 0, "adsb.lol", 1.0)
-    polls = iter([fresh])
-
-    async def _poll(*_a, **_k):
-        return next(polls, cached)
+    fields = {k: v for k, v in vars(_plane(live[-1])).items() if k in NormalizedAircraft.model_fields}
+    sky = v36.Sky()
 
     async def _nothing(*_a, **_k):
         return None
@@ -221,20 +220,19 @@ async def test_prediction_1_running_alert_loop_uses_the_recorded_traffic(matcher
     async def _users():
         return [user]
 
-    from app.intelligence import terrain_horizon_v61, upper_air
-
-    monkeypatch.setattr(upper_air, "prefetch_upper_air_cell", lambda *_a: None)
-    monkeypatch.setattr(terrain_horizon_v61, "schedule_horizon_mask_warmup", lambda *_a: None)
-    monkeypatch.setattr(v35, "_schedule_pass_recording", lambda *_a: None)
-    monkeypatch.setattr(v35, "_shared_poller", SimpleNamespace(poll=_poll, prune=lambda _k: None, _snapshots={}))
-    monkeypatch.setattr(monitor.route_history_service, "observe", _nothing)
+    monkeypatch.setattr(v36, "sky", sky)
+    monkeypatch.setattr(v36, "lookout", v36.Lookout(sky))
+    monkeypatch.setattr(v36.lookout, "ensure_running", lambda: None)
+    monkeypatch.setattr(v36, "_people", {})
     monkeypatch.setattr(v36, "_attach_admin_controls", _same)
     monkeypatch.setattr(v36, "_record_v36_metrics", _nothing)
     monkeypatch.setattr(monitor, "_record_worker_heartbeat", _nothing)
     monkeypatch.setattr(monitor, "_get_active_users", _users)
 
     monkeypatch.setattr(monitor.live_flow, "REUSE_S", -1.0)  # the rounds are 5 s apart in reality, here they are not
-    for _ in range(3):  # three rounds of the loop app/main.py runs
+    for age_s in (0.6, 0.3, 0.0):  # three rounds of the loop app/main.py runs, each with a new report
+        report = NormalizedAircraft(**fields, timestamp=now - age_s)
+        sky.take([report], time.time(), build_user_spatial_index([user]))
         v36._last_user_processed_mono.clear()
         await v36.run_monitor_cycle_v36()
         running = [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
@@ -335,11 +333,7 @@ async def test_prediction_7_recorded_tracks_keep_the_aircraft_type(recorded, mon
         callsign="UAE003", latitude=home[0], longitude=home[1], altitude=900.0, heading=270.0, aircraft_type="A388"
     )
     await queue_guard.observe_queued(recorder, aircraft)
-    try:
-        await asyncio.wait_for(recorder._route_guard_v44_observe_queue.join(), timeout=5.0)
-    finally:
-        for worker in recorder._route_guard_v44_observe_workers:
-            worker.cancel()
+    volume.tracks.flush()
     stored = list(RoutePointIndex().nearest(recorded, *home, 5.0, "2000-01-01"))
     assert [hit.callsign for hit in stored] == ["UAE003"], "set-up: the position is stored"
     assert stored[0].aircraft_type == "A388"
@@ -491,12 +485,13 @@ async def test_prediction_9_return_of_the_archive_server_does_not_freeze_everyth
 
     async def ask(user_id: int) -> None:
         query = _archive_query(way, home, callsign="KLM123", first=now - 60.0, now=now, speed_kts=250.0, radius_km=5.0)
-        await client.poll_or_start_evaluation(user_id=user_id, query=query)
+        query.icao24 = f"a0fff{user_id}"  # answers are shared per aircraft
+        await client.poll_or_start_evaluation(user_id=user_id, query=query, inline_wait_s=5.0)
 
     for user_id in range(3):  # three failures in a row: the server counts as away
         await ask(user_id)
     assert client.circuit_state == "OPEN" and archive.status()["ingestor"]["running"], "set-up: the local download runs"
-    client._circuit_open_until = 0.0  # two minutes later
+    client._breakers["/v1/evaluate-route"].open_until = 0.0  # two minutes later
     server.online = True
     longest, last = 0.0, time.monotonic()
 
@@ -523,26 +518,18 @@ async def test_prediction_9_return_of_the_archive_server_does_not_freeze_everyth
 
 async def test_prediction_13_failed_terrain_download_is_not_repeated_at_every_poll(recorded, monkeypatch):
     """The alert loop asks for the terrain around a new user's place at every poll, and the tile service is down."""
+    from app.aircraft import providers
     from app.intelligence import terrain_horizon_v61 as horizon
 
     asked = []
 
-    class _Down:
-        def __init__(self, **_k):
-            pass
+    def _down(request):
+        asked.append(request.url)
+        return httpx.Response(503)
 
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_a):
-            return False
-
-        async def get(self, url, **_k):
-            asked.append(url)
-            return httpx.Response(503)
-
-    monkeypatch.setattr(httpx, "AsyncClient", _Down)
-    monkeypatch.setattr(horizon, "_mem_cache", {})
+    monkeypatch.setattr(providers, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(_down)))
+    for memory in ("_mem_cache", "_failed"):
+        monkeypatch.setattr(horizon, memory, {})
     home, _ = _runway("LTFM", "35L")
     for _ in range(12):  # one minute of polls
         horizon.schedule_horizon_mask_warmup(*home)

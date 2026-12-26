@@ -259,12 +259,30 @@ def _aircraft(icao: str, callsign: str = "THY1"):
 
 
 def test_old_positions_are_not_overhead_now(v7, monkeypatch) -> None:
-    from app.intelligence import next60_engine_v61 as engine
+    """A picture that cannot be renewed is shown for two minutes at most. After that the answer is "not now"."""
+    from app.aircraft.models import NormalizedAircraft
+    from app.intelligence import next60_public_sky as sky
 
-    now, ttl = time.monotonic(), engine.REGIONAL_ADSB_CACHE_TTL_S
-    monkeypatch.setattr(engine, "_adsb_cache", {(1.0, 1.0): (now + ttl, [_aircraft("aaaaaa")]), (2.0, 2.0): (now + ttl - 600, [_aircraft("bbbbbb")])})
-    body = v7.client.get("/api/v1/overhead?lat=41&lon=29&radius_km=20").json()
-    assert [a["icao_hex"] for a in body["aircraft"]] == ["AAAAAA"]
+    plane = NormalizedAircraft(icao24="aaaaaa", callsign="THY1", latitude=41.0, longitude=29.0, altitude=3000.0, aircraft_type="A388")
+
+    async def nobody(_tile):
+        raise sky.NotNow("The flight data source does not answer.", 15.0)
+
+    async def scenario(age_s: float):
+        import httpx
+
+        sky._pictures.clear()
+        sky._pictures._loop = asyncio.get_running_loop()
+        sky._pictures._slots = asyncio.Semaphore(1)
+        sky._pictures._known[sky.tile_of(41.0, 29.0)] = (time.monotonic() - age_s, (time.time() - age_s, [plane]))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=v7.client.app), base_url="http://testserver") as client:
+            return await client.get("/api/v1/overhead?lat=41&lon=29&radius_km=20")
+
+    monkeypatch.setattr(sky, "_ask", nobody)
+    recent, old = asyncio.run(scenario(40.0)), asyncio.run(scenario(130.0))
+    sky._pictures.clear()
+    assert [a["icao_hex"] for a in recent.json()["aircraft"]] == ["AAAAAA"]
+    assert old.status_code == 503 and int(old.headers["Retry-After"]) >= 1
 
 
 def test_public_forecast_is_shared(v7, monkeypatch) -> None:
@@ -277,24 +295,30 @@ def test_public_forecast_is_shared(v7, monkeypatch) -> None:
         calls.append(kwargs)
         return [{"callsign": "THY1", "predicted_cpa_at": datetime.now(timezone.utc) + timedelta(minutes=5), "predicted_closest_km": 2.0}]
 
-    monkeypatch.setattr(public_api_v1, "_forecasts", {})
+    public_api_v1._forecasts.clear()
     monkeypatch.setattr(engine, "build_next60_engine_docs_for_location", build)
     replies = [v7.client.get("/api/v1/next60?lat=41&lon=29&radius_km=20").json() for _ in range(3)]
     assert [r["count"] for r in replies] == [1, 1, 1] and len(calls) == 1
 
 
-def test_route_lookup_finds_a_live_flight(v7, monkeypatch) -> None:
-    from app.intelligence import next60_engine_v61 as engine
-    from app.intelligence.route_history import AirportInfo, FlightRouteInfo, route_history_service
+def test_route_lookup_asks_the_public_register(v7, monkeypatch) -> None:
+    """Not only for flights near a place that somebody watches: that would show where the users are."""
+    from app.v7 import public_api_v1
 
-    async def resolve(ac):
-        return FlightRouteInfo("THY1", "IST-JFK", True, AirportInfo("LTFM", "IST"), AirportInfo("KJFK", "JFK"))
+    airport = {"iata_code": "JFK", "icao_code": "KJFK", "name": "JFK", "latitude": 40.64, "longitude": -73.78}
+    asked = []
 
-    monkeypatch.setattr(route_history_service, "resolve_route", resolve)
-    monkeypatch.setattr(engine, "_adsb_cache", {(1.0, 1.0): (time.monotonic() + 45, [_aircraft("aaaaaa")])})
+    async def register(url, _allowance):
+        asked.append(url)
+        if not url.endswith("/THY1"):
+            return {}
+        return {"response": {"flightroute": {"callsign": "THY1", "origin": {**airport, "iata_code": "IST", "icao_code": "LTFM"}, "destination": airport}}}
+
+    monkeypatch.setattr(public_api_v1, "_ask_register", register)
     body = v7.client.get("/api/v1/routes/thy1").json()
     assert body["found"] and body["route"]["destination"]["iata"] == "JFK"
     assert v7.client.get("/api/v1/routes/NOPE9").json()["found"] is False
+    assert len(asked) == 2
 
 
 def test_route_index_follows_the_database(tmp_path: Path) -> None:
@@ -358,7 +382,7 @@ def test_a_big_database_on_a_big_disk_is_not_low_storage() -> None:
     from app.storage_protocol_v61 import MAX_ROUTE_DB_BYTES, classify_storage_tier
 
     big = MAX_ROUTE_DB_BYTES * 2
-    assert classify_storage_tier(500 * 1024**3, route_db_bytes=big) == "soft_pressure"
+    assert classify_storage_tier(500 * 1024**3, route_db_bytes=big) == "healthy"
     assert classify_storage_tier(200 * 1024**2, route_db_bytes=big) == "low_storage"
     assert classify_storage_tier(None, route_db_bytes=big) == "low_storage"
 
@@ -395,32 +419,33 @@ def test_registration_and_operator_are_read() -> None:
 
 def test_worker_records_passes_for_the_pattern_engine(tmp_path: Path, monkeypatch) -> None:
     from app.intelligence import next60_engine_v61 as engine
-    from app.worker import v35
+    from app.worker import passes
 
     monkeypatch.setenv("PREDICTION_LAB_ROOT", str(tmp_path))
-    region = SimpleNamespace(latitude=41.0, longitude=29.0, users=[{"location": {"latitude": 41.0, "longitude": 29.0}}])
+    region = SimpleNamespace(key="area-1", latitude=41.0, longitude=29.0, users=[{"location": {"latitude": 41.0, "longitude": 29.0}}])
 
     async def scenario() -> None:
-        v35._schedule_pass_recording(region, [_aircraft("aaaaaa"), _aircraft("bbbbbb", "")], time.time())
-        await asyncio.gather(*v35._pass_recording_tasks)
+        now = time.time()
+        for seconds in (0, 60):  # overhead, and a minute later on its way out
+            planes = [_aircraft("aaaaaa"), _aircraft("bbbbbb", "")]
+            for plane in planes:
+                plane.longitude += seconds * 0.0018
+            passes.record_passes(region, planes, now + seconds)
+            await passes._writer
 
     asyncio.run(scenario())
-    rows = sqlite3.connect(engine.pass_db_path()).execute("SELECT callsign, altitude_m FROM next60_passes").fetchall()
-    assert rows == [("THY1", 3000.0)]
+    rows = sqlite3.connect(engine.pass_db_path()).execute("SELECT callsign, altitude_m, km FROM place_passes").fetchall()
+    assert rows == [("THY1", 3000.0, 0.0)]
 
 
-def test_cached_clouds_and_sticky_providers_are_readable(monkeypatch) -> None:
-    from app import sentinel_network
+def test_cached_clouds_are_readable(monkeypatch) -> None:
     from app.intelligence import weather_visibility_v61 as weather
     from app.intelligence.solar_conditions import cached_cloud_cover_pct
-    from app.worker import v35
 
     monkeypatch.setitem(weather._CELL_CACHE, (41.0, 29.0), (time.monotonic() + 60, SimpleNamespace(cloud_cover_total_pct=73.0)))
     assert cached_cloud_cover_pct(41.04, 29.04) == 73.0
     monkeypatch.setitem(weather._CELL_CACHE, (41.0, 29.0), (time.monotonic() - 1, SimpleNamespace(cloud_cover_total_pct=73.0)))
     assert cached_cloud_cover_pct(41.04, 29.04) is None
-    monkeypatch.setattr(v35._shared_poller, "_provider_cursor", {"region": 1}, raising=False)
-    assert len(sentinel_network._live_sticky_public_providers()) == 1
 
 
 def test_root_admin_can_run_the_storage_protocol(monkeypatch) -> None:

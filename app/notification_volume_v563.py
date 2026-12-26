@@ -46,7 +46,7 @@ def notification_history_collection():
 
 
 async def ensure_ready() -> None:
-    global _ready, _ready_lock
+    global _db, _ready, _ready_lock
     if _ready:
         return
     if _ready_lock is None:
@@ -54,6 +54,8 @@ async def ensure_ready() -> None:
     async with _ready_lock:
         if _ready:
             return
+        if _db is None:
+            _db = await asyncio.to_thread(SQLiteDatabase, database_path())
         collection = notification_history_collection()
         await collection.create_index("_id", unique=True, name="notification_id_unique")
         await collection.create_index([("user_id", 1), ("last_event_at", -1)], name="user_last_event")
@@ -185,6 +187,7 @@ async def retire_legacy_mongo() -> dict[str, Any]:
 async def _retirement_runner() -> None:
     delay = 5.0
     while True:
+        await asyncio.sleep(delay)  # the database is not open yet when this is first scheduled
         try:
             await retire_legacy_mongo()
             return
@@ -194,9 +197,8 @@ async def _retirement_runner() -> None:
             logger.warning(
                 "notification_volume_mongo_retirement_failed error=%s retry_in=%.0fs",
                 type(exc).__name__,
-                delay,
+                min(120.0, delay * 2.0),
             )
-            await asyncio.sleep(delay)
             delay = min(120.0, delay * 2.0)
 
 
@@ -216,41 +218,6 @@ def schedule_legacy_retirement() -> None:
 async def initialize() -> None:
     await ensure_ready()
     schedule_legacy_retirement()
-
-
-async def delivery_counts_since(cutoff: datetime) -> dict[str, int]:
-    await ensure_ready()
-    collection = notification_history_collection()
-    rows = [doc async for doc in collection.find({"last_event_at": {"$gte": cutoff}})]
-    first = 0
-    cancelled = 0
-    failed = 0
-    for doc in rows:
-        first_at = doc.get("first_notified_at")
-        if isinstance(first_at, datetime) and first_at >= cutoff:
-            first += 1
-        events = doc.get("events") if isinstance(doc.get("events"), list) else []
-        if any(
-            isinstance(event, dict)
-            and event.get("event_type") == "cancellation_update"
-            and isinstance(event.get("occurred_at"), datetime)
-            and event["occurred_at"] >= cutoff
-            for event in events
-        ):
-            cancelled += 1
-        if any(
-            isinstance(event, dict)
-            and event.get("event_type") == "failed_delivery"
-            and isinstance(event.get("occurred_at"), datetime)
-            and event["occurred_at"] >= cutoff
-            for event in events
-        ):
-            failed += 1
-    return {
-        "notification_records_first_delivered": first,
-        "notification_records_with_cancellation_update": cancelled,
-        "notification_records_with_failed_delivery": failed,
-    }
 
 
 async def close() -> None:

@@ -10,8 +10,9 @@ persistent volume.
 
 This guard has two deliberately narrow responsibilities:
 
-* New evidence always uses the canonical repository envelope schema. If a caller
-  supplies a different internal record schema it is retained as ``source_schema``.
+* New evidence always uses the canonical repository envelope schema (see
+  ``prediction_lab_files_v55._finished``). If a caller supplies a different internal
+  record schema it is retained as ``source_schema``.
 * The authenticated bridge may export the one known historical shadow-evaluation
   schema *as-is*. Hash, path, extension, UTF-8/JSON and credential checks remain
   unchanged, and acknowledgement still deletes only exact repository-verified
@@ -33,16 +34,6 @@ LEGACY_EXPORT_SCHEMAS = frozenset({"plane-alerts-shadow-evaluation-v52"})
 ALLOWED_EXPORT_SCHEMAS = frozenset({_files.SCHEMA_VERSION, *LEGACY_EXPORT_SCHEMAS})
 
 _installed = False
-_original_write_evidence = _files.write_evidence
-
-
-def _write_evidence_with_envelope(doc: dict[str, Any], *, root: Path | None = None) -> Path:
-    normalized = dict(doc)
-    supplied = normalized.get("schema")
-    if supplied and str(supplied) != _files.SCHEMA_VERSION:
-        normalized.setdefault("source_schema", str(supplied))
-    normalized["schema"] = _files.SCHEMA_VERSION
-    return _original_write_evidence(normalized, root=root)
 
 
 def _validate_payload_compat(path: Path) -> bytes:
@@ -91,10 +82,6 @@ def install_prediction_lab_schema_guard() -> None:
     global _installed
     if _installed:
         return
-
-    # append_evidence() resolves write_evidence from its module globals at call time,
-    # so replacing that single symbol also covers all existing imported callers.
-    _files.write_evidence = _write_evidence_with_envelope
 
     # build_batch_zip() and status() resolve these bridge globals at execution time.
     # Bump the handshake so the GitHub workflow cannot mistake the old deployed

@@ -16,12 +16,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from app.aircraft.providers import LAB
 from app.database import connect_db, get_db, system_status_col
 from app.intelligence.route_history import normalize_flight_key
 from app.next60_outcomes_v55 import resolve_next60_outcomes
 from app.prediction_lab_files_v55 import append_evidence, migrate_prediction_lab_mongo, migration_verified, observer_ref, spool_snapshot
-from app.storage_protocol_v61 import enforce_storage_protocol
-from app.volume_headroom_v565 import prune_acknowledged_evidence, recover_critical_headroom
+from app.storage_pressure import extras_paused
 from app.worker import monitor
 from app.worker.geo import haversine
 
@@ -30,11 +30,11 @@ logger = logging.getLogger(__name__)
 POLL_INTERVAL_S = max(20.0, float(os.getenv("SENTINEL_POLL_INTERVAL_SECONDS", "30") or 30.0))
 RADIUS_NM = max(55, min(140, int(os.getenv("SENTINEL_RADIUS_NM", "90") or 90)))
 PUBLIC_PROVIDERS = ("adsb.lol", "adsb.fi", "airplanes.live", "adsb.one")
+LAB_WAIT_S = 2.0
 ROUTE_TTL_DAYS = 8
 MAX_POINTS_PER_ROUTE_DAY = 480
 MAX_POINTS_PER_POLL = 80
 ADMIN_REFRESH_S = 600.0
-VOLUME_HEADROOM_CHECK_S = 300.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,22 +168,6 @@ def _select_region_rows(
     return selected
 
 
-def _live_sticky_public_providers() -> set[str]:
-    """Return public providers currently pinned as sticky by live v35 user regions."""
-    try:
-        from app.worker.v35 import _shared_poller
-
-        cursors = getattr(_shared_poller, "_provider_cursor", None)
-        if not isinstance(cursors, dict) or not cursors:
-            return set()
-        return {
-            PUBLIC_PROVIDERS[int(idx) % len(PUBLIC_PROVIDERS)]
-            for idx in cursors.values()
-        }
-    except Exception:
-        return set()
-
-
 def _region_provider_candidates(
     region_id: str,
     manager: Any,
@@ -191,25 +175,15 @@ def _region_provider_candidates(
     *,
     default_offset: int = 0,
 ) -> list[str]:
+    """The sources that would take a question from the Prediction Lab now, a different one first each time."""
     cursors = _region_provider_cursors if region_cursors is None else region_cursors
     cursor = cursors.get(region_id)
     if cursor is None:
         cursor = default_offset % len(PUBLIC_PROVIDERS)
     cursors[region_id] = (cursor + 1) % len(PUBLIC_PROVIDERS)
     rotated = [PUBLIC_PROVIDERS[(cursor + offset) % len(PUBLIC_PROVIDERS)] for offset in range(len(PUBLIC_PROVIDERS))]
-    provider_map = getattr(manager, "_provider_by_name", None)
-    if isinstance(provider_map, dict) and provider_map:
-        runnable = [name for name in rotated if (p := provider_map.get(name)) is None or p.can_request_now()]
-    else:
-        runnable = rotated
-    if len(runnable) > 1:
-        sticky = _live_sticky_public_providers()
-        if sticky:
-            non_sticky = [name for name in runnable if name not in sticky]
-            sticky_runnable = [name for name in runnable if name in sticky]
-            if non_sticky:
-                return [*non_sticky, *sticky_runnable]
-    return runnable
+    provider_map = getattr(manager, "_provider_by_name", None) or {}
+    return [name for name in rotated if (p := provider_map.get(name)) is None or p.time_until_ready_s(LAB) <= LAB_WAIT_S]
 
 
 async def _poll_sentinel_region(
@@ -219,24 +193,20 @@ async def _poll_sentinel_region(
     region_cursors: dict[str, int] | None = None,
     default_offset: int = 0,
 ) -> tuple[list[Any], str, dict[str, list[Any]]]:
-    candidates = _region_provider_candidates(
-        region.id,
-        manager,
-        region_cursors=region_cursors,
-        default_offset=default_offset,
-    )
-    provider_map = getattr(manager, "_provider_by_name", None)
+    """Look at one region without taking anything from the alerts: their picture is used where it covers the region."""
+    shared_picture = getattr(manager, "shared_picture", None)
+    shared = shared_picture(region.latitude, region.longitude, RADIUS_NM, as_reported=True) if shared_picture is not None else None
+    if shared:
+        return shared, "shared", {"shared": shared}
+    candidates = _region_provider_candidates(region.id, manager, region_cursors=region_cursors, default_offset=default_offset)
     for provider in candidates:
-        if isinstance(provider_map, dict):
-            provider_obj = provider_map.get(provider)
-            if provider_obj is not None and not provider_obj.can_request_now():
-                continue
         try:
             aircraft, by_provider = await manager.query_providers(
                 latitude=region.latitude,
                 longitude=region.longitude,
                 radius_nm=RADIUS_NM,
                 provider_names=[provider],
+                priority=LAB,
             )
         except asyncio.CancelledError:
             raise
@@ -359,62 +329,15 @@ async def _ensure_migration() -> bool:
         return False
 
 
-async def _recover_volume_startup() -> None:
-    try:
-        result = await asyncio.to_thread(recover_critical_headroom)
-        protocol = await asyncio.to_thread(enforce_storage_protocol)
-        logger.warning(
-            "prediction_lab_startup_volume_recovery archive_cleanup=%s synced_cleanup=%s protocol_tier=%s evicted_planes=%s free_before=%s free_after=%s",
-            result.get("archive_cleanup"),
-            result.get("synced_cleanup"),
-            protocol.get("tier"),
-            protocol.get("evicted_plane_rows"),
-            result.get("before", {}).get("disk", {}).get("free"),
-            protocol.get("free_after_bytes"),
-        )
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        logger.exception("prediction_lab_startup_volume_recovery_failed")
-
-
-async def _maintain_volume_headroom() -> None:
-    try:
-        result = await asyncio.to_thread(prune_acknowledged_evidence)
-        protocol = await asyncio.to_thread(enforce_storage_protocol)
-        if result.get("removed_files") or protocol.get("evicted_plane_rows") or protocol.get("reclaimed_sqlite_bytes"):
-            logger.warning(
-                "prediction_lab_spool_cleanup removed_files=%s removed_bytes=%s tier=%s evicted_planes=%s reclaimed_bytes=%s free_after=%s unsynced_untouched=true",
-                result.get("removed_files"),
-                result.get("removed_bytes"),
-                protocol.get("tier"),
-                protocol.get("evicted_plane_rows"),
-                protocol.get("reclaimed_sqlite_bytes"),
-                protocol.get("free_after_bytes"),
-            )
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        logger.exception("prediction_lab_volume_headroom_check_failed")
-
-
 async def run_sentinel_network() -> None:
     region_cursor = 0
-    # Emergency v5.6.6 recovery runs before the initial delay. It may remove
-    # only a locally unverified historical operational-Mongo export plus normal
-    # repository-acknowledged evidence. Raw unsynced evidence and runtime SQLite
-    # stores are never candidates.
-    await _recover_volume_startup()
     await asyncio.sleep(12.0)
     migration_done = await _ensure_migration()
-    last_migration_attempt = time.monotonic(); last_spool_cleanup = time.monotonic(); last_next60_resolution = 0.0
+    last_migration_attempt = time.monotonic(); last_next60_resolution = 0.0
     while True:
         started = time.monotonic()
         if not migration_done and started - last_migration_attempt >= 60.0:
             migration_done = await _ensure_migration(); last_migration_attempt = started
-        if started - last_spool_cleanup >= VOLUME_HEADROOM_CHECK_S:
-            await _maintain_volume_headroom()
-            last_spool_cleanup = started
         if started - last_next60_resolution >= 60.0:
             try:
                 outcome_counts = await resolve_next60_outcomes(get_db())
@@ -425,6 +348,9 @@ async def run_sentinel_network() -> None:
             except Exception:
                 logger.debug("prediction_next60_outcome_resolution_failed", exc_info=True)
             last_next60_resolution = started
+        if extras_paused():
+            await asyncio.sleep(POLL_INTERVAL_S)
+            continue
         dynamic = await _refresh_admin_regions(started)
         regions = EUROPE_SENTINELS + dynamic
         region_idx = region_cursor % len(regions)

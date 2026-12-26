@@ -104,10 +104,7 @@ def install_preset_session_v542() -> None:
             config,
             activate=True,
         )
-        await v54.users_col().update_one(
-            {"user_id": int(user.id)},
-            {"$set": {"setup_complete": True}},
-        )
+        await v54.legacy._start_watching(user.id, profile)
         await v54.legacy._clear_state(user.id)
         await v54._render_detail(
             update,

@@ -11,21 +11,25 @@ import { ALL, CAT_TYPE, type Draft, num, payload, PRESETS, problem, toDraft } fr
 const SUGGEST = ["A388", "B744", "B748", "B77W", "A35K", "A124", "C17", "F35", "GLEX", "B52"], MUTE = ["B738", "A320", "A321", "A20N", "C172", "P28A"];
 const airlineCodes = (raw: string) => [...new Set(raw.toUpperCase().split(/[\s,;]+/).filter((x) => /^[A-Z0-9]{2,3}$/.test(x)))];
 
-function AiBox({ profile, onDone }: { profile?: Profile; onDone: () => Promise<void> }) {
-  const [text, setText] = useState(""), [name, setName] = useState(""), [busy, setBusy] = useState(""), [res, setRes] = useState<{ status: string; message: string; question?: string; draft?: { name?: string; rules?: { custom_summary?: string[] } } } | null>(null), [err, setErr] = useState(""), notify = useNotify();
-  const draft = async () => { setBusy("draft"); setErr(""); try { setRes(await apiPost("/api/v7/me/profiles/ai-draft", { prompt: text, profile_name: name.trim() || "My rules" })); } catch (e) { setErr(errText(e, "The draft could not be made.")); } finally { setBusy(""); } };
+interface AiDraft { status: string; message: string; question?: string; draft?: { name?: string; rules?: { custom_summary?: string[] } }; profile?: { id: string; name: string } | null; changes?: string[] }
+function AiBox({ profiles, onDone }: { profiles: Profile[]; onDone: (id: string) => Promise<void> }) {
+  const [text, setText] = useState(""), [name, setName] = useState(""), [into, setInto] = useState(""), [busy, setBusy] = useState(""), [res, setRes] = useState<AiDraft | null>(null), [err, setErr] = useState(""), notify = useNotify();
+  const place = profiles.find((p) => p.is_active), to = res?.profile;
+  const draft = async (where = into) => { setBusy("draft"); setErr(""); setInto(where); try { setRes(await apiPost("/api/v7/me/profiles/ai-draft", { prompt: text, profile_name: name.trim() || "My rules", profile_id: where || undefined })); } catch (e) { setErr(errText(e, "The draft could not be made.")); } finally { setBusy(""); } };
   const apply = async () => {
     setBusy("apply"); setErr("");
-    try { await apiPost("/api/v7/me/profiles/ai-apply", { draft: res!.draft, latitude: profile?.latitude ?? undefined, longitude: profile?.longitude ?? undefined, activate: true }); notify("success", "Profile created and switched on"); setRes(null); setText(""); await onDone(); }
+    try { const r = await apiPost<{ profile_id: string }>("/api/v7/me/profiles/ai-apply", { draft: res!.draft, ...(to ? { profile_id: to.id } : { latitude: place?.latitude ?? undefined, longitude: place?.longitude ?? undefined, activate: true }) }); notify("success", to ? `${to.name} is changed` : "Profile created and switched on"); setRes(null); setText(""); await onDone(r.profile_id); }
     catch (e) { setErr(errText(e, "The profile could not be saved.")); } finally { setBusy(""); }
   };
+  const lines = to ? res?.changes : res?.draft?.rules?.custom_summary;
   return (
     <div className="ai-box">
-      <Field label="Describe what you want to hear about" hint="Written in your own words. You see the rules before anything is saved.">{(id, d) => <textarea id={id} aria-describedby={d} className="in" maxLength={1000} value={text} placeholder="Only A380s and 747s below 10,000 ft, but not from my local airline" onChange={(e) => setText(e.target.value)} />}</Field>
-      <Input label="Call it" value={name} onChange={setName} maxLength={40} placeholder="My rules" />
+      <Field label="Describe what you want to hear about" hint="Written in your own words. You see the rules before anything is saved.">{(id, d) => <textarea id={id} aria-describedby={d} className="in" maxLength={1000} value={text} placeholder={profiles.length ? `Add A380s and 747s to my ${profiles[0].name} profile` : "Only A380s and 747s below 10,000 ft, but not from my local airline"} onChange={(e) => { setText(e.target.value); setRes(null); }} />}</Field>
+      {profiles.length ? <Select label="Where it goes" value={into} onChange={(v) => { setInto(v); setRes(null); }} options={[["", "Into the profile I name, or else a new one"], ...profiles.map((p): [string, string] => [p.id, `Into ${p.name}`]), ["new", "Into a new profile"]]} /> : null}
+      {!into || into === "new" ? <Input label="Name for a new profile" value={name} onChange={setName} maxLength={40} placeholder="My rules" /> : null}
       <div className="row-act"><Button onClick={() => void draft()} busy={busy === "draft"} disabled={text.trim().length < 2}>Draft the rules</Button></div>
       {err ? <Note tone="bad">{err}</Note> : null}
-      {res ? res.status === "ready" && res.draft ? <><b>{res.draft.name || "New profile"}</b>{res.draft.rules?.custom_summary?.length ? <ul className="bul">{res.draft.rules.custom_summary.map((l) => <li key={l}>{l}</li>)}</ul> : <p>{res.message}</p>}<div className="row-act"><Button variant="ink" onClick={() => void apply()} busy={busy === "apply"}>Create this profile</Button><Button variant="bare" onClick={() => setRes(null)}>Discard</Button></div></> : <Note tone="warn">{res.question || res.message}</Note> : null}
+      {res ? res.status === "ready" && res.draft ? <><b>{to ? `Changes to ${to.name}` : `New profile: ${res.draft.name || "My rules"}`}</b>{lines?.length ? <ul className="bul">{lines.map((l) => <li key={l}>{l}</li>)}</ul> : <p>{res.message}</p>}<div className="row-act">{to && !lines?.length ? null : <Button variant="ink" onClick={() => void apply()} busy={busy === "apply"}>{to ? `Change ${to.name}` : "Create this profile"}</Button>}{to ? <Button onClick={() => void draft("new")} busy={busy === "draft"}>Make a new profile instead</Button> : null}<Button variant="bare" onClick={() => setRes(null)}>Discard</Button></div></> : <Note tone="warn">{res.question || res.message}</Note> : null}
     </div>
   );
 }
@@ -93,14 +97,14 @@ function Editor({ data, profile, onSaved, onGone, onDirty }: { data: ProfilesRes
 export function Profiles({ data, error, loading, reload, onDirty }: { data: ProfilesRes | null; error: string; loading: boolean; reload: () => Promise<void>; onDirty: (d: boolean) => void }) {
   const [sel, setSel] = useState<string | null>(null), [ai, setAi] = useState(false), [dirty, setDirty] = useState(false);
   const mark = useMemo(() => (d: boolean) => { setDirty(d); onDirty(d); }, [onDirty]);
-  if (loading && !data) return <><PageHead title="Profiles" /><Skeleton rows={6} height={60} /></>;
+  if (loading) return <><PageHead title="Profiles" /><Skeleton rows={6} height={60} /></>;
   if (!data) return <><PageHead title="Profiles" /><Empty title="Profiles did not load" action={<Button onClick={() => void reload()}>Try again</Button>}>{error}</Empty></>;
   const cur = sel === "new" ? undefined : data.profiles.find((p) => p.id === sel) ?? data.profiles.find((p) => p.is_active) ?? data.profiles[0];
   const pick = (id: string) => { if (dirty && !window.confirm("Leave without saving your changes?")) return; setSel(id); };
   return (
     <>
       <PageHead title="Profiles" actions={<Button onClick={() => setAi(!ai)} aria-expanded={ai}>Describe it in words</Button>}>A place, a radius and the aircraft you care about. One profile is in use at a time.</PageHead>
-      {ai ? <AiBox profile={data.profiles.find((p) => p.is_active)} onDone={async () => { setAi(false); setSel(null); await reload(); }} /> : null}
+      {ai ? <AiBox profiles={data.profiles} onDone={async (id) => { setAi(false); await reload(); setSel(id); }} /> : null}
       <div className="prof">
         <div className="prof-list">{data.profiles.map((p) => <button key={p.id} type="button" aria-current={cur?.id === p.id ? "true" : undefined} onClick={() => pick(p.id)}><b>{p.name}{p.is_active ? <span className="lamp on" title="In use" /> : null}</b><span>{p.radius_km} km, {p.filter?.selected_categories.includes(ALL) ? "everything" : plural((p.filter?.selected_categories.length ?? 0), "group")}{p.notifications_enabled ? "" : ", muted"}</span></button>)}<Button size="sm" onClick={() => pick("new")}><Plus aria-hidden />New profile</Button></div>
         <Editor key={cur?.id ?? "new"} data={data} profile={cur} onDirty={mark} onSaved={async (id) => { await reload(); if (id) setSel(id); }} onGone={async () => { setSel(null); await reload(); }} />

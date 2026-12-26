@@ -281,7 +281,7 @@ async def _connect_sqlite(*, ensure_indexes: bool) -> Any:
     key = ("sqlite", path)
     storage_metrics.set_state("connecting")
     if _db is None or getattr(_db, "is_plane_alerts_sqlite", False) is not True:
-        _db = SQLiteDatabase(path)
+        _db = await asyncio.to_thread(SQLiteDatabase, path)
     await _db.command("ping")
     storage_metrics.set_state("healthy")
     if ensure_indexes and _indexes_ready_for != key:

@@ -158,7 +158,7 @@ jobs:
           data=json.load(open('/tmp/maintenance-agent-result.json', encoding='utf-8'))
           out=os.environ['GITHUB_OUTPUT']
           case_ids=data.get('selected_case_ids') or data.get('case_ids') or []
-          case_id=str(case_ids[0] if case_ids else 'none')[:100]
+          case_id=' '.join(str(case_ids[0] if case_ids else 'none').split())[:100]  # a line break would set other outputs
           summary=' '.join(str(data.get('summary') or '').split())[:500]
           with open(out,'a',encoding='utf-8') as handle:
               handle.write(f"status={data.get('status','unknown')}\n")
@@ -245,14 +245,21 @@ jobs:
 
       - name: Write run summary
         if: always() && steps.queue.outputs.skip != 'true' && steps.result.outcome == 'success'
+        env:
+          CASE_ID: ${{ steps.result.outputs.case_id }}
+          VERDICT: ${{ steps.result.outputs.verdict }}
+          CONFIDENCE: ${{ steps.result.outputs.confidence }}
+          PROVIDER: ${{ steps.result.outputs.provider }}
+          MODEL: ${{ steps.result.outputs.model }}
+          CHANGED: ${{ steps.result.outputs.changed }}
         shell: bash
         run: |
           {
             echo "### Free maintenance agent"
-            echo "- case: \`${{ steps.result.outputs.case_id }}\`"
-            echo "- verdict: \`${{ steps.result.outputs.verdict }}\`"
-            echo "- confidence: \`${{ steps.result.outputs.confidence }}\`"
-            echo "- provider: \`${{ steps.result.outputs.provider }}\`"
-            echo "- model: \`${{ steps.result.outputs.model }}\`"
-            echo "- changed worktree: \`${{ steps.result.outputs.changed }}\`"
+            echo "- case: \`${CASE_ID}\`"
+            echo "- verdict: \`${VERDICT}\`"
+            echo "- confidence: \`${CONFIDENCE}\`"
+            echo "- provider: \`${PROVIDER}\`"
+            echo "- model: \`${MODEL}\`"
+            echo "- changed worktree: \`${CHANGED}\`"
           } >> "$GITHUB_STEP_SUMMARY"

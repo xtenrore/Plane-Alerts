@@ -35,8 +35,8 @@ _GRID_LOCK = threading.Lock()
 _AIRPORT_GRID: dict[tuple[int, int], list[tuple[str, float, float, float, int]]] | None = None
 
 
-def _ensure_airport_grid() -> dict[tuple[int, int], list[tuple[str, float, float, float, int]]]:
-    """Load commercial/medium/large airports into a fast 0.5-deg in-memory dict once."""
+def airport_grid() -> dict[tuple[int, int], list[tuple[str, float, float, float, int]]]:
+    """Airports by half-degree cell. The first call reads the database: make it from a worker thread."""
     global _AIRPORT_GRID
     if _AIRPORT_GRID is not None:
         return _AIRPORT_GRID
@@ -78,7 +78,7 @@ def _ensure_airport_grid() -> dict[tuple[int, int], list[tuple[str, float, float
 
 def fast_airport_lookup(lat: float, lon: float, max_km: float = 16.0) -> tuple[str, float, float, float] | None:
     """Resolve nearest commercial airport within `max_km` in ~2 microseconds."""
-    grid = _ensure_airport_grid()
+    grid = airport_grid()
     if grid:
         clat = math.floor(float(lat) * 2.0)
         clon = math.floor(float(lon) * 2.0)

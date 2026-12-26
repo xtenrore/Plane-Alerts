@@ -54,10 +54,10 @@ async def _state_db(path: Path, documents: list[dict]) -> SQLiteDatabase:
 
 
 async def test_storage_1_alert_state_save_stays_fast_while_the_worker_is_busy(tmp_path, monkeypatch):
-    """One save reads and decodes every stored state twice, row by row.
+    """One save read and decoded every stored state twice, row by row.
 
     sqlite3 gives up the interpreter lock for every row, so while any other thread computes
-    (monitor cycle, track clean-up) each row waits for its turn and the save passes 1.25 s.
+    (monitor cycle, track clean-up) each row waits for its turn: 400 states took several seconds.
     """
     db = await _state_db(tmp_path / "a.db", [_state(1, n) for n in range(400)])
     decoded = 0
@@ -82,28 +82,29 @@ async def test_storage_1_alert_state_save_stays_fast_while_the_worker_is_busy(tm
 
     worker = threading.Thread(target=compute, daemon=True)
     worker.start()
+    started = time.monotonic()
     try:
         completed = await runtime.flush_once(db)
     finally:
+        took = time.monotonic() - started
         stop.set()
         worker.join()
     await db.close()
-    assert (completed, runtime._flush_failures) == (1, 0), (
-        f"saving one of 400 states timed out after {storage._WRITE_TIMEOUT_S}s (decoded {decoded} rows)"
-    )
+    assert (completed, runtime._flush_failures) == (1, 0)
+    assert decoded <= 2 and took < 1.0, f"saving one of 400 states decoded {decoded} rows in {took:.2f} s"
 
 
 async def test_storage_2_slow_saves_do_not_keep_the_queue_on_its_first_record(tmp_path, monkeypatch):
-    """A save that ends after its limit is still written, but it is retried first forever."""
+    """A save that ended after its limit was still written, but it was retried first forever."""
     db = await _state_db(tmp_path / "a.db", [])
-    real_write = db._write_document_sync
+    real_run = db._run
 
-    def slow_write(collection, document):
-        time.sleep(0.12)
-        real_write(collection, document)
+    async def slow_run(work):
+        return await real_run(lambda: (time.sleep(0.12), work())[1])
 
-    monkeypatch.setattr(db, "_write_document_sync", slow_write)
-    monkeypatch.setattr(storage, "_WRITE_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(db, "_run", slow_run)  # every write takes longer than the limit
+    monkeypatch.setattr(storage, "_SLOW_WRITE_S", 0.05)
+    monkeypatch.setattr(storage, "_FLUSH_BATCH", 1)
     runtime = storage.StorageRuntimeV48()
     for number in range(3):
         runtime._cache_state(_state(1, number, active=True), dirty=True)
@@ -165,7 +166,8 @@ async def test_storage_4_shutdown_saves_the_alert_that_was_just_sent(tmp_path, m
 
 
 async def test_storage_5_restart_restores_active_alerts_first(tmp_path, monkeypatch):
-    """The restart load stops after 4,096 rows in storage order, active alerts included or not."""
+    """The restart load stopped after its limit in storage order, active alerts included or not."""
+    monkeypatch.setattr(storage, "_APPROACH_CACHE_MAX", 400)
     documents = [_state(n // 50, n) for n in range(storage._APPROACH_CACHE_MAX + 50)]
     documents.append(_state(900, 1, aircraft_icao24="4baa11", active=True, message_id=991))
     db = await _state_db(tmp_path / "a.db", documents)
@@ -244,7 +246,7 @@ async def test_storage_7_clean_up_leaves_the_open_history_database_locked(tmp_pa
 
 
 async def test_storage_8_abandoned_calls_do_not_use_up_the_shared_threads(tmp_path):
-    """A timed-out call frees the queue but not its thread, so waiting calls block all other thread work."""
+    """A timed-out call freed the queue but not its thread, so waiting calls blocked all other thread work."""
     loop = asyncio.get_running_loop()
     pool = ThreadPoolExecutor(max_workers=4)
     loop.set_default_executor(pool)
@@ -254,7 +256,7 @@ async def test_storage_8_abandoned_calls_do_not_use_up_the_shared_threads(tmp_pa
         with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(call, timeout=0.03)
 
-    await limited(db._run(lambda: time.sleep(1.0)))  # one slow database call
+    await limited(db._read(lambda: time.sleep(1.0)))  # one slow database call
     for _ in range(4):
         await limited(db["users"].find_one({"_id": "x"}))
     started = time.monotonic()

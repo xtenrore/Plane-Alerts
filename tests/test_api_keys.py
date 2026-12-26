@@ -61,12 +61,12 @@ def test_opensky_rotation():
     """Verify rotation behavior when rate limited."""
     km = OpenSkyKeyManager()
     km._keys = [
-        OpenSkyKey(client_id="id1", client_secret="sec1", source_file="k1.json"),
-        OpenSkyKey(client_id="id2", client_secret="sec2", source_file="k2.json"),
+        OpenSkyKey(client_id="id1", client_secret="sec1", source_file="k1.json", access_token="t1"),
+        OpenSkyKey(client_id="id2", client_secret="sec2", source_file="k2.json", access_token="t2"),
     ]
     km._current_index = 0
 
     assert km._keys[0].client_id == "id1"
-    km.mark_rate_limited()
+    km.mark_rate_limited("t1")
     assert km._current_index == 1
     assert km._keys[0].rate_limit_hits == 1

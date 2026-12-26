@@ -11,10 +11,10 @@ from app import prediction_lab_files_v55
 
 
 def test_audit_queue_is_bounded_and_optional():
-    work = prediction_lab_audit.audit_work
-    assert work.max_pending <= 64
-    assert work.timeout <= 10.0
-    assert work.semaphore is not None
+    work = prediction_lab_audit.recorder
+    assert work.max_waiting <= 2000
+    before = work.snapshot()
+    assert {"waiting", "dropped_key", "dropped_routine"} <= set(before)
 
 
 @pytest.mark.asyncio

@@ -39,23 +39,19 @@ def test_closest_observation_tracker_preserves_time_of_minimum(monkeypatch):
     assert observed_at == datetime.fromtimestamp(1_700_000_005.0, tz=timezone.utc)
 
 
+def _captured_outcome(monkeypatch):
+    """The record that enqueue_outcome hands over, built at once instead of in the writing thread."""
+    captured = {}
+    prediction_lab_audit._last_recorded.clear()
+    monkeypatch.setattr(prediction_lab_audit.recorder, "put", lambda build, **_kw: captured.update(build()[0]))
+    return captured
+
+
 def test_enqueue_outcome_attaches_matching_closest_timestamp(monkeypatch):
     prediction_lab_audit._closest_observation.clear()
     expected = datetime.fromtimestamp(1_700_000_005.0, tz=timezone.utc)
     prediction_lab_audit._closest_observation[(7, "abc123")] = (5.5, expected, 5000.0)
-    captured = {}
-
-    def fake_record_prediction_outcome(**kwargs):
-        captured.update(kwargs)
-        return None
-
-    class FakeWork:
-        def get(self, _key, factory, *, ttl):
-            assert ttl == 30
-            return factory()
-
-    monkeypatch.setattr(prediction_lab_audit, "record_prediction_outcome", fake_record_prediction_outcome)
-    monkeypatch.setattr(prediction_lab_audit, "audit_work", FakeWork())
+    captured = _captured_outcome(monkeypatch)
 
     prediction_lab_audit.enqueue_outcome(
         user_id=7,
@@ -76,18 +72,7 @@ def test_enqueue_outcome_does_not_claim_timestamp_for_mismatched_distance(monkey
         datetime.fromtimestamp(1_700_000_000.0, tz=timezone.utc),
         5000.0,
     )
-    captured = {}
-
-    def fake_record_prediction_outcome(**kwargs):
-        captured.update(kwargs)
-        return None
-
-    class FakeWork:
-        def get(self, _key, factory, *, ttl):
-            return factory()
-
-    monkeypatch.setattr(prediction_lab_audit, "record_prediction_outcome", fake_record_prediction_outcome)
-    monkeypatch.setattr(prediction_lab_audit, "audit_work", FakeWork())
+    captured = _captured_outcome(monkeypatch)
 
     prediction_lab_audit.enqueue_outcome(
         user_id=7,
@@ -97,7 +82,8 @@ def test_enqueue_outcome_does_not_claim_timestamp_for_mismatched_distance(monkey
         final_prediction=SimpleNamespace(),
     )
 
-    assert "observed_closest_at" not in captured
+    assert captured["observed_closest_km"] == 8.0
+    assert captured["observed_closest_at"] is None
 
 
 def test_missing_closest_timestamp_keeps_eta_unscored():

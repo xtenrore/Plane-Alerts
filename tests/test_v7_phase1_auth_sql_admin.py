@@ -389,10 +389,10 @@ async def test_unified_admin_overview_search_encrypted_email_providers_and_combi
     v7_db.execute(
         """
         INSERT INTO linked_nodes (
-            id, user_id, node_name, lan_url, exposure_mode, app_version, is_online, created_at, updated_at
-        ) VALUES (?, ?, 'Roof Raspberry Pi', 'http://192.168.1.50:8000', 'lan_plus_cloud', '7.0.0', 1, ?, ?)
+            id, user_id, node_name, lan_url, exposure_mode, app_version, is_online, last_heartbeat_at, created_at, updated_at
+        ) VALUES (?, ?, 'Roof Raspberry Pi', 'http://192.168.1.50:8000', 'lan_plus_cloud', '7.0.0', 1, ?, ?, ?)
         """,
-        (uuid4().hex, owner_id, now, now),
+        (uuid4().hex, owner_id, now, now, now),
     )
 
     # Seed legacy Telegram user, location & profile

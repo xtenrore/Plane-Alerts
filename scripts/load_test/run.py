@@ -69,16 +69,25 @@ class User:
 
     async def join(self, book: "Book") -> None:
         async def call(label, method, url, **kw):
-            r = await book.call(self.http, "signup:" + label, method, url, **kw)
+            for _ in range(12):  # "come back in N seconds": the page waits and tries again by itself
+                r = await book.call(self.http, "signup:" + label, method, url, **kw)
+                if r is None or r.status_code != 503:
+                    break
+                await asyncio.sleep(float(r.headers.get("retry-after", 5)))
             if r is None or r.status_code >= 400:
                 raise RuntimeError(f"{label}: {'no answer' if r is None else f'{r.status_code} {r.text[:160]}'}")
             return r.json()
         mail = f"{self.name}@example.com"
+        if "x-csrf-token" in self.http.headers:  # signed in already, only the last steps failed
+            return await self.finish(call)
         d = await call("register", "POST", "/api/v7/auth/register", json={"email": mail, "username": self.name, "password": "Load-Test-9173-plane", "display_name": self.name, "timezone": "UTC"})
         if d["status"] == "verification_required":
             self.code_sent = (d.get("email_delivery") or {}).get("status") == "sent"
             d = await call("verify", "POST", "/api/v7/auth/verify-email", json={"email": mail, "code": d["dev_verification_code"]})
         self.http.headers["x-csrf-token"] = d["csrf_token"]
+        await self.finish(call)
+
+    async def finish(self, call) -> None:
         await call("place", "POST", "/api/v7/me/profiles", json={"name": "Test place", "latitude": self.lat, "longitude": self.lon, "radius_km": self.radius})
         await call("push", "POST", "/api/v7/push/subscribe", json={"endpoint": f"https://push.sim.test/send/{self.name}", "keys": {"p256dh": self.pub, "auth": b64(self.auth)}, "device_label": "Load test", "platform": "android", "browser": "Chrome"})
         self.ready_at = time.time()

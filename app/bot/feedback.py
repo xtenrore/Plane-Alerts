@@ -4,7 +4,6 @@ When a user clicks 👍 or 👎:
 - Persists feedback record in MongoDB/SQLite.
 - On 👍 (Like): Confirms positive feedback.
 - On 👎 (Dislike):
-  - Triggers incremental re-learning (+25 test planes) for the user's location.
   - Consults AI Judge to analyze why the notification was undesirable.
 - On ❔ Unsure (v6.1):
   - Saves a sanitized Alert Context Snapshot (ICAO24, callsign, type, altitude,
@@ -25,7 +24,6 @@ from telegram import Update
 from telegram.constants import ParseMode
 
 from app.aircraft.ai_judge import ai_judge
-from app.aircraft.learner import provider_learner
 from app.bot.flight_links import adsb_fi_url
 from app.bot.keyboards import (
     CB_FB_DISLIKE_PREFIX,
@@ -180,7 +178,7 @@ async def _on_like(query: Any, user_id: int, notif_id: str) -> None:
 
 
 async def _on_dislike(query: Any, user_id: int, notif_id: str) -> None:
-    """User disliked the notification — trigger re-learning + prompt 5-way diagnostic cause."""
+    """User disliked the notification — prompt 5-way diagnostic cause."""
     await feedback_col().update_one(
         {"user_id": user_id, "notification_id": notif_id},
         {
@@ -195,13 +193,6 @@ async def _on_dislike(query: Any, user_id: int, notif_id: str) -> None:
     )
 
     loc = await locations_col().find_one({"user_id": user_id})
-    geohash = loc.get("geohash", "") if loc else ""
-
-    if geohash:
-        await provider_learner.trigger_relearning(
-            user_id=user_id, geohash=geohash, extra_planes=25
-        )
-
     notif_doc = await notification_history_col().find_one(
         {"_id": notif_id}
     ) or await notification_history_col().find_one(

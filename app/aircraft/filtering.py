@@ -1,7 +1,8 @@
 """Fast deterministic profile/category/aircraft filtering for Plane Alerts v4.3."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, field
 from functools import lru_cache
 import json
 import re
@@ -26,6 +27,8 @@ _SYSTEM_RULE: dict[str, Any] = {
 # as cargo, so role inference deliberately does not add the Cargo category for
 # them. Dedicated cargo operators can still add Cargo deterministically.
 _MIXED_PASSENGER_CARGO_OPERATORS = frozenset({"THY", "KAL", "ETD"})
+MAX_RULE_RADIUS_KM = 150.0
+_MAX_USERS_REMEMBERED = 20_000
 
 
 def _role_operator(operator_icao: str | None) -> str | None:
@@ -63,10 +66,32 @@ class CompiledAircraftFilter:
     excluded_airlines: frozenset[str] = frozenset()
     excluded_airlines_by_type: tuple[tuple[frozenset[str], frozenset[str]], ...] = ()
     custom_predicates: tuple[dict[str, Any], ...] = ()
+    # What applies to a type flown by an operator never changes for one compiled filter, so it is worked out once.
+    _known: dict[tuple[str, str | None], tuple[str, EffectiveRule | None]] = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def empty_selection(self) -> bool:
         return self.mode != "all" and not self.selected_categories and not self.selected_types
+
+    def widest_radius_km(self, base_radius_km: float) -> float:
+        """The largest radius any rule can give an aircraft. Nothing farther away can matter to this user."""
+        widest = float(base_radius_km)
+        for rule in (self.profile_rule, *self.category_rules.values(), *self.aircraft_rules.values()):
+            radius = _number_or_none(rule.get("radius_km"))
+            if radius is not None:
+                widest = max(widest, min(MAX_RULE_RADIUS_KM, radius))
+        return widest
+
+    def _category_and_rule(self, code: str, operator: str | None) -> tuple[str, EffectiveRule | None]:
+        """The category of this type and operator, and its rule, or None when it is not wanted at all."""
+        known = self._known.get((code, operator))
+        if known is None:
+            rule = self.resolved_rule(code, operator) if self.type_selected(code, operator) else None
+            known = primary_category(code, _role_operator(operator)), rule
+            if len(self._known) >= 4096:
+                self._known.clear()
+            self._known[code, operator] = known
+        return known
 
     def type_selected(self, code: str, operator_icao: str | None) -> bool:
         if code in self.excluded_types:
@@ -95,12 +120,11 @@ class CompiledAircraftFilter:
     def evaluate(self, aircraft: Any, base_radius_km: float) -> FilterDecision:
         code = str(getattr(aircraft, "aircraft_type", "") or "UNKNOWN").strip().upper() or "UNKNOWN"
         operator = operator_from_aircraft(aircraft)
-        category = primary_category(code, _role_operator(operator))
+        category, rule = self._category_and_rule(code, operator)
         radius = float(base_radius_km)
-        if not self.type_selected(code, operator):
+        if rule is None:
             return FilterDecision(False, radius, category, operator, "aircraft")
 
-        rule = self.resolved_rule(code, operator)
         if rule.radius_km is not None:
             radius = rule.radius_km
         if not rule.enabled:
@@ -366,5 +390,20 @@ def _compile_fingerprint(fingerprint: str) -> CompiledAircraftFilter:
     )
 
 
+_filter_by_user: dict[int, tuple[dict[str, Any], CompiledAircraftFilter]] = {}
+
+
+def filter_of(user: dict[str, Any]) -> CompiledAircraftFilter:
+    """The filter of one user, compiled once per version of their profile. Comparing is far cheaper than compiling."""
+    uid, preferences = int(user["user_id"]), user.get("preferences") or {}
+    known = _filter_by_user.get(uid)
+    if known is None or known[0] != preferences:
+        if len(_filter_by_user) >= _MAX_USERS_REMEMBERED:
+            _filter_by_user.clear()
+        known = _filter_by_user[uid] = deepcopy(preferences), compile_filter(preferences)
+    return known[1]
+
+
 def clear_filter_cache() -> None:
+    _filter_by_user.clear()
     _compile_fingerprint.cache_clear()

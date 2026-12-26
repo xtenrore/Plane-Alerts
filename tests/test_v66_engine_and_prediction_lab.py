@@ -160,7 +160,7 @@ def test_scale_v53_respects_custom_category_radius() -> None:
     user = {
         "user_id": 42,
         "location": {"latitude": 51.5, "longitude": -0.4, "radius_km": 10.0},
-        "category_radii": {"military": 150.0},
+        "preferences": {"filter_rules": {"categories": {"military": {"radius_km": 150.0}}}},
     }
     assert scale_v53._tracking_radius_km(user) >= 270.0
 

@@ -29,8 +29,12 @@ from app.aircraft.providers import (
 from app.config import settings
 from app.intelligence.camera import frame_occupancy, recommend_camera
 from app.intelligence.route_history import RouteGateResult
-from app.intelligence.trajectory import HistorySample, TrajectoryPrediction, predict_trajectory
-from app.worker import monitor, runtime_recovery_hotfix as recovery, v35
+from app.intelligence.trajectory import HistorySample, TrajectoryHistoryStore, TrajectoryPrediction, predict_trajectory
+from app.worker import lookout as lookout_module
+from app.worker import monitor
+from app.worker.lookout import Lookout
+from app.worker.sky import Sky
+from tests.virtual_time import run_virtually
 
 
 class _MemCollection:
@@ -76,9 +80,17 @@ class _MemDb:
 # ---------------------------------------------------------------------------
 
 
+def _generous_manager() -> ProviderManager:
+    """Every source is switched on and has questions to spare."""
+    manager = ProviderManager()
+    manager.airplanes_live.enabled = True
+    manager.adsb_lol.allowance.left = manager.adsb_lol.allowance.size
+    return manager
+
+
 def test_sentinel_region_rotation_breaks_gcd_lockstep_across_all_europe_sentinels() -> None:
     """Every sentinel region must rotate across all healthy providers, never pinned by GCD=4."""
-    manager = ProviderManager()
+    manager = _generous_manager()
     cursors: dict[str, int] = {}
     seen_by_region: dict[str, list[str]] = {r.id: [] for r in sn.EUROPE_SENTINELS}
 
@@ -101,7 +113,7 @@ def test_sentinel_region_rotation_breaks_gcd_lockstep_across_all_europe_sentinel
 
 @pytest.mark.asyncio
 async def test_sentinel_poll_skips_open_circuit_and_falls_back_on_error_or_empty() -> None:
-    manager = ProviderManager()
+    manager = _generous_manager()
     # Mark airplanes.live and adsb.one open-circuit so they must be skipped cleanly
     manager.airplanes_live.circuit_state = "open"
     manager.airplanes_live._cooldown_until_mono = 10_000_000.0
@@ -132,6 +144,7 @@ async def test_sentinel_poll_skips_open_circuit_and_falls_back_on_error_or_empty
         longitude: float,
         radius_nm: int = 250,
         provider_names: list[str] | None = None,
+        priority: int = 0,
     ):
         name = (provider_names or [""])[0]
         queried.append(name)
@@ -160,7 +173,7 @@ async def test_sentinel_poll_skips_open_circuit_and_falls_back_on_error_or_empty
 
 @pytest.mark.asyncio
 async def test_sentinel_poll_falls_back_if_provider_raises_unexpected_exception() -> None:
-    manager = ProviderManager()
+    manager = _generous_manager()
     ac_fi = NormalizedAircraft(
         icao24="400775",
         callsign="DLH100",
@@ -181,6 +194,7 @@ async def test_sentinel_poll_falls_back_if_provider_raises_unexpected_exception(
         longitude: float,
         radius_nm: int = 250,
         provider_names: list[str] | None = None,
+        priority: int = 0,
     ):
         name = (provider_names or [""])[0]
         if name == "adsb.lol":
@@ -206,6 +220,7 @@ async def test_provider_http_401_403_logs_without_secrets_and_trips_extended_coo
     monkeypatch.setattr(settings, "airplanes_live_base_url", "https://api.airplanes.live/v2")
     manager = ProviderManager()
     provider = manager.airplanes_live
+    provider.enabled = True  # off by default since 8.8.0
 
     async def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -220,7 +235,7 @@ async def test_provider_http_401_403_logs_without_secrets_and_trips_extended_coo
     try:
         # First 403 logs clearly (without leaking response body secrets) and opens circuit
         res1 = await manager._safe_query(provider, 50.05, 8.55, 90)
-        assert res1 == []
+        assert res1 is None
         assert provider.circuit_state == "open"
         assert provider.cooldown_remaining_s > 0.0
         assert any("403" in rec.getMessage() and "airplanes.live" in rec.getMessage() for rec in caplog.records)
@@ -231,7 +246,7 @@ async def test_provider_http_401_403_logs_without_secrets_and_trips_extended_coo
         provider._last_request_mono = 0.0
         assert provider.can_request_now() is True
         res2 = await manager._safe_query(provider, 50.05, 8.55, 90)
-        assert res2 == []
+        assert res2 is None
         assert provider.circuit_state == "open"
         assert provider.cooldown_remaining_s >= 240.0
     finally:
@@ -240,162 +255,58 @@ async def test_provider_http_401_403_logs_without_secrets_and_trips_extended_coo
 
 
 # ---------------------------------------------------------------------------
-# Bug [2]: v35 SharedRegionPoller stickiness, circuit filter, full fallback
+# Bug [2]: one source per area, circuit filter, full fallback
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_v35_poller_stays_sticky_per_region_with_source_guard_no_blackout(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    pm = ProviderManager()
-    now = 1_796_751_000.0
-    ac_lol = NormalizedAircraft(
-        icao24="400774",
-        callsign="BAW293",
-        latitude=51.47,
-        longitude=-0.32,
-        altitude=1500.0,
-        velocity=100.0,
-        heading=270.0,
-        position_age_s=1.0,
-        source_freshness_s=1.0,
-        observed_at=now - 1.0,
-        received_at=now,
-        source="adsb.lol",
-    )
-    ac_fi = ac_lol.model_copy(update={"source": "adsb.fi"})
+def _alert_loop_sources(monkeypatch: pytest.MonkeyPatch, broken: dict[str, int]) -> tuple[Lookout, list[str]]:
+    """The alert loop over one area near London; ``broken`` says what the sources that are out of order answer."""
+    asked: list[str] = []
 
-    async def fake_query_providers(
-        self: ProviderManager,
-        *,
-        latitude: float,
-        longitude: float,
-        radius_nm: int = 250,
-        provider_names: list[str] | None = None,
-    ):
-        name = (provider_names or [""])[0]
-        if name == "adsb.lol":
-            merged = recovery._guard_source_switches(self, [ac_lol], now=now)
-            return merged, {"adsb.lol": [ac_lol]}
-        if name == "adsb.fi":
-            merged = recovery._guard_source_switches(self, [ac_fi], now=now)
-            return merged, {"adsb.fi": [ac_fi]}
-        return [], {}
+    async def answer(request: httpx.Request) -> httpx.Response:
+        name = next(n for n in ("adsb.lol", "adsb.fi", "airplanes.live", "adsb.one") if request.url.host.endswith(n))
+        asked.append(name)
+        if name in broken:
+            return httpx.Response(broken[name])
+        row = {"hex": "400774", "flight": "BAW293", "lat": 51.47, "lon": -0.32, "alt_baro": 4900, "gs": 0, "track": 270, "seen_pos": 1.0, "t": "A320"}
+        return httpx.Response(200, json={"now": time.time(), "ac": [row]})
 
-    monkeypatch.setattr(pm, "query_providers", fake_query_providers.__get__(pm, ProviderManager))
-    monkeypatch.setattr(v35.monitor, "_provider_manager", pm)
-
-    poller = v35.SharedRegionPoller()
-    region = v35.SharedPollRegion(
-        "r-london",
-        [{"user_id": 1, "location": {"latitude": 51.47, "longitude": -0.32, "radius_km": 10.0}}],
-        51.47,
-        -0.32,
-        90,
-    )
-    poller._provider_cursor[region.key] = 0
-
-    for cycle in range(6):
-        poller._snapshots.clear()
-        res = await poller.poll(region, cycle_number=cycle, stagger_new_regions=False)
-        assert res.provider_name == "adsb.lol", f"cycle {cycle} switched to {res.provider_name}"
-        assert len(res.aircraft) == 1, f"cycle {cycle} suffered blackout"
+    monkeypatch.setattr(providers_mod, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+    monkeypatch.setattr(monitor, "_provider_manager", ProviderManager())
+    monkeypatch.setattr(monitor, "_history", TrajectoryHistoryStore())
+    monkeypatch.setattr(lookout_module, "remember_passes", lambda *_a: asyncio.sleep(0))
+    lookout = Lookout(Sky())
+    lookout.watch([{"user_id": 1, "location": {"latitude": 51.47, "longitude": -0.32, "radius_km": 10.0}, "preferences": {}}])
+    return lookout, asked
 
 
-@pytest.mark.asyncio
-async def test_v35_poller_skips_open_circuit_and_recovers_past_two_broken_providers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    pm = ProviderManager()
-    # Case A: airplanes.live & adsb.one already open-circuit, cursor starts on airplanes.live (index 2)
-    pm.airplanes_live.circuit_state = "open"
-    pm.airplanes_live._cooldown_until_mono = 10_000_000.0
-    pm.adsb_one.circuit_state = "open"
-    pm.adsb_one._cooldown_until_mono = 10_000_000.0
+def test_alert_loop_stays_with_one_source_without_blackout(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scenario():
+        lookout, asked = _alert_loop_sources(monkeypatch, {})
+        lookout.ensure_running()
+        for look in range(6):
+            await asyncio.sleep(15.0 if look else 2.0)
+            assert lookout.sky.known["400774"].source == "adsb.fi"
+            assert len(lookout.picture(51.47, -0.32, 90)) == 1, f"look {look} suffered blackout"
+        return asked
 
-    now = 1_796_751_000.0
-    ac_lol = NormalizedAircraft(
-        icao24="400774",
-        callsign="BAW293",
-        latitude=51.47,
-        longitude=-0.32,
-        altitude=1500.0,
-        velocity=100.0,
-        heading=270.0,
-        position_age_s=1.0,
-        source_freshness_s=1.0,
-        observed_at=now - 1.0,
-        received_at=now,
-        source="adsb.lol",
-    )
+    assert set(run_virtually(scenario())) == {"adsb.fi"}
 
-    calls: list[str] = []
 
-    async def fake_query_providers(
-        self: ProviderManager,
-        *,
-        latitude: float,
-        longitude: float,
-        radius_nm: int = 250,
-        provider_names: list[str] | None = None,
-    ):
-        name = (provider_names or [""])[0]
-        calls.append(name)
-        if name == "adsb.lol":
-            return [ac_lol], {"adsb.lol": [ac_lol]}
-        return [], {}
+def test_alert_loop_gets_past_broken_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scenario():
+        lookout, asked = _alert_loop_sources(monkeypatch, {"adsb.fi": 503, "adsb.one": 403, "airplanes.live": 403})
+        lookout.ensure_running()
+        await asyncio.sleep(12.0)
+        assert lookout.sky.known["400774"].source == "adsb.lol"
+        monitor._provider_manager.adsb_lol.allowance.left = 0.0  # its allowance is used up: whoever is left is asked as well
+        await asyncio.sleep(40.0)
+        return asked
 
-    monkeypatch.setattr(pm, "query_providers", fake_query_providers.__get__(pm, ProviderManager))
-    monkeypatch.setattr(v35.monitor, "_provider_manager", pm)
-
-    poller = v35.SharedRegionPoller()
-    region = v35.SharedPollRegion(
-        "r-recover",
-        [{"user_id": 1, "location": {"latitude": 51.47, "longitude": -0.32, "radius_km": 10.0}}],
-        51.47,
-        -0.32,
-        90,
-    )
-    poller._provider_cursor[region.key] = v35.PUBLIC_PROVIDERS.index("airplanes.live")
-
-    res = await poller.poll(region, cycle_number=0, stagger_new_regions=False)
-    assert len(res.aircraft) == 1
-    assert res.provider_name == "adsb.lol"
-    assert "airplanes.live" not in calls
-    assert "adsb.one" not in calls
-
-    # Case B: airplanes.live & adsb.one are NOT yet open-circuit, both fail with errors during poll -> must still try adsb.lol
-    pm2 = ProviderManager()
-    calls2: list[str] = []
-
-    async def fake_query_providers_b(
-        self: ProviderManager,
-        *,
-        latitude: float,
-        longitude: float,
-        radius_nm: int = 250,
-        provider_names: list[str] | None = None,
-    ):
-        name = (provider_names or [""])[0]
-        calls2.append(name)
-        prov = self._provider_by_name[name]
-        if name in {"airplanes.live", "adsb.one"}:
-            prov.record_failure("HTTP 403")
-            return [], {name: []}
-        if name == "adsb.lol":
-            return [ac_lol], {"adsb.lol": [ac_lol]}
-        return [], {name: []}
-
-    monkeypatch.setattr(pm2, "query_providers", fake_query_providers_b.__get__(pm2, ProviderManager))
-    monkeypatch.setattr(v35.monitor, "_provider_manager", pm2)
-
-    poller2 = v35.SharedRegionPoller()
-    poller2._provider_cursor[region.key] = v35.PUBLIC_PROVIDERS.index("airplanes.live")
-    res2 = await poller2.poll(region, cycle_number=0, stagger_new_regions=False)
-    assert len(res2.aircraft) == 1
-    assert res2.provider_name == "adsb.lol"
-    assert calls2 == ["airplanes.live", "adsb.one", "adsb.lol"]
+    asked = run_virtually(scenario())
+    assert asked.count("adsb.one") == 1, "a source that refuses us is not asked again right away"
+    assert "airplanes.live" not in asked, "off unless the owner switches it on"
+    assert asked.count("adsb.fi") >= 5, "the main source is tried again every few seconds"
 
 
 # ---------------------------------------------------------------------------

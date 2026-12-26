@@ -1,21 +1,17 @@
 """Critical live-alert timing guards."""
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 from dataclasses import replace
 from typing import Any, Iterable
 
-from app.aircraft.providers import ProviderManager
 from app.intelligence import trajectory as trajectory_mod
 from app.intelligence.prediction_v46 import freshness_limit_s
 
 logger = logging.getLogger(__name__)
-_PROVIDER_DEADLINE_S = 1.8
 _MISSING_SPEED_FRESHNESS_S = 12.0
 _INSTALLED = False
-_ORIGINAL_SAFE_QUERY = ProviderManager._safe_query
 _ORIGINAL_PREDICT_TRAJECTORY = trajectory_mod.predict_trajectory
 
 
@@ -88,25 +84,6 @@ def _harden_prediction_freshness(prediction: Any, samples: Iterable[Any], *, now
     return replace(prediction, **changes)
 
 
-async def _bounded_safe_query(self: ProviderManager, provider: Any, latitude: float, longitude: float, radius_nm: int):
-    try:
-        return await asyncio.wait_for(_ORIGINAL_SAFE_QUERY(self, provider, latitude, longitude, radius_nm), timeout=_PROVIDER_DEADLINE_S)
-    except asyncio.TimeoutError:
-        if hasattr(provider, "record_failure"):
-            provider.record_failure(f"Critical-path timeout (>{_PROVIDER_DEADLINE_S:.1f}s)", timeout=True)
-        else:
-            provider.error_count = int(getattr(provider, "error_count", 0) or 0) + 1
-            provider.last_error = f"Critical-path timeout (>{_PROVIDER_DEADLINE_S:.1f}s)"
-        logger.warning(
-            "adsb_provider_critical_timeout provider=%s deadline_s=%.1f circuit=%s cooldown_s=%.1f",
-            getattr(provider, "name", "unknown"),
-            _PROVIDER_DEADLINE_S,
-            getattr(provider, "circuit_state", "unknown"),
-            float(getattr(provider, "cooldown_remaining_s", 0.0) or 0.0),
-        )
-        return []
-
-
 def _critical_predict_trajectory(samples, user_lat, user_lon, alert_radius_km, **kwargs):
     sample_list = list(samples)
     call_kwargs = dict(kwargs)
@@ -129,11 +106,9 @@ def install_critical_timing_guards() -> None:
     global _INSTALLED
     if _INSTALLED:
         return
-    ProviderManager._safe_query = _bounded_safe_query
     trajectory_mod.predict_trajectory = _critical_predict_trajectory
     _INSTALLED = True
     logger.info(
-        "Critical alert timing guards enabled: provider_deadline=%.1fs speed_dependent_live_freshness=true missing_speed_fallback=%.0fs",
-        _PROVIDER_DEADLINE_S,
+        "Critical alert timing guards enabled: speed_dependent_live_freshness=true missing_speed_fallback=%.0fs",
         _MISSING_SPEED_FRESHNESS_S,
     )

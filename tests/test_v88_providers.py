@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import time as real_time
 from types import MethodType, SimpleNamespace
 
@@ -14,7 +14,15 @@ from app.aircraft.api_keys import OpenSkyKey, OpenSkyKeyManager
 from app.intelligence import next60_engine_v61 as next60
 from app.intelligence import route_guard, route_history
 from app.intelligence.flight_positions import FlightPositions
-from app.worker import cadence_guard_v423, monitor, runtime_recovery_hotfix, v35, v36
+from app.intelligence.trajectory import TrajectoryHistoryStore
+from app.worker import lookout as lookout_module
+from app.worker import monitor
+from app.worker.areas import AreaMap
+from app.worker.geo import haversine
+from app.worker.lookout import Lookout
+from app.worker.scale_v53 import build_user_spatial_index
+from app.worker.sky import Sky
+from tests.virtual_time import run_virtually
 
 
 class Clock:
@@ -33,7 +41,7 @@ class Clock:
 @pytest.fixture
 def clock(monkeypatch):
     c = Clock()
-    for module in (P, v35, route_guard):
+    for module in (P, route_guard):
         monkeypatch.setattr(module, "time", c)
     return c
 
@@ -69,35 +77,45 @@ def _user(uid: int, lat: float, lon: float, radius: float = 30.0) -> dict:
     return {"user_id": uid, "location": {"latitude": lat, "longitude": lon, "radius_km": radius}, "preferences": {}}
 
 
-def _install(monkeypatch, feeds: Feeds) -> P.ProviderManager:
-    """A manager as it is at runtime: with the guard that holds a change of source."""
+def _install(monkeypatch, feeds) -> P.ProviderManager:
     monkeypatch.setattr(P, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(feeds)))
+    monkeypatch.setattr(monitor, "_history", TrajectoryHistoryStore(max_age_s=120, max_samples=64))
+    monkeypatch.setattr(lookout_module, "remember_passes", lambda *_a: asyncio.sleep(0))
     manager = P.ProviderManager()
-    merge = P.ProviderManager._merge_results
-    if not getattr(P.ProviderManager, "_plane_source_guard_v589", False):
-        manager._merge_results = MethodType(
-            lambda self, rows: runtime_recovery_hotfix._guard_source_switches(self, merge(self, rows), now=P.time.time()), manager
-        )
     monkeypatch.setattr(monitor, "_provider_manager", manager)
     return manager
 
 
-async def test_providers_1_long_outage_of_one_source_does_not_break_polling(monkeypatch, clock):
+def _out_of_order(provider: P.AircraftDataProvider, seconds: float) -> None:
+    provider.circuit_state, provider._cooldown_until_mono = "open", real_time.monotonic() + seconds
+
+
+async def _watching(*users: dict) -> Lookout:
+    """The background task that asks for flight data, as the alert round starts it."""
+    lookout = Lookout(Sky())
+    lookout.watch(list(users))
+    lookout.ensure_running()
+    return lookout
+
+
+def test_providers_1_long_outage_of_one_source_does_not_break_polling(monkeypatch):
     """adsb.lol refusing for a day and a half must not take adsb.fi down with it."""
-    feeds = Feeds(clock)
-    feeds.answers["adsb.fi"] = [_plane("4bb001", 41.1, 29.0)]
-    manager = _install(monkeypatch, feeds)
-    lol = manager.adsb_lol
-    lol.consecutive_failures = 1026  # reached after about 34 hours of refusals at 120 s each
-    lol.circuit_state, lol._cooldown_until_mono = "open", clock.t - 1.0
-    region = v35.build_shared_regions([_user(1, 41.0, 29.0)])[0]
-    poller = v35.SharedRegionPoller()
-    poller._provider_cursor[region.key] = v35.PUBLIC_PROVIDERS.index("adsb.lol")
-    try:
-        poll = await poller.poll(region, cycle_number=0, stagger_new_regions=False)
-    except OverflowError as exc:
-        pytest.fail(f"the poll of the area crashed: {exc}")
-    assert [ac.icao24 for ac in poll.aircraft] == ["4bb001"]
+
+    async def scenario():
+        feeds = Feeds()
+        feeds.answers["adsb.fi"] = [_plane("4bb001", 41.1, 29.0)]
+        manager = _install(monkeypatch, feeds)
+        lol = manager.adsb_lol
+        lol.consecutive_failures = 1026  # reached after about 34 hours of refusals at 120 s each
+        _out_of_order(lol, -1.0)
+        _out_of_order(manager.adsb_fi, 20.0)  # so that adsb.lol is asked at all
+        lookout = await _watching(_user(1, 41.0, 29.0))
+        await asyncio.sleep(30.0)
+        assert feeds.count("adsb.lol") > 0 and lol.consecutive_failures > 1026
+        assert 0.0 < lol.cooldown_remaining_s <= lol.max_cooldown_s
+        return set(lookout.sky.known)
+
+    assert run_virtually(scenario()) == {"4bb001"}
 
 
 async def test_providers_2_two_callers_do_not_ask_adsb_fi_at_the_same_moment(monkeypatch):
@@ -154,106 +172,109 @@ async def test_providers_5_next60_does_not_keep_an_empty_sky_because_adsb_fi_was
     feeds.answers["adsb.fi"] = [_plane("4bb001", 41.1, 29.0)]
     manager = _install(monkeypatch, feeds)
     monkeypatch.setattr(next60, "_adsb_cache", {})
-    # The alert loop asked adsb.fi 1.9 s ago; it may be asked again in 0.1 s.
-    manager.adsb_fi._last_request_mono = real_time.monotonic() - 1.9
+    # The alert loop has just asked adsb.fi; it may be asked again in 0.1 s.
+    manager.adsb_fi._last_request_mono = real_time.monotonic() - manager.adsb_fi._min_interval + 0.1
     await next60._regional_live_aircraft(41.0, 29.0, 30.0)
     await asyncio.sleep(0.2)
     aircraft = await next60._regional_live_aircraft(41.0, 29.0, 30.0)
     assert [ac.icao24 for ac in aircraft] == ["4bb001"], "the only working source was busy for 0.1 s, yet the empty answer is kept for 45 s"
 
 
-async def test_providers_6_area_nobody_was_asked_about_is_not_an_empty_sky(monkeypatch, clock):
-    feeds = Feeds(clock)
-    feeds.answers["adsb.fi"] = [_plane("4bb001", 41.1, 29.0)]
-    manager = _install(monkeypatch, feeds)
-    for provider in manager._public_providers:
-        provider.circuit_state, provider._cooldown_until_mono = "open", clock.t + 1000.0
-    manager.adsb_fi._cooldown_until_mono = clock.t + 3.0
-    region = v35.build_shared_regions([_user(1, 41.0, 29.0)])[0]
-    poller = v35.SharedRegionPoller()
-    await poller.poll(region, cycle_number=0, stagger_new_regions=False)
-    assert not feeds.requests
-    clock.t += 5.0  # adsb.fi may be asked again
-    poll = await poller.poll(region, cycle_number=1, stagger_new_regions=False)
-    assert [ac.icao24 for ac in poll.aircraft] == ["4bb001"], "the area stays blind for 15 s although nobody was asked"
+def test_providers_6_area_nobody_was_asked_about_is_not_an_empty_sky(monkeypatch):
+    async def scenario():
+        feeds = Feeds()
+        feeds.answers["adsb.fi"] = [_plane("4bb001", 41.1, 29.0)]
+        manager = _install(monkeypatch, feeds)
+        for provider in manager._public_providers:
+            _out_of_order(provider, 1000.0)
+        _out_of_order(manager.adsb_fi, 3.0)
+        lookout = await _watching(_user(1, 41.0, 29.0))
+        await asyncio.sleep(2.0)
+        assert not feeds.requests
+        assert lookout.picture(41.0, 29.0, 100) is None, "nobody was asked, yet the sky is reported to be empty"
+        await asyncio.sleep(3.0)  # adsb.fi may be asked again
+        return [ac.icao24 for ac in lookout.picture(41.0, 29.0, 100) or []]
+
+    assert run_virtually(scenario()) == ["4bb001"], "the area stays blind although adsb.fi answers again"
 
 
-async def test_providers_7_overlapping_areas_with_different_sources_both_see_the_aircraft(monkeypatch, clock):
-    """Amsterdam is too far from Paris to share its area, but lies inside the circle asked for there."""
-    feeds = Feeds(clock)
-    feeds.answers["adsb.fi"] = feeds.answers["adsb.lol"] = [
-        _plane("4bb001", 52.2, 4.5),  # 35 km from Amsterdam
-        _plane("4bb002", 50.8, 4.3),  # next to Brussels, which keeps that area on the five-second cadence
-    ]
-    _install(monkeypatch, feeds)
-    regions = v35.build_shared_regions([_user(1, 48.9, 2.4), _user(2, 50.9, 4.4), _user(3, 51.5, -0.1), _user(4, 52.4, 4.9)])
-    assert [sorted(u["user_id"] for u in r.users) for r in regions] == [[1, 2, 3], [4]]
-    paris, amsterdam = regions
-    assert v35.haversine(paris.latitude, paris.longitude, 52.2, 4.5) < paris.radius_nm * 1.852
-    poller = v35.SharedRegionPoller()
-    poller._provider_cursor.update({paris.key: v35.PUBLIC_PROVIDERS.index("adsb.fi"), amsterdam.key: v35.PUBLIC_PROVIDERS.index("adsb.lol")})
-    seen = 0
-    for cycle in range(60):  # five minutes
-        await poller.poll(paris, cycle_number=cycle, stagger_new_regions=False)
-        poll = await poller.poll(amsterdam, cycle_number=cycle, stagger_new_regions=False)
-        seen += "4bb001" in {ac.icao24 for ac in poll.aircraft}
-        clock.t += 5.0
-    assert feeds.count("adsb.lol") > 10
-    assert seen > 0, "Amsterdam never gets the aircraft: every poll for Paris starts the confirmation again"
+def test_providers_7_overlapping_areas_with_different_sources_both_see_the_aircraft(monkeypatch):
+    """Two areas overlap and one is served by adsb.lol while the other one is served by adsb.fi."""
+
+    async def scenario():
+        _install(monkeypatch, Feeds())
+        users = [_user(1, 48.9, 2.4), _user(2, 52.4, 4.9)]
+        sky, index = Sky(), build_user_spatial_index(users)
+        oldest, sources = 0.0, set()
+        for step in range(120):  # ten minutes; every five seconds the picture of the other area arrives
+            source = ("adsb.fi", "adsb.lol")[step % 2]
+            row = _plane("4bb001", 51.0 + step * 0.002, 4.0)
+            sky.take(P.parse_adsb_response({"now": real_time.time(), "ac": [row]}, source=source), real_time.time(), index)
+            oldest = max(oldest, real_time.time() - sky.known["4bb001"].reported_at)
+            sources.add(sky.known["4bb001"].source)
+            await asyncio.sleep(5.0)
+        return oldest, sources
+
+    oldest, sources = run_virtually(scenario())
+    assert oldest <= 11.0, "one of the areas loses the aircraft: every report from the other source starts the confirmation again"
+    assert sources == {"adsb.fi"}, "the track hops between two sources"
 
 
-async def test_providers_8_new_neighbour_does_not_interrupt_an_area(monkeypatch, clock):
-    feeds = Feeds(clock)
-    feeds.answers["adsb.fi"] = [_plane("4bb001", 41.1, 29.0)]
-    _install(monkeypatch, feeds)
-    before = v35.build_shared_regions([_user(1, 41.0, 29.0)])[0]
-    after = v35.build_shared_regions([_user(1, 41.0, 29.0), _user(2, 41.01, 29.01)])[0]
-    for cycle in range(3):
-        poller = v35.SharedRegionPoller()
-        first = await poller.poll(before, cycle_number=0, stagger_new_regions=False)
-        assert first.aircraft
-        clock.t += 5.0
-        poller.prune({after.key})
-        poll = await poller.poll(after, cycle_number=cycle, stagger_new_regions=True)
-        assert poll.aircraft, f"user 1 lost the picture ({poll.provider_name}) because user 2 joined the area"
-        clock.t += 5.0
+def test_providers_8_new_neighbour_does_not_interrupt_an_area(monkeypatch):
+    async def scenario():
+        feeds = Feeds()
+        feeds.answers["adsb.fi"] = [_plane("4bb001", 41.1, 29.0)]
+        _install(monkeypatch, feeds)
+        first = _user(1, 41.0, 29.0)
+        lookout = await _watching(first)
+        await asyncio.sleep(3.0)
+        before = {key: state.looked_at for key, state in lookout.watched.items()}
+        assert len(before) == 1 and None not in before.values()
+        joined, moved = [first, _user(2, 41.01, 29.01)], [_user(1, 41.02, 29.0), _user(2, 41.01, 29.01)]
+        for users in (joined, moved, [first]):  # somebody joins, somebody moves a little, somebody leaves
+            lookout.watch(users)
+            assert {key: state.looked_at for key, state in lookout.watched.items()} == before, "the area starts again like a new one"
+            assert lookout.picture(41.0, 29.0, 100), "user 1 lost the picture"
+
+    run_virtually(scenario())
 
 
-async def test_providers_9_allowed_wait_and_answer_fit_into_the_poll_budget(monkeypatch):
-    """The poll may wait up to 2.1 s for adsb.fi and the answer may take 1.7 s, but all is cut at 2.75 s."""
-    feeds = Feeds()
-    feeds.answers["adsb.fi"] = [_plane("4bb001", 41.1, 29.0)]
-    feeds.delay_s = 1.0
-    manager = _install(monkeypatch, feeds)
-    for provider in manager._public_providers:
-        if provider is not manager.adsb_fi:
-            provider.circuit_state, provider._cooldown_until_mono = "open", real_time.monotonic() + 1000.0
-    manager.adsb_fi._last_request_mono = real_time.monotonic()
-    region = v35.build_shared_regions([_user(1, 41.0, 29.0)])[0]
-    poll = await cadence_guard_v423._poll_bounded(v35.SharedRegionPoller(), region, cycle_number=0, stagger_new_regions=False)
-    assert feeds.count("adsb.fi") == 1
-    assert poll.aircraft, f"adsb.fi was asked and its healthy answer thrown away ({poll.provider_name})"
+def test_providers_9_a_slow_answer_is_not_thrown_away(monkeypatch):
+    """Waiting for a turn and a slow answer used to share one limit of 2.75 s, after which a good answer was dropped."""
+
+    async def scenario():
+        feeds = Feeds()
+        feeds.answers["adsb.fi"] = [_plane("4bb001", 41.1, 29.0)]
+        feeds.delay_s = 5.0
+        manager = _install(monkeypatch, feeds)
+        manager.adsb_fi._last_request_mono = real_time.monotonic()
+        lookout = await _watching(_user(1, 41.0, 29.0))
+        await asyncio.sleep(6.5)
+        assert feeds.count("adsb.fi") == 1
+        return set(lookout.sky.known)
+
+    assert run_virtually(scenario()) == {"4bb001"}, "adsb.fi was asked and its healthy answer thrown away"
 
 
-async def test_providers_10_busy_area_stays_on_the_fast_cadence_during_a_change_of_source(monkeypatch, clock):
-    feeds = Feeds(clock)
-    near, far = _plane("4bb001", 41.1, 29.0), _plane("4bb002", 42.2, 29.0)
-    feeds.answers["adsb.fi"] = [near]
-    _install(monkeypatch, feeds)
-    region = v35.build_shared_regions([_user(1, 41.0, 29.0)])[0]
-    poller = v35.SharedRegionPoller()
-    poller._provider_cursor[region.key] = v35.PUBLIC_PROVIDERS.index("adsb.fi")
-    assert (await poller.poll(region, cycle_number=0, stagger_new_regions=False)).aircraft
-    feeds.answers.update({"adsb.fi": 429, "adsb.lol": [near, far]})
-    back_after = None
-    for step in range(1, 13):
-        clock.t += 5.0
-        poll = await poller.poll(region, cycle_number=step, stagger_new_regions=False)
-        if poll.fresh and "4bb001" in {ac.icao24 for ac in poll.aircraft}:
-            back_after = step * 5
-            break
-    # Three confirmations at the five-second cadence of an area with an aircraft near the user.
-    assert back_after is not None and back_after <= 15, f"the aircraft near the user is missing until {back_after} s"
+def test_providers_10_busy_area_stays_on_the_fast_cadence_during_a_change_of_source(monkeypatch):
+    async def scenario():
+        feeds = Feeds()
+        near = _plane("4bb001", 41.1, 29.0)
+        feeds.answers["adsb.fi"] = [near]
+        _install(monkeypatch, feeds)
+        lookout = await _watching(_user(1, 41.0, 29.0))
+        lookout.set_need(next(iter(lookout.watched)), close=True, aircraft=5)
+        await asyncio.sleep(21.0)
+        assert lookout.sky.known["4bb001"].source == "adsb.fi"
+        feeds.answers.update({"adsb.fi": 429, "adsb.lol": [near]})
+        last = lookout.sky.known["4bb001"].reported_at
+        while lookout.sky.known["4bb001"].source == "adsb.fi" and real_time.time() - last < 100.0:
+            assert lookout.picture(41.0, 29.0, 100), "the aircraft near the user is missing"
+            await asyncio.sleep(0.5)
+        return real_time.time() - last
+
+    back_after = run_virtually(scenario())
+    assert back_after <= 15.0, f"no new report of the aircraft near the user for {back_after:.0f} s"
 
 
 async def test_providers_11_one_refusal_does_not_use_up_two_opensky_accounts(monkeypatch):
@@ -281,9 +302,13 @@ async def test_providers_11_one_refusal_does_not_use_up_two_opensky_accounts(mon
 
 
 def test_providers_12_shared_area_on_the_date_line_has_a_valid_longitude():
-    region = v35.build_shared_regions([_user(1, -17.0, -179.9), _user(2, -16.5, 179.9)])[0]
-    assert len(region.users) == 2
-    assert -180.0 <= region.longitude <= 180.0, f"asked for longitude {region.longitude}"
+    users = [_user(1, -17.0, -179.9), _user(2, -16.5, 179.9)]
+    (area,) = AreaMap().update(users)
+    assert len(area.users) == 2
+    assert -180.0 <= area.longitude <= 180.0, f"asked for longitude {area.longitude}"
+    for user in users:
+        place = user["location"]
+        assert haversine(area.latitude, area.longitude, place["latitude"], place["longitude"]) + 150.0 < area.radius_nm * 1.852
 
 
 async def test_providers_13_expected_time_does_not_slip_while_a_position_is_reused(monkeypatch):
@@ -294,76 +319,46 @@ async def test_providers_13_expected_time_does_not_slip_while_a_position_is_reus
     monkeypatch.setattr(fp, "time", clock)
     monkeypatch.setattr(fp, "_take_turn", lambda: asyncio.sleep(0, result=True))
     row = {**_plane("4bb001", 46.0, 29.0), "flight": "THY1AB", "seen_pos": 1.0}
-    positions = FlightPositions(httpx.MockTransport(lambda _r: httpx.Response(200, json={"ac": [row]})))
+    asked = []
+    positions = FlightPositions(httpx.MockTransport(lambda r: asked.append(r) or httpx.Response(200, json={"ac": [row]})))
 
-    async def expected_at(now: datetime) -> datetime:
-        far = await positions.of(["THY1AB"])
-        at = now + timedelta(minutes=20)
-        doc = {"callsign": "THY1AB", "predicted_closest_km": 5.0, "prediction_horizon_s": 1200.0,
-               "predicted_cpa_at": at, "window_start": at, "window_end": at}
-        out = next60.reconcile_schedule_with_live([doc], list(far.values()), observer_lat=41.0, observer_lon=29.0, turned_away=set())
-        return out[0]["predicted_cpa_at"]
+    async def expected_at() -> float:
+        flight = (await positions.of(["THY1AB"]))["THY1AB"]
+        km = haversine(flight.latitude, flight.longitude, 41.0, 29.0)
+        return clock.time() + km / (flight.ground_speed * 1.852) * 3600.0
 
-    now = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
-    first = await expected_at(now)
+    first = await expected_at()
     clock.t += 80.0
-    second = await expected_at(now + timedelta(seconds=80))
-    assert abs((second - first).total_seconds()) < 20.0, f"expected {(second - first).total_seconds():.0f} s later than before"
+    second = await expected_at()
+    assert len(asked) == 1
+    assert abs(second - first) < 5.0, f"expected {second - first:.0f} s later than before"
 
 
-async def test_providers_14_refusals_do_not_starve_the_same_areas(monkeypatch, clock):
+def test_providers_14_refusals_do_not_starve_the_same_areas(monkeypatch):
     """adsb.fi refuses one request in four. Every area must still get its share."""
-    monkeypatch.setattr(v36, "time", clock)
-
-    async def sleep(seconds: float) -> None:
-        clock.t += seconds
-
-    class Asyncio:
-        def __getattr__(self, name):
-            return sleep if name == "sleep" else getattr(asyncio, name)
-
-    monkeypatch.setattr(v35, "asyncio", Asyncio())
-    feeds = Feeds(clock)
-    feeds.answers["adsb.fi"] = [_plane("4bb001", 0.0, 0.0)]
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        response = await feeds(request)
-        clock.t += 0.25
-        return httpx.Response(429) if request.url.host.endswith("adsb.fi") and feeds.count("adsb.fi") % 4 == 0 else response
-
-    _install(monkeypatch, handler)
     users = [_user(i + 1, 40.0, -150.0 + 30.0 * i) for i in range(10)]
-    served = {f"area {i + 1}": 0 for i in range(10)}
+    served = {i + 1: 0 for i in range(10)}
 
-    async def get_users():
-        return users
+    async def scenario():
+        feeds = Feeds()
+        feeds.answers["adsb.fi"] = [_plane("4bb001", 0.0, 0.0)]
 
-    async def nothing(*_args, **_kwargs):
-        return None
+        async def handler(request: httpx.Request) -> httpx.Response:
+            response = await feeds(request)
+            if not request.url.host.endswith("adsb.fi"):
+                return response
+            if feeds.count("adsb.fi") % 4 == 0:
+                return httpx.Response(429)
+            longitude = float(str(request.url).split("/lon/")[1].split("/")[0])
+            served[1 + round((longitude + 150.0) / 30.0)] += 1
+            return response
 
-    async def same(value):
-        return value
+        _install(monkeypatch, handler)
+        await _watching(*users)
+        await asyncio.sleep(1200.0)
 
-    async def process(region, *, cycle_number, stagger):
-        poll = await v35._shared_poller.poll(region, cycle_number=cycle_number, stagger_new_regions=stagger)
-        if poll.fresh and poll.aircraft:
-            served[f"area {region.users[0]['user_id']}"] += 1
-        return 0, poll
-
-    monkeypatch.setattr(v35, "_shared_poller", v35.SharedRegionPoller())
-    monkeypatch.setattr(v35, "_process_shared_region", process)
-    monkeypatch.setattr(v36, "_attach_admin_controls", same)
-    monkeypatch.setattr(v36, "_record_v36_metrics", nothing)
-    monkeypatch.setattr(v36, "_last_user_processed_mono", {})
-    for name, value in (("_get_active_users", get_users), ("_record_worker_heartbeat", nothing), ("_total_cycles", 0),
-                        ("_last_cycle_time", 0.0), ("_last_cycle_duration", 0.0)):
-        monkeypatch.setattr(monitor, name, value)
-    end = clock.t + 1200.0
-    while clock.t < end:
-        started = clock.t
-        await v36._monitor_cycle_v36()
-        clock.t += max(0.25, 5.0 - (clock.t - started))
-    assert min(served.values()) > 0, f"good polls per area in 20 minutes: {served}"
+    run_virtually(scenario())
+    assert min(served.values()) > 0.8 * max(served.values()), f"good pictures per area in 20 minutes: {served}"
 
 
 def test_providers_15_opensky_comes_back_on_the_next_day(monkeypatch):

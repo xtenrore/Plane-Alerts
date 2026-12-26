@@ -16,13 +16,20 @@ from app.v7.db import V7Database, utc_now_iso, v7_db
 logger = logging.getLogger(__name__)
 
 EmailSenderFn = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+OutlookFn = Callable[[], Awaitable[str | None]]
 _active_sender: EmailSenderFn | None = None
+_outlook: OutlookFn | None = None
 
 
-def register_email_sender(sender: EmailSenderFn | None) -> None:
-    """Register the active outbound email transport (wired in Phase 3 or tests)."""
-    global _active_sender
-    _active_sender = sender
+def register_email_sender(sender: EmailSenderFn | None, outlook: OutlookFn | None = None) -> None:
+    """Register the active outbound email transport, and who knows when it can send the next code."""
+    global _active_sender, _outlook
+    _active_sender, _outlook = sender, outlook
+
+
+async def next_code_at() -> str | None:
+    """None when a code can be sent now, else from when on (ISO time), or "" when nobody can tell."""
+    return await _outlook() if _outlook is not None else None
 
 
 def get_registered_email_sender() -> EmailSenderFn | None:
@@ -68,7 +75,7 @@ async def dispatch_auth_code_email(
         f"</div>"
     )
 
-    active_mode = str(db.get_setting("active_email_mode", "local_smtp"))
+    active_mode = str(await db.aget_setting("active_email_mode", "local_smtp"))
     await db.aexecute(
         """
         INSERT INTO email_delivery_logs (
@@ -120,7 +127,10 @@ async def dispatch_auth_code_email(
             """,
             (provider_id, provider_type, err, log_id),
         )
-        return {"log_id": log_id, "status": "failed", "error": err, "provider_type": provider_type}
+        return {
+            "log_id": log_id, "status": "failed", "error": err, "provider_type": provider_type,
+            "reason": str(result.get("reason") or ""), "retry_at": result.get("retry_at"),
+        }
     except Exception as exc:
         err = f"{type(exc).__name__}: {exc}"[:500]
         logger.warning("Auth code email delivery failed (log_id=%s): %s", log_id, err)

@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import socket
+import time
 from typing import Any
 from uuid import uuid4
 
-from app.v7.db import V7Database, utc_now_iso, v7_db
+from app.v7.db import OneConnection, V7Database, utc_now_iso, v7_db
 from app.v7.email.providers import (
     BrevoAPIProvider,
     CloudflareWorkerProvider,
@@ -18,6 +20,7 @@ from app.v7.email.providers import (
     DEFAULT_SUMMARY_FROM,
     EmailMessagePayload,
     EmailSendResult,
+    RESEND_ENDPOINT,
     ResendAPIProvider,
     SMTPProvider,
     load_fallback_resend_api_key,
@@ -25,6 +28,62 @@ from app.v7.email.providers import (
 from app.v7.security import SecretVault, secret_vault
 
 logger = logging.getLogger(__name__)
+
+
+CODE_PURPOSES = frozenset({"signup", "password_reset", "email_change"})
+_SHARE_OF_EXTRAS = 0.3  # of a daily allowance; the rest is kept for codes, without which nobody gets in
+_CODES_TRIED_FOR_S = 60.0
+_EXTRAS_TRIED_FOR_S = 10.0
+_GAP_S = {"resend": 0.125, "brevo": 0.125}  # Resend takes 10 requests a second
+_NOT_USED_UP = "(daily_limit <= 0 OR sent_today_date != ? OR sent_today < daily_limit)"
+
+
+def _next_day(now: datetime) -> datetime:
+    """Allowances count by the calendar day in UTC, ours and Resend's alike."""
+    return datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), timezone.utc)
+
+
+def extras_a_day(row: dict[str, Any]) -> int:
+    """How many emails that are not codes a sender may send a day; 0 is no limit."""
+    limit = int(row["daily_limit"] or 0)
+    return limit if row.get("owner_user_id") or not limit else max(1, int(limit * _SHARE_OF_EXTRAS))
+
+
+def _book(books: OneConnection, row: dict[str, Any], is_code: bool, now: datetime) -> bool:
+    """Take one message off today's allowance before it is sent, so that messages sent together are all counted."""
+    today = now.strftime("%Y-%m-%d")
+    rules, values = "id = ? AND paused_until <= ? AND " + _NOT_USED_UP, [row["id"], now.isoformat(), today]
+    if not is_code and int(row["daily_limit"] or 0) > 0:
+        rules += " AND (sent_today_date != ? OR extras_today < ?)"
+        values += [today, extras_a_day(row)]
+    extra = 0 if is_code else 1
+    return bool(books.execute(
+        f"""
+        UPDATE email_providers SET
+            sent_today = CASE WHEN sent_today_date = ? THEN sent_today + 1 ELSE 1 END,
+            extras_today = CASE WHEN sent_today_date = ? THEN extras_today + ? ELSE ? END,
+            sent_today_date = ?, updated_at = ?
+        WHERE {rules}
+        """,
+        (today, today, extra, extra, today, now.isoformat(), *values),
+    ).rowcount)
+
+
+def _note_outcome(books: OneConnection, row_id: str, result: EmailSendResult, is_code: bool, booked: datetime, paused_until: str) -> None:
+    now = utc_now_iso()
+    if result.ok:
+        books.execute(
+            "UPDATE email_providers SET last_error = '', paused_until = '', last_success_at = ?, updated_at = ? WHERE id = ?",
+            (now, now, row_id),
+        )
+        return
+    books.execute(
+        "UPDATE email_providers SET last_error = ?, paused_until = ?, updated_at = ? WHERE id = ?", (result.error[:300], paused_until, now, row_id)
+    )
+    books.execute(
+        "UPDATE email_providers SET sent_today = MAX(0, sent_today - 1), extras_today = MAX(0, extras_today - ?) WHERE id = ? AND sent_today_date = ?",
+        (0 if is_code else 1, row_id, booked.strftime("%Y-%m-%d")),
+    )
 
 
 class EmailManager:
@@ -38,6 +97,7 @@ class EmailManager:
         self.cf_worker_provider = CloudflareWorkerProvider()
         self.custom_smtp_provider = SMTPProvider(provider_type="custom_smtp")
         self.local_smtp_provider = SMTPProvider(provider_type="local_smtp")
+        self._next_turn: dict[str, float] = {}
 
     def _provider_impl(self, provider_type: str):
         mapping = {
@@ -50,17 +110,24 @@ class EmailManager:
         return mapping.get(provider_type)
 
     def ensure_default_providers(self) -> None:
-        """Auto-register Resend on verified mail.xtenrore.com when local secret key exists and DB has no resend provider."""
-        if not load_fallback_resend_api_key():
-            return
-        existing = self._db.fetch_one(
+        """Auto-register Resend on verified mail.xtenrore.com when local secret key exists and DB has no resend provider. Blocks."""
+        with self._db.connection() as conn:
+            missing = self._default_sender_missing(OneConnection(conn))
+        if missing:
+            with self._db.connection(write=True) as conn:
+                self._add_default_sender(OneConnection(conn))
+
+    @staticmethod
+    def _default_sender_missing(books: OneConnection) -> bool:
+        return books.fetch_one(
             "SELECT id FROM email_providers WHERE owner_user_id IS NULL AND provider_type = 'resend' LIMIT 1"
-        )
-        if existing is not None:
+        ) is None and bool(load_fallback_resend_api_key())
+
+    def _add_default_sender(self, books: OneConnection) -> None:
+        if not self._default_sender_missing(books):
             return
         now = utc_now_iso()
-        pid = uuid4().hex
-        self._db.execute(
+        books.execute(
             """
             INSERT INTO email_providers (
                 id, owner_user_id, name, provider_type, priority, enabled,
@@ -70,76 +137,48 @@ class EmailManager:
             ) VALUES (?, NULL, 'Resend (mail.xtenrore.com)', 'resend', 10, 1, ?, 'Plane Alerts', ?, '', 100, 0, '', '', NULL, ?, ?)
             """,
             (
-                pid,
+                uuid4().hex,
                 DEFAULT_SUMMARY_FROM,
-                json.dumps({"endpoint": "https://api.resend.com/emails", "use_local_secret_fallback": True}),
+                json.dumps({"endpoint": RESEND_ENDPOINT, "use_local_secret_fallback": True}),
                 now,
                 now,
             ),
         )
         # Prefer auto_failover/resend if still on untouched default local_smtp
-        if self._db.get_setting("active_email_mode", "local_smtp") == "local_smtp":
-            self._db.set_settings({"active_email_mode": "auto_failover"})
+        if books.get_setting("active_email_mode", "local_smtp") == "local_smtp":
+            books.set_settings({"active_email_mode": "auto_failover"})
 
-    def _select_candidates(self, *, owner_user_id: str | None = None) -> list[dict[str, Any]]:
-        """Return ordered candidate provider rows, honoring user override -> active_email_mode -> failover."""
-        candidates: list[dict[str, Any]] = []
-        if owner_user_id:
-            user_rows = self._db.fetch_all(
-                """
-                SELECT * FROM email_providers
-                WHERE owner_user_id = ? AND enabled = 1
-                ORDER BY priority ASC, created_at ASC
-                """,
-                (owner_user_id,),
-            )
-            candidates.extend(user_rows)
+    async def _senders(self, owner_user_id: str | None = None, *, only_own: bool = False) -> list[dict[str, Any]]:
+        """The senders to try, in order: a user's own ones, then the server's."""
+        senders, missing = await self._db.aread(lambda books: (
+            self._senders_from(books, owner_user_id, only_own), not only_own and self._default_sender_missing(books)
+        ))
+        if missing:
+            await self._db.awrite(self._add_default_sender)
+            return await self._senders(owner_user_id, only_own=only_own)
+        return senders
 
-        global_rows = self._db.fetch_all(
+    def _senders_from(self, books: OneConnection, owner_user_id: str | None, only_own: bool) -> list[dict[str, Any]]:
+        senders = books.fetch_all(
             """
-            SELECT * FROM email_providers
-            WHERE owner_user_id IS NULL AND enabled = 1
-            ORDER BY priority ASC, created_at ASC
-            """
+            SELECT p.*, u.role AS owner_role FROM email_providers p JOIN users u ON u.id = p.owner_user_id
+            WHERE p.owner_user_id = ? AND p.enabled = 1 ORDER BY p.priority ASC, p.created_at ASC
+            """,
+            (owner_user_id,),
+        ) if owner_user_id else []
+        if only_own:
+            return senders
+        shared = books.fetch_all(
+            "SELECT * FROM email_providers WHERE owner_user_id IS NULL AND enabled = 1 ORDER BY priority ASC, created_at ASC"
         )
-        mode = str(self._db.get_setting("active_email_mode", "auto_failover") or "auto_failover")
-        if mode == "auto_failover":
-            candidates.extend(global_rows)
-        else:
-            preferred = [r for r in global_rows if r["provider_type"] == mode]
-            others = [r for r in global_rows if r["provider_type"] != mode]
-            # Put mode-matched providers first; if none configured for mode, fall back cleanly
-            candidates.extend(preferred or others)
-
-        # Fallback virtual Resend provider if local secret exists even when table is empty
-        if not candidates and load_fallback_resend_api_key():
-            candidates.append(
-                {
-                    "id": None,
-                    "name": "Resend (env/secret)",
-                    "provider_type": "resend",
-                    "from_email": DEFAULT_SUMMARY_FROM,
-                    "from_name": "Plane Alerts",
-                    "config_json": '{"endpoint":"https://api.resend.com/emails"}',
-                    "encrypted_secrets": "",
-                    "daily_limit": 100,
-                    "sent_today": 0,
-                    "sent_today_date": "",
-                }
-            )
-        return candidates
-
-    def _within_daily_quota(self, row: dict[str, Any], today_utc: str) -> bool:
-        limit = int(row.get("daily_limit") or 0)
-        if limit <= 0:
-            return True
-        if str(row.get("sent_today_date") or "") != today_utc:
-            return True
-        return int(row.get("sent_today") or 0) < limit
+        mode = str(books.get_setting("active_email_mode", "auto_failover") or "auto_failover")
+        # Put mode-matched providers first; if none configured for mode, fall back cleanly
+        preferred = shared if mode == "auto_failover" else [row for row in shared if row["provider_type"] == mode]
+        return senders + (preferred or shared)
 
     def _decrypt_provider_secrets(self, row: dict[str, Any]) -> dict[str, Any]:
         enc = str(row.get("encrypted_secrets") or "").strip()
-        if not enc or not row.get("id"):
+        if not enc:
             return {}
         try:
             return self._vault.decrypt_dict(enc, aad=f"email_provider:{row['id']}")
@@ -147,18 +186,28 @@ class EmailManager:
             logger.warning("Could not decrypt secrets for email provider %s: %s", row.get("id"), exc)
             return {}
 
+    async def next_code_at(self) -> str | None:
+        """None when a code can be sent now, else from when on (ISO time), or "" when nobody can tell."""
+        now = datetime.now(timezone.utc)
+        senders, today = await self._senders(), now.strftime("%Y-%m-%d")
+        free_from = []
+        for row in senders:
+            used_up = int(row["daily_limit"] or 0) > 0 and row["sent_today_date"] == today and int(row["sent_today"]) >= int(row["daily_limit"])
+            free_from.append(max(str(row["paused_until"]), _next_day(now).isoformat() if used_up else ""))
+        earliest = min(free_from, default=None)
+        if earliest is None:
+            return ""
+        return earliest if earliest > now.isoformat() else None
+
     async def send_email(
         self,
         msg: EmailMessagePayload,
         *,
         owner_user_id: str | None = None,
         record_log: bool = True,
+        only_own: bool = False,
     ) -> EmailSendResult:
-        """Send an email through ordered providers with quota check & automatic failover."""
-        self.ensure_default_providers()
-        today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        candidates = self._select_candidates(owner_user_id=owner_user_id)
-
+        """Send through the first sender that takes the message. Short trouble is waited out, longest for codes."""
         log_id = uuid4().hex if record_log else None
         if log_id:
             await self._db.aexecute(
@@ -171,99 +220,99 @@ class EmailManager:
                 (log_id, msg.user_id, msg.to, msg.purpose, msg.subject[:200], utc_now_iso()),
             )
 
-        if not candidates:
-            err = "No enabled email providers configured."
-            if log_id:
-                await self._db.aexecute(
-                    "UPDATE email_delivery_logs SET status = 'failed', error_message = ? WHERE id = ?",
-                    (err, log_id),
-                )
-            return EmailSendResult(ok=False, error=err)
+        is_code, key, attempts = msg.purpose in CODE_PURPOSES, uuid4().hex, 0
+        give_up_at, pause = time.monotonic() + (_CODES_TRIED_FOR_S if is_code else _EXTRAS_TRIED_FOR_S), 1.0
+        while True:
+            result, tried = await self._try_each(msg, owner_user_id, only_own, key)
+            attempts += tried
+            wait = max(pause, result.retry_after_s)
+            if result.ok or result.reason != "busy" or time.monotonic() + wait > give_up_at:
+                break
+            await asyncio.sleep(wait)
+            pause *= 2.0
 
-        errors: list[str] = []
-        attempts = 0
-        for row in candidates:
-            if not self._within_daily_quota(row, today_utc):
-                errors.append(f"{row['name']}: daily_limit_reached")
-                continue
-            impl = self._provider_impl(str(row["provider_type"]))
-            if impl is None:
-                continue
-
-            attempts += 1
-            try:
-                cfg = json.loads(row.get("config_json") or "{}")
-            except Exception:
-                cfg = {}
-            sec = self._decrypt_provider_secrets(row)
-            if row["provider_type"] == "resend" and not row.get("owner_user_id") and not sec.get("api_key"):
-                # The server's own key is only for the server's own senders, never for one a user added.
-                sec = {**sec, "api_key": load_fallback_resend_api_key()}
-
-            # Respect provider's configured sender unless msg explicitly overrides for auth/summary
-            effective_from = msg.from_email
-            if row.get("from_email"):
-                if msg.purpose in {"signup", "password_reset", "email_change"} and str(row["from_email"]).endswith(f"@{DEFAULT_FROM_DOMAIN}"):
-                    effective_from = DEFAULT_AUTH_FROM
-                else:
-                    effective_from = str(row["from_email"])
-            effective_msg = EmailMessagePayload(
-                to=msg.to,
-                subject=msg.subject,
-                text=msg.text,
-                html=msg.html,
-                from_email=effective_from,
-                from_name=str(row.get("from_name") or msg.from_name or "Plane Alerts"),
-                reply_to=msg.reply_to,
-                purpose=msg.purpose,
-                user_id=msg.user_id,
-            )
-
-            result = await impl.send(
-                effective_msg,
-                config=cfg,
-                secrets=sec,
-                provider_id=row.get("id"),
-                provider_name=str(row.get("name") or row["provider_type"]),
-            )
-            now = utc_now_iso()
-            if result.ok:
-                if row.get("id"):
-                    sent_today = (int(row.get("sent_today") or 0) + 1) if row.get("sent_today_date") == today_utc else 1
-                    await self._db.aexecute(
-                        """
-                        UPDATE email_providers
-                        SET sent_today = ?, sent_today_date = ?, last_error = '', last_success_at = ?, updated_at = ?
-                        WHERE id = ?
-                        """,
-                        (sent_today, today_utc, now, now, row["id"]),
-                    )
-                if log_id:
-                    await self._db.aexecute(
-                        """
-                        UPDATE email_delivery_logs
-                        SET status = 'sent', provider_id = ?, provider_type = ?, attempts = ?,
-                            error_message = '', sent_at = ?
-                        WHERE id = ?
-                        """,
-                        (result.provider_id, result.provider_type, attempts, now, log_id),
-                    )
-                return result
-
-            errors.append(f"{row['name']}: {result.error}")
-            if row.get("id"):
-                await self._db.aexecute(
-                    "UPDATE email_providers SET last_error = ?, updated_at = ? WHERE id = ?",
-                    (result.error[:300], now, row["id"]),
-                )
-
-        combined_err = " | ".join(errors)[:480] or "All configured email providers failed."
         if log_id:
             await self._db.aexecute(
-                "UPDATE email_delivery_logs SET status = 'failed', attempts = ?, error_message = ? WHERE id = ?",
-                (max(1, attempts), combined_err, log_id),
+                """
+                UPDATE email_delivery_logs
+                SET status = ?, provider_id = ?, provider_type = ?, attempts = ?, error_message = ?, sent_at = ?
+                WHERE id = ?
+                """,
+                (
+                    "sent" if result.ok else "failed", result.provider_id, result.provider_type, max(1, attempts),
+                    result.error, utc_now_iso() if result.ok else None, log_id,
+                ),
             )
-        return EmailSendResult(ok=False, error=combined_err)
+        return result
+
+    async def _try_each(
+        self, msg: EmailMessagePayload, owner_user_id: str | None, only_own: bool, key: str
+    ) -> tuple[EmailSendResult, int]:
+        """One round over all senders: the result, and how many were really asked."""
+        senders = await self._senders(owner_user_id, only_own=only_own)
+        if not senders:
+            return EmailSendResult(ok=False, error="No enabled email providers configured.", reason="not_set_up"), 0
+        is_code, errors, reasons, waits, asked = msg.purpose in CODE_PURPOSES, [], [], [], 0
+        for row in senders:
+            impl, now = self._provider_impl(str(row["provider_type"])), datetime.now(timezone.utc)
+            if impl is None:
+                continue
+            if not await self._db.awrite(lambda books: _book(books, row, is_code, now)):
+                errors.append(f"{row['name']}: daily_limit_reached")
+                reasons.append("used_up")
+                continue
+            asked += 1
+            await self._wait_for_turn(row)
+            result = await self._send_through(impl, row, msg, key)
+            paused_until = ""
+            if result.reason == "used_up":
+                paused_until = (_next_day(now) if "daily" in result.error or result.http_status == 402 else now + timedelta(hours=6)).isoformat()
+            elif result.reason == "busy" and result.retry_after_s:
+                self._next_turn[row["id"]] = time.monotonic() + result.retry_after_s
+            await self._db.awrite(lambda books: _note_outcome(books, row["id"], result, is_code, now, paused_until))
+            if result.ok:
+                return result, asked
+            errors.append(f"{row['name']}: {result.error}")
+            reasons.append(result.reason)
+            waits.append(result.retry_after_s)
+
+        reason = next((kind for kind in ("busy", "used_up", "refused") if kind in reasons), "not_set_up")
+        return EmailSendResult(
+            ok=False, error=" | ".join(errors)[:480] or "All configured email providers failed.", reason=reason,
+            retry_after_s=min(waits, default=0.0), retry_at=await self._retry_at(is_code) if reason == "used_up" else None,
+        ), asked
+
+    async def _retry_at(self, is_code: bool) -> str:
+        return (is_code and await self.next_code_at()) or _next_day(datetime.now(timezone.utc)).isoformat()
+
+    async def _wait_for_turn(self, row: dict[str, Any]) -> None:
+        now = time.monotonic()
+        turn = max(now, self._next_turn.get(row["id"], 0.0))
+        self._next_turn[row["id"]] = turn + _GAP_S.get(str(row["provider_type"]), 0.0)
+        if turn > now:
+            await asyncio.sleep(turn - now)
+
+    async def _send_through(self, impl: Any, row: dict[str, Any], msg: EmailMessagePayload, key: str) -> EmailSendResult:
+        try:
+            cfg = json.loads(row.get("config_json") or "{}")
+        except Exception:
+            cfg = {}
+        sec = self._decrypt_provider_secrets(row)
+        if row["provider_type"] == "resend" and not row.get("owner_user_id") and not sec.get("api_key"):
+            # The server's own key is only for the server's own senders, never for one a user added.
+            sec = {**sec, "api_key": await asyncio.to_thread(load_fallback_resend_api_key)}
+
+        # Respect provider's configured sender unless msg explicitly overrides for auth/summary
+        effective_from = str(row.get("from_email") or msg.from_email)
+        if msg.purpose in CODE_PURPOSES and effective_from.endswith(f"@{DEFAULT_FROM_DOMAIN}"):
+            effective_from = DEFAULT_AUTH_FROM
+        letter = replace(msg, from_email=effective_from, from_name=str(row.get("from_name") or msg.from_name or "Plane Alerts"))
+        extra: dict[str, Any] = {}
+        if isinstance(impl, SMTPProvider):
+            extra["inside_allowed"] = not row.get("owner_user_id") or row.get("owner_role") in {"owner", "admin"}
+        return await impl.send(
+            letter, config=cfg, secrets=sec, provider_id=row["id"], provider_name=str(row["name"] or row["provider_type"]), key=key, **extra
+        )
 
     async def send_auth_code_callback(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Bridge callback registered with app.v7.verification_dispatcher.register_email_sender()."""
@@ -285,6 +334,8 @@ class EmailManager:
             "provider_type": res.provider_type,
             "message_id": res.message_id,
             "error": res.error,
+            "reason": res.reason,
+            "retry_at": res.retry_at,
         }
 
     async def diagnose(
@@ -350,7 +401,7 @@ class EmailManager:
             asyncio.to_thread(_probe_dns),
         )
         report: dict[str, Any] = {
-            "active_email_mode": self._db.get_setting("active_email_mode", "auto_failover"),
+            "active_email_mode": await self._db.aget_setting("active_email_mode", "auto_failover"),
             "resend_local_secret_present": bool(load_fallback_resend_api_key()),
             "ports": ports,
             "dns": dns_info,

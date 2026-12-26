@@ -29,6 +29,7 @@ class NormalizedAircraft(BaseModel):
     aircraft_type: str = "UNKNOWN"
     registration: str = ""
     operator: str = ""
+    built_year: int | None = None
     observed_at: float | None = None
     received_at: float | None = None
     source: str = ""

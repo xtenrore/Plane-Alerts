@@ -37,10 +37,7 @@ class FlightAlertPayload:
         import time as _time
 
         default_actions = self.actions or (
-            [
-                {"action": "view", "title": "View Flight"},
-                {"action": "not_helpful", "title": "Not Helpful"},
-            ]
+            [{"action": "view", "title": "View Flight"}]
             if self.kind == "flight_alert"
             else [{"action": "open", "title": "Open Plane Alerts"}]
         )
@@ -81,6 +78,10 @@ class ChannelResult:
     failed: int = 0
     skipped: bool = False
     details: list[dict[str, Any]] = field(default_factory=list)
+    again: bool = False  # a failure that may be over in a moment
+    busy: bool = False  # the service is out of reach or has a long line, so the pause does not grow
+    retry_after_s: float = 0.0
+    served: list[str] = field(default_factory=list)  # the devices or chats that have the message now
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -103,4 +104,7 @@ class NotificationChannel(Protocol):
         payload: FlightAlertPayload,
         *,
         target_subscription_id: str | None = None,
-    ) -> ChannelResult: ...
+        skip: frozenset[str] = frozenset(),
+    ) -> ChannelResult:
+        """Send to every device of a user except those in `skip`, which already have the message."""
+        ...

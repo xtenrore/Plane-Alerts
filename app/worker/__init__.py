@@ -5,16 +5,6 @@ import sys
 # Keep unit-test imports side-effect free. Production imports of app.worker.*
 # install the monitoring reliability guards before monitor.py binds its symbols.
 if "pytest" not in sys.modules:
-    from app.worker.reliability import install_reliability_guards
-
-    install_reliability_guards()
-
-    # Bound repetitive cached zero-jump rejection diagnostics without changing
-    # rejection decisions or non-zero-jump diagnostics.
-    from app.worker.outlier_log_guard import install_outlier_log_guard
-
-    install_outlier_log_guard()
-
     # v5.3 changes only the observer-independent base motion projection. Install
     # it before every established trajectory safety wrapper is imported so the
     # wrapper chain remains: shared base -> v4.3 -> v4.4 -> v4.6 -> critical
@@ -60,8 +50,7 @@ if "pytest" not in sys.modules:
 
     install_operational_volume_v561()
 
-    # Production recovery: stabilize public-provider handoffs before they feed
-    # trajectory history and read Next60 history from the authoritative volume.
+    # Production recovery: read Next60 history from the authoritative volume.
     from app.worker.runtime_recovery_hotfix import install_runtime_recovery_hotfix
 
     install_runtime_recovery_hotfix()
@@ -90,28 +79,15 @@ if "pytest" not in sys.modules:
 
     install_destination_path_guard()
 
-    # Cap individual ADS-B provider latency and prevent stale observations from
-    # creating brand-new approach alerts.
+    # Prevent stale observations from creating brand-new approach alerts.
     from app.worker.critical_timing import install_critical_timing_guards
 
     install_critical_timing_guards()
 
-    # v4.3 profile filtering runs before v4.2.3 batching so one state snapshot
-    # covers all custom-radius groups in a user evaluation.
-    from app.worker.profile_filter_guard_v43 import install_profile_filter_guard_v43
-
-    install_profile_filter_guard_v43()
-
-    # v4.2.3 bounds provider latency, batches state reads and moves provider
-    # learning out of the five-second path.
+    # One read of the alert states per user and round.
     from app.worker.cadence_guard_v423 import install_cadence_guard_v423
 
     install_cadence_guard_v423()
-
-    # v4.2.4 prevents ordinary scheduler jitter from creating ~10-second skips.
-    from app.worker.cadence_due_guard_v424 import install_cadence_due_guard_v424
-
-    install_cadence_due_guard_v424()
 
     # v4.8 installs last so it can replace only the remaining storage-facing
     # hooks from v4.2.3/v4.4. Prediction, destination/path and notification

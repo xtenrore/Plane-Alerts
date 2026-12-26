@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import getpass
 import hashlib
@@ -12,16 +14,19 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
+from xml.sax.saxutils import escape
 
 REPO = "xtenrore/Plane-Alerts"
 REPO_URL = f"https://github.com/{REPO}.git"
@@ -102,8 +107,12 @@ def claim_cloud_pairing(cloud_url: str, pairing_session_id: str, poll_secret: st
 
 
 def run(cmd: list[str], *, cwd: Path | None = None, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess[str]:
+    environment = None
+    if cmd[0] == "git" and cwd is not None:
+        # The updater runs as root. Git refuses a folder that belongs to somebody else unless it is told to trust it.
+        environment = {**os.environ, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.directory", "GIT_CONFIG_VALUE_0": str(cwd)}
     return subprocess.run(cmd, cwd=str(cwd) if cwd else None, check=check, text=True,
-                          capture_output=capture)
+                          capture_output=capture, env=environment)
 
 
 def now_iso() -> str:
@@ -168,23 +177,43 @@ def render_env(template: Path, updates: dict[str, str]) -> str:
 
 def redact_value(key: str, value: str) -> str:
     upper = key.upper()
-    if upper in SECRET_KEYS or any(token in upper for token in ("TOKEN", "SECRET", "PASSWORD", "API_KEY", "AUTHORIZATION")):
+    if upper in SECRET_KEYS or (value and any(word in upper for word in ("TOKEN", "SECRET", "PASS", "KEY", "AUTH", "CREDENTIAL"))):
         return "***"
+    parsed = urlsplit(value) if "://" in value else None
+    if parsed is not None and "@" in parsed.netloc:
+        return f"{parsed.scheme}://***@{parsed.netloc.rpartition('@')[2]}"
     if upper in {"LOCAL_ADSB_RECEIVER_LATITUDE", "LOCAL_ADSB_RECEIVER_LONGITUDE"}:
         return "***"
-    if upper == "MONGO_URI":
-        parsed = urlsplit(value)
-        return f"{parsed.scheme or 'mongodb'}://***@{parsed.hostname or 'configured-host'}"
     return value
 
 
-def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+def write_text_atomic(path: Path, text: str) -> None:
+    """The old file stays until the new one is complete, also when the disk is full or the power goes. Only the owner may read it."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as handle:
-        json.dump(payload, handle, indent=2, sort_keys=True)
-        handle.write("\n")
-        tmp = Path(handle.name)
-    tmp.replace(path)
+    handle = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False)  # made with mode 600
+    tmp = Path(handle.name)
+    try:
+        with handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    write_text_atomic(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
+
+
+def read_json(path: Path) -> dict[str, Any]:
+    """What a file holds, or nothing when it is missing or unreadable."""
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
 
 
 def harden_env(path: Path) -> None:
@@ -292,13 +321,48 @@ def venv_python(root: Path) -> Path:
     return root / (".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python")
 
 
+def wheel_folder(root: Path) -> Path:
+    return installation_paths(root)[1].parent / "wheels-for-update"
+
+
+def airport_sources(root: Path) -> str:
+    """A fingerprint of everything the airport database is made from. Empty when the release has none."""
+    script = root / "scripts/build_airport_database.py"
+    if not script.is_file():
+        return ""
+    digest = hashlib.sha256()
+    aviation = root / "data/aviation"
+    for path in (script, *sorted(aviation.glob("ourairports/*.json")), *sorted(aviation.glob("overrides/*.json"))):
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+AIRPORTS = Path("data/aviation/compiled/global_airports.sqlite3")
+AIRPORTS_MADE_FROM = Path("data/aviation/compiled/global_airports.made-from")
+
+
+def build_airports(root: Path, python: Path) -> None:
+    """The sources come from the internet, so they are only fetched when they changed."""
+    sources, made_from = airport_sources(root), root / AIRPORTS_MADE_FROM
+    if not sources or ((root / AIRPORTS).is_file() and made_from.is_file() and made_from.read_text(encoding="utf-8") == sources):
+        return
+    run([str(python), str(root / "scripts/build_airport_database.py")], cwd=root)
+    made_from.parent.mkdir(parents=True, exist_ok=True)
+    made_from.write_text(sources, encoding="utf-8")
+
+
 def install_dependencies(root: Path) -> None:
     py = venv_python(root)
     if not py.exists():
         run([sys.executable, "-m", "venv", str(root / ".venv")])
-    run([str(py), "-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel"])
-    run([str(py), "-m", "pip", "install", "-r", str(root / "requirements.txt")])
-    run([str(py), str(root / "scripts/build_airport_database.py")], cwd=root)
+    install = [str(py), "-m", "pip", "install"]
+    wheels = wheel_folder(root)
+    if (wheels / "complete").is_file():  # an update fetched everything while the server was still running
+        run([*install, "--no-index", "--find-links", str(wheels), "-r", str(root / "requirements.txt")])
+    else:
+        run([*install, "--upgrade", "pip", "setuptools", "wheel"])
+        run([*install, "-r", str(root / "requirements.txt")])
+    build_airports(root, py)
 
 
 def installation_paths(root: Path) -> tuple[Path, Path, Path]:
@@ -307,23 +371,42 @@ def installation_paths(root: Path) -> tuple[Path, Path, Path]:
     return root / ".env", data / "installation.json", data / "setup-state.json"
 
 
+def old_default_places() -> Path:
+    """Where the server keeps its databases when the settings do not name a place (app/local_database_v55.py)."""
+    if os.name == "nt":
+        return Path(os.environ.get("PROGRAMDATA") or Path.home()) / "PlaneAlerts" / "data"
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "plane-alerts"
+
+
+def database_places(data_dir: Path, current: dict[str, str]) -> dict[str, str]:
+    """Where the databases are. Files that are in use already are never swapped for empty ones."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+
+    def folder_of(name: str) -> Path:
+        in_use = old_default_places()
+        return in_use if (in_use / name).is_file() and not (data_dir / name).is_file() else data_dir
+
+    main = current.get("SQLITE_PATH") or str(folder_of("planealerts.db") / "planealerts.db")
+    beside = Path(main).parent if current.get("SQLITE_PATH") else folder_of("planealerts_v7.db")  # as app/v7/db.py looks for it
+    return {"SQLITE_PATH": main, "V7_SQLITE_PATH": current.get("V7_SQLITE_PATH") or str(beside / "planealerts_v7.db")}
+
+
 def configure(root: Path, *, reconfigure: bool = False) -> dict[str, Any]:
     env_path, metadata_path, checkpoint_path = installation_paths(root)
     current = parse_env(env_path)
     state = {"step": "configuration", "updated_at": now_iso(), "secrets": "not-stored"}
     write_json_atomic(checkpoint_path, state)
 
-    db_choice = choose("Database", ["Local Database (SQLite)", "MongoDB Atlas", "Existing MongoDB Server"], 1)
+    # Enter always keeps what is set up. Another database would look like all data was gone.
+    uses_mongodb = bool(current) and current.get("DATABASE_BACKEND", "").lower() in {"mongodb", "mongo"}
+    db_choice = choose("Database", ["Local Database (SQLite)", "MongoDB Atlas", "Existing MongoDB Server"], 3 if uses_mongodb else 1)
     updates: dict[str, str] = {
         "PLANE_ALERTS_COMMUNITY_SELF_HOST": "true",
-        "HOST": "0.0.0.0",
+        "HOST": current.get("HOST") or "0.0.0.0",
+        **database_places(metadata_path.parent / "data", current),
     }
     if db_choice == 1:
         updates["DATABASE_BACKEND"] = "sqlite"
-        data_dir = metadata_path.parent / "data"
-        data_dir.mkdir(parents=True, exist_ok=True)
-        updates["SQLITE_PATH"] = str(data_dir / "planealerts.db")
-        updates["V7_SQLITE_PATH"] = str(data_dir / "planealerts_v7.db")
         updates["MONGO_URI"] = current.get("MONGO_URI", "mongodb://localhost:27017")
     else:
         updates["DATABASE_BACKEND"] = "mongodb"
@@ -341,7 +424,7 @@ def configure(root: Path, *, reconfigure: bool = False) -> dict[str, Any]:
             "LAN Only (0.0.0.0:8000 — private home network)",
             "LAN + Connected to planealerts.xtenrore.com (Zero port forwarding — remote GUI & native iOS/Android push)",
         ],
-        1,
+        2 if current.get("V7_EXPOSURE_MODE") == "lan_plus_cloud" else 1,
     )
     if exposure_choice == 2:
         updates["V7_EXPOSURE_MODE"] = "lan_plus_cloud"
@@ -383,7 +466,7 @@ def configure(root: Path, *, reconfigure: bool = False) -> dict[str, Any]:
         if choose("Telegram validation failed", ["Try again", "Skip Legacy Telegram"], 1) == 2:
             break
 
-    open_choice = choose("OpenSky", ["Skip OpenSky for now", "Configure one OAuth2 client credential"], 1)
+    open_choice = choose("OpenSky", ["Keep the OpenSky credential" if current.get("OPENSKY_1") else "Skip OpenSky for now", "Configure one OAuth2 client credential"], 1)
     if open_choice == 2:
         print("OpenSky uses OAuth2 client credentials. Enter clientId:clientSecret; the secret is never logged.")
         while True:
@@ -397,7 +480,7 @@ def configure(root: Path, *, reconfigure: bool = False) -> dict[str, Any]:
             if choose("OpenSky validation failed", ["Try again", "Skip OpenSky"], 1) == 2:
                 break
 
-    receiver_choice = choose("Local ADS-B receiver", ["No local receiver", "Configure readsb/dump1090/ultrafeeder receiver"], 1)
+    receiver_choice = choose("Local ADS-B receiver", ["Keep the receiver" if current.get("LOCAL_ADSB_URL") else "No local receiver", "Configure readsb/dump1090/ultrafeeder receiver"], 1)
     if receiver_choice == 2:
         url = input("Receiver base URL (example http://127.0.0.1:8080): ").strip()
         if not url.startswith(("http://", "https://")):
@@ -423,27 +506,26 @@ def configure(root: Path, *, reconfigure: bool = False) -> dict[str, Any]:
     updates.setdefault("POLL_INTERVAL_SECONDS", current.get("POLL_INTERVAL_SECONDS", "5") or "5")
     updates.setdefault("PORT", current.get("PORT", "8000") or "8000")
     updates.setdefault("LOG_LEVEL", current.get("LOG_LEVEL", "INFO") or "INFO")
-    rendered = render_env(root / ".env.example", {**current, **updates})
-    env_path.write_text(rendered, encoding="utf-8")
+    previous = read_json(metadata_path)
+    manual = not should_update_by_itself(current, previous)
+    policy_choice = choose("Stable update policy", ["Automatic stable updates", "Manual updates"], 2 if manual else 1)
+    updates["PLANE_ALERTS_AUTO_UPDATE"] = "true" if policy_choice == 1 else "false"
+    write_text_atomic(env_path, render_env(root / ".env.example", {**current, **updates}))
     harden_env(env_path)
 
-    policy_choice = choose("Stable update policy", ["Automatic stable updates", "Manual updates"], 1)
     metadata = {
+        **previous,
         "format": 1,
         "community": True,
         "repository": REPO,
-        "installed_at": now_iso(),
+        "installed_at": previous.get("installed_at") or now_iso(),
         "platform": platform.system(),
         "architecture": platform.machine(),
         "database_backend": updates["DATABASE_BACKEND"],
         "update_policy": "automatic" if policy_choice == 1 else "manual",
-        "receiver_configured": bool(updates.get("LOCAL_ADSB_URL")),
+        "receiver_configured": bool(updates.get("LOCAL_ADSB_URL") or current.get("LOCAL_ADSB_URL")),
         "exposure_mode": updates.get("V7_EXPOSURE_MODE", "lan_only"),
     }
-    if metadata_path.exists():
-        previous = json.loads(metadata_path.read_text(encoding="utf-8"))
-        if isinstance(previous, dict):
-            metadata["installed_at"] = previous.get("installed_at", metadata["installed_at"])
     write_json_atomic(metadata_path, metadata)
     write_json_atomic(checkpoint_path, {"step": "configuration-complete", "updated_at": now_iso(), "secrets": "not-stored"})
     return metadata
@@ -453,57 +535,223 @@ def service_name() -> str:
     return "Plane Alerts Community"
 
 
-def install_service(root: Path, metadata: dict[str, Any]) -> None:
-    env_path, _, _ = installation_paths(root)
-    py = venv_python(root)
-    if os.name == "nt":
-        task = service_name()
-        command = f'cmd /c "cd /d {root} && {py} -m uvicorn app.community_main_v55:app --host 0.0.0.0 --port 8000"'
-        run(["schtasks", "/Create", "/TN", task, "/SC", "ONSTART", "/RU", "SYSTEM", "/RL", "HIGHEST", "/TR", command, "/F"])
-        if metadata.get("update_policy") == "automatic":
-            update_command = f'cmd /c "cd /d {root} && {py} scripts\\community_installer_v55.py --update --non-interactive --install-dir {root}"'
-            run(["schtasks", "/Create", "/TN", f"{task} Updater", "/SC", "DAILY", "/ST", "04:15", "/RU", "SYSTEM", "/RL", "HIGHEST", "/TR", update_command, "/F"])
-        run(["schtasks", "/Run", "/TN", task], check=False)
-        return
+UNITS = Path("/etc/systemd/system")
+SERVICE, UPDATER = "plane-alerts-community.service", "plane-alerts-community-update"
+WRITTEN_BY_US = "# Written by the Plane Alerts installer. Put changes of your own into {name}.d/, this file is replaced."
 
-    unit = Path("/etc/systemd/system/plane-alerts-community.service")
-    unit.write_text(
+
+def has_serve_command(root: Path) -> bool:
+    """Releases up to 8.7 have no `planealerts serve`; after going back to one of them it must still start."""
+    launcher = root / "scripts/planealerts"
+    return launcher.is_file() and 'command == "serve"' in launcher.read_text(encoding="utf-8")
+
+
+def unit_word(value: object) -> str:
+    """One word of a command line in a unit file, for folders with spaces and other special characters."""
+    text = str(value).replace("%", "%%").replace("\\", "\\\\").replace('"', '\\"').replace("$", "$$")
+    return f'"{text}"'
+
+
+def unit_path(value: object) -> str:
+    return str(value).replace("%", "%%")
+
+
+def old_service_unit(root: Path) -> str:
+    """Letter for letter what the installer wrote up to 8.7, to tell it from a file somebody changed."""
+    return (
         "[Unit]\nDescription=Plane Alerts Community\nAfter=network-online.target\nWants=network-online.target\n\n"
         "[Service]\nType=simple\nRestart=always\nRestartSec=5\n"
-        f"WorkingDirectory={root}\nEnvironmentFile={env_path}\n"
-        f"ExecStart={py} -m uvicorn app.community_main_v55:app --host 0.0.0.0 --port 8000\n"
-        "\n[Install]\nWantedBy=multi-user.target\n", encoding="utf-8")
-    if metadata.get("update_policy") == "automatic":
-        update_service = Path("/etc/systemd/system/plane-alerts-community-update.service")
-        update_timer = Path("/etc/systemd/system/plane-alerts-community-update.timer")
-        update_service.write_text(
-            "[Unit]\nDescription=Plane Alerts stable updater\n\n[Service]\nType=oneshot\n"
-            f"WorkingDirectory={root}\nExecStart={py} {root / 'scripts/community_installer_v55.py'} --update --non-interactive --install-dir {root}\n",
-            encoding="utf-8")
-        update_timer.write_text(
-            "[Unit]\nDescription=Plane Alerts daily stable update check\n\n[Timer]\nOnCalendar=*-*-* 04:15:00\nPersistent=true\nRandomizedDelaySec=900\n\n[Install]\nWantedBy=timers.target\n",
-            encoding="utf-8")
+        f"WorkingDirectory={root}\nEnvironmentFile={root / '.env'}\n"
+        f"ExecStart={venv_python(root)} -m uvicorn app.community_main_v55:app --host 0.0.0.0 --port 8000\n"
+        "\n[Install]\nWantedBy=multi-user.target\n")
+
+
+def service_unit(root: Path) -> str:
+    if not has_serve_command(root):
+        return old_service_unit(root)
+    # Environment values for the server belong into deploy/service.env, which `planealerts serve` reads.
+    return f"""{WRITTEN_BY_US.format(name=SERVICE)}
+[Unit]
+Description=Plane Alerts Community
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory={unit_path(root)}
+EnvironmentFile={unit_path(root / '.env')}
+ExecStart={unit_word(venv_python(root))} {unit_word(root / 'scripts/planealerts')} serve
+Restart=always
+RestartSec=5
+TimeoutStopSec=90
+LimitNOFILE=65536
+UMask=0077
+NoNewPrivileges=yes
+# When memory runs out everything else goes first. The server itself may not take all of it: at this limit only
+# the server is started again, and well before that it pauses what alerts can do without.
+OOMScoreAdjust=-600
+OOMPolicy=continue
+MemoryMax=80%
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def updater_units(root: Path) -> dict[str, str]:
+    """The timer asks every hour. Whether it is time follows from the settings, so changing them needs no new timer."""
+    command = [venv_python(root), root / "scripts/community_installer_v55.py", "--update", "--non-interactive", "--install-dir", root]
+    return {
+        f"{UPDATER}.service": f"""{WRITTEN_BY_US.format(name=f"{UPDATER}.service")}
+[Unit]
+Description=Plane Alerts stable updater
+
+[Service]
+Type=oneshot
+WorkingDirectory={unit_path(root)}
+ExecStart={' '.join(unit_word(part) for part in command)}
+TimeoutStopSec=600
+UMask=0077
+Nice=10
+OOMScoreAdjust=600
+MemoryMax=60%
+""",
+        f"{UPDATER}.timer": f"""{WRITTEN_BY_US.format(name=f"{UPDATER}.timer")}
+[Unit]
+Description=Plane Alerts stable update check
+
+[Timer]
+OnCalendar=*-*-* *:15:00
+Persistent=true
+RandomizedDelaySec=900
+
+[Install]
+WantedBy=timers.target
+""",
+    }
+
+
+def windows_task(command: Path, arguments: str, folder: Path, trigger: str, *, keep_running: bool) -> str:
+    """A task made with plain `schtasks /Create` is ended after 72 hours, stops on battery and stays down after a crash."""
+    again = "<RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>" if keep_running else ""
+    limit = "PT0S" if keep_running else "PT3H"
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>{trigger}</Triggers>
+  <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>{limit}</ExecutionTimeLimit>
+    <Priority>{5 if keep_running else 8}</Priority>
+    {again}
+  </Settings>
+  <Actions Context="Author"><Exec>
+    <Command>{escape(str(command))}</Command>
+    <Arguments>{escape(arguments)}</Arguments>
+    <WorkingDirectory>{escape(str(folder))}</WorkingDirectory>
+  </Exec></Actions>
+</Task>
+"""
+
+
+def windows_tasks(root: Path) -> dict[str, str]:
+    py = venv_python(root)
+    start = f'"{root / "scripts/planealerts"}" serve' if has_serve_command(root) else "-m uvicorn app.community_main_v55:app --host 0.0.0.0 --port 8000"
+    update_command = f'"{root / "scripts/community_installer_v55.py"}" --update --non-interactive --install-dir "{root}"'
+    hourly = (
+        "<CalendarTrigger><Repetition><Interval>PT1H</Interval><Duration>P1D</Duration></Repetition>"
+        "<StartBoundary>2024-01-01T00:15:00Z</StartBoundary><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>"
+    )
+    return {
+        service_name(): windows_task(py, start, root, "<BootTrigger/>", keep_running=True),
+        f"{service_name()} Updater": windows_task(py, update_command, root, hourly, keep_running=False),
+    }
+
+
+def install_windows_tasks(root: Path) -> None:
+    for name, task in windows_tasks(root).items():
+        with tempfile.TemporaryDirectory() as folder:
+            description = Path(folder) / "task.xml"
+            description.write_text(task, encoding="utf-16")
+            run(["schtasks", "/Create", "/TN", name, "/XML", str(description), "/F"])
+
+
+def write_units(root: Path) -> bool:
+    """Write the systemd files. Returns whether something changed."""
+    changed = False
+    for name, text in {SERVICE: service_unit(root), **updater_units(root)}.items():
+        path = UNITS / name
+        if not path.is_file() or path.read_text(encoding="utf-8") != text:
+            path.write_text(text, encoding="utf-8")
+            changed = True
+    return changed
+
+
+def install_service(root: Path, metadata: dict[str, Any]) -> None:
+    """Set up the background service and start it, or start it again with what changed."""
+    if os.name == "nt":
+        install_windows_tasks(root)
+        restart_service()
+        return
+    installation_paths(root)[1].parent.chmod(0o700)  # databases, keys and backups are nobody else's business
+    write_units(root)
     run(["systemctl", "daemon-reload"])
-    run(["systemctl", "enable", "--now", "plane-alerts-community.service"])
-    if metadata.get("update_policy") == "automatic":
-        run(["systemctl", "enable", "--now", "plane-alerts-community-update.timer"])
+    run(["systemctl", "enable", SERVICE, f"{UPDATER}.timer"])
+    run(["systemctl", "restart", SERVICE])
+    run(["systemctl", "start", f"{UPDATER}.timer"])
+
+
+def refresh_service(root: Path) -> bool:
+    """Bring the systemd files of an older release up to date. A file that somebody wrote by hand stays."""
+    unit = UNITS / SERVICE
+    if os.name == "nt" or not unit.is_file():
+        return False
+    text = unit.read_text(encoding="utf-8")
+    if text == old_service_unit(root) and has_serve_command(root):
+        # Those releases always used this address, whatever the settings said. Say so there, or it would move now.
+        env_path = root / ".env"
+        write_text_atomic(env_path, render_env(env_path, {"HOST": "0.0.0.0", "PORT": "8000"}))
+    elif not text.startswith(WRITTEN_BY_US.format(name=SERVICE)) or f"\nWorkingDirectory={unit_path(root)}\n" not in text:
+        return False
+    if not write_units(root):
+        return False
+    run(["systemctl", "daemon-reload"])
+    run(["systemctl", "enable", "--now", f"{UPDATER}.timer"], check=False)
+    return True
 
 
 def restart_service() -> None:
     if os.name == "nt":
         run(["schtasks", "/End", "/TN", service_name()], check=False)
         time.sleep(1)
-        run(["schtasks", "/Run", "/TN", service_name()], check=False)
+        started = run(["schtasks", "/Run", "/TN", service_name()], check=False)
     else:
-        run(["systemctl", "restart", "plane-alerts-community.service"], check=False)
+        started = run(["systemctl", "restart", SERVICE], check=False)
+    if started.returncode != 0:
+        print("WARNING: the Plane Alerts service could not be started.", file=sys.stderr)
 
 
 def run_doctor(root: Path, *, offline: bool = False) -> bool:
-    py = venv_python(root)
-    cmd = [str(py), str(root / "scripts/planealerts"), "doctor"]
+    """Whether this installation works: its settings alone, or also the running server and its data.
+
+    Outside services are not asked. An update must not be taken back because Telegram has a bad minute.
+    """
+    cmd = [str(venv_python(root)), str(root / "scripts/planealerts"), "doctor"]
     if offline:
         cmd.append("--offline")
+    elif has_serve_command(root):
+        cmd.extend(["--wait-for-server", "180"])
     return run(cmd, cwd=root, check=False).returncode == 0
+
+
+def diagnose(root: Path) -> bool:
+    """Everything, for a person to read."""
+    return run([str(venv_python(root)), str(root / "scripts/planealerts"), "doctor"], cwd=root, check=False).returncode == 0
 
 
 def git_head(root: Path) -> str:
@@ -538,21 +786,58 @@ def stop_service() -> None:
             raise RuntimeError("Plane Alerts community scheduled task is still running; update refused")
         return
 
-    active = run(["systemctl", "is-active", "plane-alerts-community.service"], check=False, capture=True)
-    if active.returncode != 0:
-        return
-    stopped = run(["systemctl", "stop", "plane-alerts-community.service"], check=False, capture=True)
-    if stopped.returncode != 0:
-        raise RuntimeError("Could not stop plane-alerts-community.service before update")
-    verify = run(["systemctl", "is-active", "plane-alerts-community.service"], check=False, capture=True)
-    if verify.returncode == 0:
-        raise RuntimeError("plane-alerts-community.service is still active; update refused")
+    # Also when it does not run right now: a service that keeps crashing would come back in the middle of the update.
+    run(["systemctl", "stop", SERVICE], check=False, capture=True)
+    state = run(["systemctl", "is-active", SERVICE], check=False, capture=True).stdout.strip()
+    if state in {"active", "activating", "deactivating", "reloading"}:
+        raise RuntimeError(f"{SERVICE} is still {state}; update refused")
+
+
+def databases(root: Path) -> dict[str, Path]:
+    """The database files of this installation, by the name they have in a backup."""
+    values = parse_env(root / ".env")
+    local = values.get("DATABASE_BACKEND", "").lower() == "sqlite"
+    main = sqlite_database_path(root, values)
+    found = {"planealerts.db": main} if local and main else {}
+    accounts = Path(values["V7_SQLITE_PATH"]).expanduser() if values.get("V7_SQLITE_PATH") else None
+    if accounts is None:
+        accounts = (main.parent if main else old_default_places()) / "planealerts_v7.db"
+    found["planealerts_v7.db"] = accounts if accounts.is_absolute() else root / accounts
+    return found
+
+
+def copy_database(source: Path, target: Path) -> None:
+    with closing(sqlite3.connect(source)) as original, closing(sqlite3.connect(target)) as copy:
+        original.backup(copy)
+
+
+_BACKUPS_KEPT = 3
+_ROOM_FOR_AN_UPDATE = 700 * 1024 * 1024
+
+
+def check_room_for_update(root: Path) -> None:
+    data = installation_paths(root)[1].parent
+    size = sum(path.stat().st_size for path in databases(root).values() if path.is_file())
+    free = shutil.disk_usage(data).free
+    if free < size + _ROOM_FOR_AN_UPDATE:
+        raise RuntimeError(
+            f"Not enough room for a safe update: {free // 1024**2} MB free, {(size + _ROOM_FOR_AN_UPDATE) // 1024**2} MB needed. Nothing was changed."
+        )
+
+
+def forget_old_backups(folder: Path) -> None:
+    kept = sorted(path for path in folder.iterdir() if (path / "rollback.json").is_file())
+    unfinished = [path for path in folder.iterdir() if path.is_dir() and path not in kept]
+    for path in [*kept[:-_BACKUPS_KEPT], *unfinished]:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def backup_for_update(root: Path) -> Path:
     env_path, metadata_path, checkpoint_path = installation_paths(root)
-    backup_root = metadata_path.parent / "backups" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    folder = metadata_path.parent / "backups"
+    backup_root = folder / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     backup_root.mkdir(parents=True, exist_ok=True)
+    folder.chmod(0o700)  # copies of passwords, keys and accounts
     for source_path, backup_name in (
         (env_path, ".env"),
         (metadata_path, "installation.json"),
@@ -560,31 +845,14 @@ def backup_for_update(root: Path) -> Path:
     ):
         if source_path.exists():
             shutil.copy2(source_path, backup_root / backup_name)
-    values = parse_env(env_path)
-    if values.get("DATABASE_BACKEND", "").lower() == "sqlite":
-        db_path = sqlite_database_path(root, values)
-        if db_path and db_path.exists():
-            target = backup_root / "planealerts.db"
-            source = sqlite3.connect(str(db_path))
-            destination = sqlite3.connect(str(target))
-            try:
-                source.backup(destination)
-            finally:
-                destination.close(); source.close()
-        v7_raw = str(values.get("V7_SQLITE_PATH", "") or "").strip()
-        v7_path = Path(v7_raw).expanduser() if v7_raw else (db_path.parent / "planealerts_v7.db" if db_path else None)
-        if v7_path and v7_path.exists():
-            v7_target = backup_root / "planealerts_v7.db"
-            s2 = sqlite3.connect(str(v7_path))
-            d2 = sqlite3.connect(str(v7_target))
-            try:
-                s2.backup(d2)
-            finally:
-                d2.close(); s2.close()
-            key_file = v7_path.parent / ".v7_master.key"
-            if key_file.exists():
-                shutil.copy2(key_file, backup_root / ".v7_master.key")
+    for name, path in databases(root).items():
+        if path.exists():
+            copy_database(path, backup_root / name)
+        key_file = path.parent / ".v7_master.key"
+        if name == "planealerts_v7.db" and key_file.exists():
+            shutil.copy2(key_file, backup_root / ".v7_master.key")
     write_json_atomic(backup_root / "rollback.json", {"commit": git_head(root), "tag": current_tag(root), "created_at": now_iso()})
+    forget_old_backups(folder)
     return backup_root
 
 
@@ -594,164 +862,322 @@ def local_changes(root: Path) -> bool:
     return any(line[3:].strip() not in allowed for line in output.splitlines() if len(line) >= 4)
 
 
-def should_run_scheduled_update(root: Path, *, now_epoch: float | None = None) -> tuple[bool, str]:
-    """Honor Terminal Settings CLI / .env controls during unattended overnight updates."""
-    env_path, metadata_path, _ = installation_paths(root)
-    env_vals = parse_env(env_path)
-    meta: dict[str, Any] = {}
-    if metadata_path.exists():
-        try:
-            loaded = json.loads(metadata_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                meta = loaded
-        except Exception:
-            meta = {}
-
+def should_update_by_itself(env_vals: dict[str, str], meta: dict[str, Any]) -> bool:
     env_auto = str(env_vals.get("PLANE_ALERTS_AUTO_UPDATE") or "").strip().lower()
-    if env_auto in {"0", "false", "no", "off"}:
-        return False, "Automatic overnight updates are disabled in .env (PLANE_ALERTS_AUTO_UPDATE=false)."
-    if not env_auto and str(meta.get("update_policy") or "").strip().lower() == "manual":
-        return False, "Automatic overnight updates are disabled (update_policy=manual)."
+    if env_auto:
+        return env_auto not in {"0", "false", "no", "off"}
+    return str(meta.get("update_policy") or "").strip().lower() != "manual"
 
-    raw_interval = env_vals.get("PLANE_ALERTS_UPDATE_INTERVAL_DAYS") or str(meta.get("update_interval_days") or "1")
-    try:
-        interval_days = max(1, int(raw_interval))
-    except ValueError:
-        interval_days = 1
 
+def should_run_scheduled_update(root: Path, *, now_epoch: float | None = None) -> tuple[bool, str]:
+    """Whether it is time for an unattended update. The timer asks every hour, the settings decide."""
+    env_path, metadata_path, _ = installation_paths(root)
+    env_vals, meta = parse_env(env_path), read_json(metadata_path)
+    if not should_update_by_itself(env_vals, meta):
+        return False, "Automatic overnight updates are disabled (PLANE_ALERTS_AUTO_UPDATE, update_policy)."
+
+    def number(setting: str, name: str, default: int) -> int:
+        try:
+            return int(env_vals.get(setting) or meta.get(name) or default)
+        except (TypeError, ValueError):
+            return default
+
+    interval_days = max(1, number("PLANE_ALERTS_UPDATE_INTERVAL_DAYS", "update_interval_days", 1))
+    hour = number("PLANE_ALERTS_UPDATE_HOUR", "update_hour", 4) % 24
     now = time.time() if now_epoch is None else float(now_epoch)
     try:
         last_check = float(meta.get("last_update_check_epoch") or 0.0)
     except (TypeError, ValueError):
         last_check = 0.0
-    if interval_days > 1 and last_check > 0.0:
-        min_gap_s = max(0.0, interval_days * 86400.0 - 1800.0)
-        if (now - last_check) < min_gap_s:
-            return False, f"Skipping scheduled update check (interval={interval_days}d not yet elapsed)."
+    if last_check <= 0.0 or last_check > now:
+        return True, "ok"
+    since = now - last_check
+    if since < interval_days * 86400.0 - 3600.0:
+        return False, f"Skipping scheduled update check (interval={interval_days}d not yet elapsed)."
+    # A computer that is off at that hour gets its update half a day later.
+    if datetime.fromtimestamp(now, timezone.utc).hour != hour and since < interval_days * 86400.0 + 43200.0:
+        return False, f"Skipping scheduled update check (waiting for {hour:02d}:00 UTC)."
     return True, "ok"
 
 
 def _record_update_check(root: Path, *, now_epoch: float | None = None) -> None:
     _, metadata_path, _ = installation_paths(root)
-    meta: dict[str, Any] = {}
-    if metadata_path.exists():
-        try:
-            loaded = json.loads(metadata_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                meta = loaded
-        except Exception:
-            meta = {}
-    meta["last_update_check_epoch"] = float(time.time() if now_epoch is None else now_epoch)
+    meta = {**read_json(metadata_path), "last_update_check_epoch": float(time.time() if now_epoch is None else now_epoch)}
     try:
         write_json_atomic(metadata_path, meta)
-    except Exception:
+    except OSError:
         pass
 
 
+def installed_version(root: Path) -> str:
+    """The release that is installed. Somebody who follows main has no tag, but a version file."""
+    tag = current_tag(root)
+    if tag:
+        return tag
+    version_file = root / "app/version.py"
+    found = re.search(r'^VERSION = "(\d+\.\d+\.\d+)"', version_file.read_text(encoding="utf-8"), re.M) if version_file.is_file() else None
+    return f"v{found.group(1)}" if found else ""
+
+
+def fetch_release(root: Path, tag: str) -> str:
+    """Get everything an update needs from the internet while the server still runs. Returns the commit."""
+    run(["git", "fetch", "--force", "origin", f"refs/tags/{tag}:refs/tags/{tag}"], cwd=root)
+    commit = run(["git", "rev-list", "-n", "1", tag], cwd=root, capture=True).stdout.strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise RuntimeError("Stable tag did not resolve to an immutable commit")
+
+    py, wheels, release = venv_python(root), wheel_folder(root), next_release_folder(root)
+    for folder in (wheels, release):
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+    archive = release / "release.tar"
+    run(["git", "archive", "--format=tar", f"--output={archive}", commit], cwd=root)
+    with tarfile.open(archive) as files:
+        files.extractall(release, filter="data")
+    archive.unlink()
+    if (release / "requirements.txt").is_file() and py.exists():
+        if any(read_bytes(release / name) != read_bytes(root / name) for name in ("requirements.txt", "requirements.lock")):
+            run([str(py), "-m", "pip", "wheel", "--wheel-dir", str(wheels), "-r", str(release / "requirements.txt")])
+        (wheels / "complete").touch()
+        if airport_sources(release) != (read_bytes(root / AIRPORTS_MADE_FROM) or b"").decode() or not (root / AIRPORTS).is_file():
+            build_airports(release, py)
+    return commit
+
+
+def read_bytes(path: Path) -> bytes | None:
+    return path.read_bytes() if path.is_file() else None
+
+
+def next_release_folder(root: Path) -> Path:
+    return installation_paths(root)[1].parent / "next-release"
+
+
+def venv_before_update(root: Path) -> Path:
+    return root / ".venv-before-update"
+
+
+def switch_code(root: Path, commit: str, backup: Path) -> None:
+    """Put the new release in place. The old Python packages stay beside it, so that going back needs no internet."""
+    venv, before = root / ".venv", venv_before_update(root)
+    shutil.rmtree(before, ignore_errors=True)
+    if venv.is_dir():
+        try:
+            shutil.copytree(venv, before, symlinks=True, copy_function=os.link)  # no copies: pip replaces files, it never writes into them
+        except (OSError, shutil.Error):
+            shutil.rmtree(before, ignore_errors=True)
+    run(["git", "checkout", "--detach", commit], cwd=root)
+    new = next_release_folder(root)
+    if (new / AIRPORTS).is_file():
+        for name in (AIRPORTS, AIRPORTS_MADE_FROM):
+            if (root / name).is_file():
+                shutil.move(root / name, backup / name.name)
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(new / name, root / name)
+    install_dependencies(root)
+
+
+def roll_back(root: Path, backup: Path, commit: str, *, databases_too: bool) -> None:
+    """Back to the release and the data from before the update."""
+    stop_service()
+    run(["git", "checkout", "--detach", commit], cwd=root)
+    if git_head(root) != commit:
+        raise RuntimeError("Rollback could not restore the previously verified code commit")
+    _, metadata_path, checkpoint_path = installation_paths(root)
+    for backup_name, target_path in (
+        (".env", root / ".env"),
+        ("installation.json", metadata_path),
+        ("setup-state.json", checkpoint_path),
+    ):
+        backup_path = backup / backup_name
+        if backup_path.exists():
+            shutil.copy2(backup_path, target_path)
+        else:
+            target_path.unlink(missing_ok=True)
+    if databases_too:
+        for name, path in databases(root).items():
+            copy = backup / name
+            if not copy.exists():
+                continue  # nothing was there before the update; whatever is there now is not ours to delete
+            path.parent.mkdir(parents=True, exist_ok=True)
+            for suffix in ("-wal", "-shm"):
+                Path(f"{path}{suffix}").unlink(missing_ok=True)
+            shutil.copy2(copy, path)
+    for name in (AIRPORTS, AIRPORTS_MADE_FROM):
+        if (backup / name.name).is_file():
+            shutil.copy2(backup / name.name, root / name)
+    before = venv_before_update(root)
+    if before.is_dir():
+        try:
+            shutil.rmtree(root / ".venv")
+            before.rename(root / ".venv")
+        except OSError:  # Windows keeps the files of a running program
+            install_dependencies(root)
+    else:
+        install_dependencies(root)
+    refresh_service(root)
+
+
+def update_notes(root: Path) -> tuple[Path, Path]:
+    """Two small files: an update that has begun, and the last one that did not work."""
+    folder = installation_paths(root)[1].parent
+    return folder / "update-in-progress.json", folder / "failed-update.json"
+
+
+def record_installed(root: Path, tag: str, commit: str) -> None:
+    _, metadata_path, checkpoint_path = installation_paths(root)
+    metadata: dict[str, Any] = {}
+    if metadata_path.exists():
+        metadata = read_json(metadata_path)
+        if not metadata:
+            raise RuntimeError("Existing installation metadata is unreadable; update cannot be recorded safely")
+    metadata.setdefault("format", 1)
+    metadata.setdefault("community", True)
+    metadata.setdefault("repository", REPO)
+    metadata.update({
+        "installed_tag": tag,
+        "installed_commit": commit,
+        "verified_at": now_iso(),
+        "last_update_check_epoch": time.time(),
+    })
+    write_json_atomic(metadata_path, metadata)
+    write_json_atomic(checkpoint_path, {"step": "ready", "updated_at": now_iso(), "secrets": "not-stored"})
+
+
+def tidy_after_update(root: Path) -> None:
+    update_notes(root)[0].unlink(missing_ok=True)
+    for folder in (venv_before_update(root), wheel_folder(root), next_release_folder(root)):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def finish_interrupted_update(root: Path) -> None:
+    """The computer went off, or memory ran out, in the middle of an update."""
+    note = update_notes(root)[0]
+    if not note.is_file():
+        return
+    begun = read_json(note)
+    backup, tag, target = Path(str(begun.get("backup") or "")), str(begun.get("tag") or ""), str(begun.get("target") or "")
+    if begun.get("backup") and (backup / "rollback.json").is_file():
+        restart_service()
+        if git_head(root) == target and run_doctor(root):
+            record_installed(root, tag, target)
+        else:
+            print("An update was interrupted. Going back to the release from before...")
+            try:
+                # Nobody knows for how long the new release ran, so what people saved since then stays.
+                roll_back(root, backup, str(read_json(backup / "rollback.json")["commit"]), databases_too=False)
+            finally:
+                restart_service()
+            write_json_atomic(update_notes(root)[1], {"tag": tag, "failed_at_epoch": time.time()})
+    else:
+        restart_service()
+    tidy_after_update(root)
+
+
+@contextmanager
+def one_updater(root: Path) -> Iterator[None]:
+    """The nightly update and one started by hand must not meet."""
+    if os.name == "nt":
+        yield
+        return
+    import fcntl
+
+    with (installation_paths(root)[1].parent / "update.lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("Another update is running") from None
+        yield
+
+
 def update(root: Path, *, non_interactive: bool = False) -> bool:
+    with one_updater(root):
+        finish_interrupted_update(root)
+        if refresh_service(root):
+            restart_service()
+        return _update(root, non_interactive=non_interactive)
+
+
+_TRY_A_FAILED_RELEASE_AGAIN_S = 7 * 86400.0
+
+
+def _update(root: Path, *, non_interactive: bool) -> bool:
     if non_interactive:
         allowed, reason = should_run_scheduled_update(root)
         if not allowed:
             print(reason)
             return True
-    release = latest_stable_release()
-    tag = str(release["tag_name"])
-    target_version = semver(tag)
-    installed = current_tag(root)
-    if installed and semver(installed) >= target_version:
+    tag = str(latest_stable_release()["tag_name"])
+    installed = installed_version(root)
+    if installed and semver(installed) >= semver(tag):
         _record_update_check(root)
         print(f"Plane Alerts {installed} is already the newest stable release.")
         return True
+    in_progress, failed = update_notes(root)
+    last_failure = read_json(failed)
+    if non_interactive and last_failure.get("tag") == tag and time.time() - float(last_failure.get("failed_at_epoch") or 0) < _TRY_A_FAILED_RELEASE_AGAIN_S:
+        _record_update_check(root)
+        print(f"The update to {tag} did not work here before. Waiting for the next release, or for a week. Try now: --update")
+        return True
     if local_changes(root):
         raise RuntimeError("Local changes were detected. Plane Alerts will not overwrite them automatically.")
-    if not run_doctor(root, offline=True):
+    # Up to 8.7 this check wanted a Telegram bot from everybody, so its answer says nothing.
+    if not run_doctor(root, offline=True) and has_serve_command(root):
         raise RuntimeError("Offline doctor failed; update refused before changing the installation")
-
-    stop_service()
+    check_room_for_update(root)
     try:
+        target_commit = fetch_release(root, tag)
+    except BaseException:
+        tidy_after_update(root)  # nothing was changed, the server runs on
+        raise
+
+    write_json_atomic(in_progress, {"tag": tag, "target": target_commit})
+    try:
+        stop_service()
         backup = backup_for_update(root)
-        rollback = json.loads((backup / "rollback.json").read_text(encoding="utf-8"))
-        old_commit = str(rollback["commit"])
-    except Exception:
+        old_commit = str(read_json(backup / "rollback.json")["commit"])
+        write_json_atomic(in_progress, {"tag": tag, "target": target_commit, "backup": str(backup)})
+    except BaseException:
         restart_service()
+        tidy_after_update(root)
         raise
     print(f"Updating from {installed or old_commit[:12]} to {tag}...")
     try:
-        run(["git", "fetch", "--force", "origin", f"refs/tags/{tag}:refs/tags/{tag}"], cwd=root)
-        target_commit = run(["git", "rev-list", "-n", "1", tag], cwd=root, capture=True).stdout.strip()
-        if not re.fullmatch(r"[0-9a-f]{40}", target_commit):
-            raise RuntimeError("Stable tag did not resolve to an immutable commit")
-        run(["git", "checkout", "--detach", target_commit], cwd=root)
-        install_dependencies(root)
+        switch_code(root, target_commit, backup)
         if not run_doctor(root, offline=True):
             raise RuntimeError("Target release failed offline doctor")
+        refresh_service(root)
         restart_service()
-        time.sleep(3)
         if not run_doctor(root, offline=False):
             raise RuntimeError("Target release failed live doctor")
-        _, metadata_path, checkpoint_path = installation_paths(root)
-        metadata: dict[str, Any] = {}
-        if metadata_path.exists():
-            try:
-                existing = json.loads(metadata_path.read_text(encoding="utf-8"))
-                if isinstance(existing, dict):
-                    metadata = existing
-            except (OSError, ValueError, TypeError):
-                raise RuntimeError("Existing installation metadata is unreadable; update cannot be recorded safely")
-        metadata.setdefault("format", 1)
-        metadata.setdefault("community", True)
-        metadata.setdefault("repository", REPO)
-        metadata.update({
-            "installed_tag": tag,
-            "installed_commit": target_commit,
-            "verified_at": now_iso(),
-            "last_update_check_epoch": time.time(),
-        })
-        write_json_atomic(metadata_path, metadata)
-        write_json_atomic(checkpoint_path, {"step": "ready", "updated_at": now_iso(), "secrets": "not-stored"})
-        print(f"Updated successfully to {tag} ({target_commit[:12]}).")
-        return True
-    except Exception:
+        record_installed(root, tag, target_commit)
+    except BaseException:
         print("Update validation failed. Rolling back to the previously verified commit...")
-        # The target service may have restarted before live validation or final
-        # metadata persistence failed. Stop it before replacing files on rollback.
-        stop_service()
-        run(["git", "checkout", "--detach", old_commit], cwd=root)
-        if git_head(root) != old_commit:
-            raise RuntimeError("Rollback could not restore the previously verified code commit")
-        _, metadata_path, checkpoint_path = installation_paths(root)
-        for backup_name, target_path in (
-            (".env", root / ".env"),
-            ("installation.json", metadata_path),
-            ("setup-state.json", checkpoint_path),
-        ):
-            backup_path = backup / backup_name
-            if backup_path.exists():
-                shutil.copy2(backup_path, target_path)
-            else:
-                target_path.unlink(missing_ok=True)
-        values = parse_env(root / ".env")
-        db_path = sqlite_database_path(root, values) if values.get("DATABASE_BACKEND", "").lower() == "sqlite" else None
-        if db_path:
-            db_path.parent.mkdir(parents=True, exist_ok=True)
-            for suffix in ("-wal", "-shm"):
-                Path(f"{db_path}{suffix}").unlink(missing_ok=True)
-            database_backup = backup / "planealerts.db"
-            if database_backup.exists():
-                shutil.copy2(database_backup, db_path)
-            else:
-                db_path.unlink(missing_ok=True)
-        v7_backup = backup / "planealerts_v7.db"
-        if v7_backup.exists():
-            raw_v7 = values.get("V7_SQLITE_PATH") or str(root / ".community" / "data" / "planealerts_v7.db")
-            v7_target = Path(raw_v7) if Path(raw_v7).is_absolute() else (root / raw_v7)
-            v7_target.parent.mkdir(parents=True, exist_ok=True)
-            for suffix in ("-wal", "-shm"):
-                Path(f"{v7_target}{suffix}").unlink(missing_ok=True)
-            shutil.copy2(v7_backup, v7_target)
-        install_dependencies(root)
-        restart_service()
+        with no_interruption():
+            try:
+                roll_back(root, backup, old_commit, databases_too=True)
+            finally:
+                restart_service()
+            write_json_atomic(failed, {"tag": tag, "failed_at_epoch": time.time()})
+            tidy_after_update(root)
         raise
+    failed.unlink(missing_ok=True)
+    tidy_after_update(root)
+    print(f"Updated successfully to {tag} ({target_commit[:12]}).")
+    return True
+
+
+@contextmanager
+def no_interruption() -> Iterator[None]:
+    """Ctrl+C or a shutdown must not stop the way back half-way."""
+    try:
+        before = {number: signal.signal(number, signal.SIG_IGN) for number in (signal.SIGINT, signal.SIGTERM)}
+    except ValueError:  # not the main thread
+        before = {}
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
 
 
 def repair(root: Path) -> None:
@@ -759,7 +1185,7 @@ def repair(root: Path) -> None:
     env_path, metadata_path, _ = installation_paths(root)
     if not env_path.exists():
         configure(root, reconfigure=True)
-    metadata = json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.exists() else {"update_policy": "manual"}
+    metadata = read_json(metadata_path) or {"update_policy": "manual"}
     install_service(root, metadata)
     if not run_doctor(root, offline=False):
         raise RuntimeError("Repair completed but doctor still reports a failure")
@@ -767,18 +1193,22 @@ def repair(root: Path) -> None:
 
 def uninstall(root: Path, *, keep_data: bool) -> None:
     if os.name == "nt":
+        run(["schtasks", "/End", "/TN", service_name()], check=False)
         run(["schtasks", "/Delete", "/TN", service_name(), "/F"], check=False)
         run(["schtasks", "/Delete", "/TN", f"{service_name()} Updater", "/F"], check=False)
     else:
         run(["systemctl", "disable", "--now", "plane-alerts-community.service"], check=False)
         run(["systemctl", "disable", "--now", "plane-alerts-community-update.timer"], check=False)
-        for path in ("/etc/systemd/system/plane-alerts-community.service", "/etc/systemd/system/plane-alerts-community-update.service", "/etc/systemd/system/plane-alerts-community-update.timer"):
-            Path(path).unlink(missing_ok=True)
+        for name in (SERVICE, f"{UPDATER}.service", f"{UPDATER}.timer"):
+            (UNITS / name).unlink(missing_ok=True)
         run(["systemctl", "daemon-reload"], check=False)
     if not keep_data:
         env_path, metadata_path, _ = installation_paths(root)
         env_path.unlink(missing_ok=True)
         shutil.rmtree(metadata_path.parent, ignore_errors=True)
+    else:
+        for path in databases(root).values():
+            (path.parent / "reserve-for-a-full-disk").unlink(missing_ok=True)  # room the server held back (app/storage_space.py)
     print("Plane Alerts background service removed. Application files may now be deleted safely.")
 
 
@@ -791,7 +1221,7 @@ def support_bundle(root: Path) -> Path:
         "config": {key: redact_value(key, value) for key, value in values.items()},
     }
     if metadata_path.exists():
-        payload["installation"] = json.loads(metadata_path.read_text(encoding="utf-8"))
+        payload["installation"] = read_json(metadata_path)
     out = metadata_path.parent / "support-bundle.json"
     write_json_atomic(out, payload)
     print(f"Sanitized support bundle: {out}")
@@ -808,49 +1238,50 @@ def install(root: Path) -> None:
     if not run_doctor(root, offline=True):
         raise RuntimeError("Configuration validation failed. Service was not installed.")
     install_service(root, metadata)
-    time.sleep(2)
     if not run_doctor(root, offline=False):
         raise RuntimeError("Plane Alerts started but live doctor validation failed")
     env_path, metadata_path, checkpoint_path = installation_paths(root)
     metadata.update({"installed_tag": current_tag(root), "installed_commit": git_head(root), "verified_at": now_iso()})
     write_json_atomic(metadata_path, metadata)
+    port = int(parse_env(env_path).get("PORT") or 8000)
     write_json_atomic(checkpoint_path, {"step": "ready", "updated_at": now_iso(), "secrets": "not-stored"})
     print("\nInstallation complete.")
-    print_lan_gui_banner(port=8000, exposure_mode=str(metadata.get("exposure_mode") or "lan_only"))
+    print_lan_gui_banner(port=port, exposure_mode=str(metadata.get("exposure_mode") or "lan_only"))
 
 
 def browser_bootstrap(root: Path) -> None:
     """Zero-prompt LAN bootstrap that starts Plane Alerts on 0.0.0.0:8000 for browser /setup."""
     install_dependencies(root)
     env_path, metadata_path, checkpoint_path = installation_paths(root)
-    data_dir = metadata_path.parent / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    current = parse_env(env_path)
+    current, previous = parse_env(env_path), read_json(metadata_path)
     updates = {
         "PLANE_ALERTS_COMMUNITY_SELF_HOST": "true",
         "DATABASE_BACKEND": "sqlite",
-        "SQLITE_PATH": str(data_dir / "planealerts.db"),
-        "V7_SQLITE_PATH": str(data_dir / "planealerts_v7.db"),
         "HOST": "0.0.0.0",
-        "PORT": current.get("PORT", "8000") or "8000",
-        "V7_EXPOSURE_MODE": current.get("V7_EXPOSURE_MODE", "lan_only") or "lan_only",
-        "POLL_INTERVAL_SECONDS": current.get("POLL_INTERVAL_SECONDS", "5") or "5",
+        "PORT": "8000",
+        "V7_EXPOSURE_MODE": "lan_only",
+        "POLL_INTERVAL_SECONDS": "5",
+        **{name: value for name, value in current.items() if value},  # what is set up already stays
+        **database_places(metadata_path.parent / "data", current),
     }
-    env_path.write_text(render_env(root / ".env.example", {**current, **updates}), encoding="utf-8")
+    write_text_atomic(env_path, render_env(root / ".env.example", updates))
     harden_env(env_path)
     metadata = {
         "format": 1,
         "community": True,
         "repository": REPO,
         "installed_at": now_iso(),
+        "update_policy": "automatic",
+        **previous,
         "platform": platform.system(),
         "architecture": platform.machine(),
-        "database_backend": "sqlite",
-        "update_policy": "automatic",
+        "database_backend": updates["DATABASE_BACKEND"],
         "exposure_mode": updates["V7_EXPOSURE_MODE"],
     }
     write_json_atomic(metadata_path, metadata)
     install_service(root, metadata)
+    if not run_doctor(root, offline=False):
+        raise RuntimeError("Plane Alerts was set up but the server is not ready yet")
     write_json_atomic(checkpoint_path, {"step": "browser-setup-ready", "updated_at": now_iso(), "secrets": "not-stored"})
     print_lan_gui_banner(port=int(updates["PORT"]), exposure_mode=updates["V7_EXPOSURE_MODE"])
 
@@ -862,9 +1293,9 @@ def menu(root: Path) -> None:
         if option == 1: install(root); return
         if option == 2: repair(root); return
         if option == 3:
-            metadata = configure(root, reconfigure=True); install_service(root, metadata); restart_service(); return
+            install_service(root, configure(root, reconfigure=True)); return
         if option == 4: update(root); return
-        if option == 5: run_doctor(root, offline=False); support_bundle(root); return
+        if option == 5: diagnose(root); support_bundle(root); return
         if option == 6:
             keep = choose("Keep configuration and database?", ["Keep data", "Remove data"], 1) == 1
             uninstall(root, keep_data=keep); return
@@ -900,15 +1331,20 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
     root = Path(args.install_dir).expanduser().resolve()
+
+    def stopped(_signal: int, _frame: object) -> None:
+        raise SystemExit(143)
+
+    signal.signal(signal.SIGTERM, stopped)  # otherwise a shutdown would end an update without the way back
     try:
         if args.self_test: self_test(); return 0
         if args.install or args.terminal: install(root); return 0
         if args.browser_setup: browser_bootstrap(root); return 0
         if args.repair: repair(root); return 0
         if args.reconfigure:
-            metadata = configure(root, reconfigure=True); install_service(root, metadata); restart_service(); return 0
+            install_service(root, configure(root, reconfigure=True)); return 0
         if args.update: return 0 if update(root, non_interactive=bool(args.non_interactive)) else 2
-        if args.doctor: return 0 if run_doctor(root, offline=False) else 2
+        if args.doctor: return 0 if diagnose(root) else 2
         if args.uninstall: uninstall(root, keep_data=True); return 0
         if args.support_bundle: support_bundle(root); return 0
         if args.non_interactive:

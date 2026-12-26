@@ -1,18 +1,23 @@
-"""Plane Alerts v5.5 community self-hosting diagnostics.
+"""Plane Alerts self-hosting diagnostics.
 
-This doctor is read-only and deliberately excludes retired external agent. It validates either the
-first-class local SQLite backend or MongoDB, then performs bounded Telegram and
-provider probes without printing credentials or exact private coordinates.
+This doctor is read-only. It validates either the first-class local SQLite backend or MongoDB, asks the running
+server how it is, then performs bounded Telegram and provider probes without printing credentials or exact private
+coordinates.
+
+"fail" means: this installation cannot work like this. The updater goes back to the old release then, so trouble on
+the internet, which no release can mend, is only a "warn".
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import closing
 from dataclasses import asdict, dataclass
 import json
 import os
 from pathlib import Path
 import platform
+import sqlite3
 import sys
 import time
 from typing import Iterable
@@ -24,7 +29,11 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from app.config import Settings, settings
 from app.local_database_v55 import SQLiteDatabase, default_sqlite_path
 from app.storage_migrations_v48 import EXPECTED_SCHEMA_VERSION
+from app.v7.db import default_v7_sqlite_path
 from app.version import PREDICTION_VERSION, VERSION
+
+
+_DATABASE_PATIENCE_S = 60.0
 
 
 @dataclass(frozen=True)
@@ -203,16 +212,9 @@ def static_checks(config: Settings) -> list[DoctorCheck]:
     )
     checks.append(
         DoctorCheck(
-            "retired_agent-exclusion",
-            "ok",
-            "Community installer and doctor do not configure, start, call or authenticate retired external agent",
-        )
-    )
-    checks.append(
-        DoctorCheck(
             "coordinates",
             "ok",
-            "Observer coordinates remain Telegram profile data; stored ranges are validated without printing values",
+            "Observer coordinates remain private profile data; stored ranges are validated without printing values",
         )
     )
     return checks
@@ -238,43 +240,56 @@ async def _inspect_coordinates(db, limit: int = 500) -> DoctorCheck:
             invalid += 1
     return DoctorCheck(
         "stored-coordinates",
-        "fail" if invalid else "ok",
+        "warn" if invalid else "ok",
         f"Inspected {inspected} stored location record(s); invalid={invalid}",
     )
 
 
-async def _sqlite_database_check(timeout_s: float) -> list[DoctorCheck]:
+def _look_into(path: Path) -> str:
+    """Reads every page of a database without changing anything. Returns "ok" or what is wrong."""
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)) as books:
+        return str(books.execute("PRAGMA quick_check(1)").fetchone()[0])
+
+
+async def _database_file_check(name: str, path: Path) -> DoctorCheck:
+    if not await asyncio.to_thread(path.is_file):
+        return DoctorCheck(name, "warn", "The database does not exist yet; the server creates it when it starts")
     started = time.perf_counter()
+    try:
+        # A big database on a small computer takes a while. That is no fault.
+        found = await asyncio.wait_for(asyncio.to_thread(_look_into, path), timeout=_DATABASE_PATIENCE_S)
+    except asyncio.TimeoutError:
+        return DoctorCheck(name, "warn", "SQLite check took too long and was left out")
+    except (OSError, sqlite3.Error) as exc:
+        return DoctorCheck(name, "fail", f"SQLite probe failed ({type(exc).__name__}: {exc})")
+    elapsed = round((time.perf_counter() - started) * 1000.0, 1)
+    return DoctorCheck(name, "ok", "SQLite check passed", elapsed) if found == "ok" else DoctorCheck(name, "fail", f"SQLite check failed ({found})", elapsed)
+
+
+async def _sqlite_database_check() -> list[DoctorCheck]:
+    path = _sqlite_path()
+    health = await _database_file_check("database", path)
+    if health.status == "fail" or not path.is_file():
+        return [
+            health,
+            DoctorCheck("database-schema", "skip", "No database to look into"),
+            DoctorCheck("stored-coordinates", "skip", "No database to look into"),
+        ]
     db: SQLiteDatabase | None = None
     try:
-        db = SQLiteDatabase(_sqlite_path())
-        await asyncio.wait_for(db.command("ping"), timeout=timeout_s)
-        ok, detail = await asyncio.wait_for(db.integrity_check(), timeout=timeout_s)
-        elapsed = (time.perf_counter() - started) * 1000.0
-        checks = [
-            DoctorCheck(
-                "database",
-                "ok" if ok else "fail",
-                "SQLite integrity check passed" if ok else f"SQLite integrity check failed ({detail})",
-                round(elapsed, 1),
-            )
-        ]
+        db = await asyncio.to_thread(SQLiteDatabase, path)
         migration = await db["schema_migrations"].find_one({"version": EXPECTED_SCHEMA_VERSION})
-        checks.append(
-            DoctorCheck(
-                "database-schema",
-                "ok" if migration else "warn",
-                f"Schema version {EXPECTED_SCHEMA_VERSION} recorded" if migration else "Schema migration record not found yet",
-            )
+        schema = DoctorCheck(
+            "database-schema",
+            "ok" if migration else "warn",
+            f"Schema version {EXPECTED_SCHEMA_VERSION} recorded" if migration else "Schema migration record not found yet",
         )
-        checks.append(await _inspect_coordinates(db))
-        return checks
+        return [health, schema, await _inspect_coordinates(db)]
     except Exception as exc:
-        elapsed = (time.perf_counter() - started) * 1000.0
         return [
-            DoctorCheck("database", "fail", f"SQLite probe failed ({type(exc).__name__})", round(elapsed, 1)),
-            DoctorCheck("database-schema", "skip", "Schema validation skipped because local database is unavailable"),
-            DoctorCheck("stored-coordinates", "skip", "Coordinate validation skipped because local database is unavailable"),
+            health,
+            DoctorCheck("database-schema", "warn", f"Could not be read ({type(exc).__name__})"),
+            DoctorCheck("stored-coordinates", "skip", "Coordinate validation skipped"),
         ]
     finally:
         if db is not None:
@@ -317,7 +332,7 @@ async def _mongo_database_check(config: Settings, timeout_s: float) -> list[Doct
 
 async def _telegram_check(config: Settings, timeout_s: float) -> DoctorCheck:
     if not _configured_token(config.telegram_bot_token):
-        return DoctorCheck("telegram", "fail", "Telegram token is not configured")
+        return DoctorCheck("telegram", "skip", "Telegram is not configured (optional)")
     started = time.perf_counter()
     try:
         async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=True) as client:
@@ -328,10 +343,11 @@ async def _telegram_check(config: Settings, timeout_s: float) -> DoctorCheck:
             username = str(((payload or {}).get("result") or {}).get("username") or "")
             detail = "Telegram API authenticated" + (f" as @{username}" if username else "")
             return DoctorCheck("telegram", "ok", detail, round(elapsed, 1))
-        return DoctorCheck("telegram", "fail", f"Telegram API returned HTTP {response.status_code}", round(elapsed, 1))
+        refused = response.status_code in {401, 404}  # the token itself is wrong
+        return DoctorCheck("telegram", "fail" if refused else "warn", f"Telegram API returned HTTP {response.status_code}", round(elapsed, 1))
     except Exception as exc:
         elapsed = (time.perf_counter() - started) * 1000.0
-        return DoctorCheck("telegram", "fail", f"Telegram probe failed ({type(exc).__name__})", round(elapsed, 1))
+        return DoctorCheck("telegram", "warn", f"Telegram probe failed ({type(exc).__name__})", round(elapsed, 1))
 
 
 async def _http_health(name: str, url: str, timeout_s: float) -> DoctorCheck:
@@ -370,9 +386,33 @@ async def _opensky_auth_check(config: Settings, timeout_s: float) -> DoctorCheck
         return DoctorCheck("opensky-auth", "warn", f"OpenSky authentication probe failed ({type(exc).__name__})", round(elapsed, 1))
 
 
-async def runtime_checks(config: Settings, timeout_s: float) -> list[DoctorCheck]:
+async def _server_check(config: Settings, wait_s: float) -> DoctorCheck:
+    """Whether the server of this installation runs, with this version, and watches the sky."""
+    host = config.host if config.host not in {"", "0.0.0.0", "::"} else "127.0.0.1"
+    url = f"http://[{host}]:{config.port}/ready" if ":" in host else f"http://{host}:{config.port}/ready"
+    give_up = time.monotonic() + wait_s
+    while True:
+        try:
+            async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
+                response = await client.get(url)
+            state = response.json()
+            version = str(state.get("version") or "unknown")
+            found = "ready" if response.status_code == 200 else str(state.get("status") or f"HTTP {response.status_code}")
+            if response.status_code == 200 and version == VERSION:
+                return DoctorCheck("server", "ok", f"The server runs version {version} and is ready")
+            detail = f"The server on port {config.port} runs version {version} and is {found}"
+        except (httpx.HTTPError, ValueError, AttributeError) as exc:
+            detail = f"The server does not answer on port {config.port} ({type(exc).__name__})"
+        if time.monotonic() >= give_up:
+            return DoctorCheck("server", "fail" if wait_s else "warn", detail)
+        await asyncio.sleep(2.0)
+
+
+async def installation_checks(config: Settings, timeout_s: float, wait_s: float = 0.0) -> list[DoctorCheck]:
+    """What an update could have broken. Nothing here asks an outside service."""
+    server = await _server_check(config, wait_s)
     if _backend() == "sqlite":
-        checks = await _sqlite_database_check(timeout_s)
+        checks = await _sqlite_database_check()
     elif _backend() == "mongodb":
         checks = await _mongo_database_check(config, timeout_s)
     else:
@@ -381,6 +421,11 @@ async def runtime_checks(config: Settings, timeout_s: float) -> list[DoctorCheck
             DoctorCheck("database-schema", "skip", "Invalid database configuration"),
             DoctorCheck("stored-coordinates", "skip", "Invalid database configuration"),
         ]
+    return [server, *checks, await _database_file_check("accounts-database", default_v7_sqlite_path())]
+
+
+async def runtime_checks(config: Settings, timeout_s: float) -> list[DoctorCheck]:
+    checks = await installation_checks(config, timeout_s)
     checks.append(await _telegram_check(config, timeout_s))
     checks.append(await _opensky_auth_check(config, timeout_s))
     provider_pairs = (
@@ -398,12 +443,16 @@ async def runtime_checks(config: Settings, timeout_s: float) -> list[DoctorCheck
     return checks
 
 
-async def run_doctor(config: Settings = settings, *, offline: bool = False, timeout_s: float = 1.5) -> list[DoctorCheck]:
+async def run_doctor(
+    config: Settings = settings, *, offline: bool = False, timeout_s: float = 1.5, wait_for_server_s: float | None = None
+) -> list[DoctorCheck]:
     checks = static_checks(config)
     if offline:
         checks.extend(
             [
+                DoctorCheck("server", "skip", "Offline mode"),
                 DoctorCheck("database", "skip", "Offline mode"),
+                DoctorCheck("accounts-database", "skip", "Offline mode"),
                 DoctorCheck("database-schema", "skip", "Offline mode"),
                 DoctorCheck("stored-coordinates", "skip", "Offline mode"),
                 DoctorCheck("telegram", "skip", "Offline mode"),
@@ -412,6 +461,9 @@ async def run_doctor(config: Settings = settings, *, offline: bool = False, time
                 DoctorCheck("local-receiver", "skip", "Offline mode"),
             ]
         )
+        return checks
+    if wait_for_server_s is not None:
+        checks.extend(await installation_checks(config, max(5.0, timeout_s), wait_for_server_s))
         return checks
     checks.extend(await runtime_checks(config, timeout_s))
     return checks
@@ -434,12 +486,13 @@ def main(argv: list[str] | None = None) -> int:
     doctor.add_argument("--offline", action="store_true", help="run configuration checks without network access")
     doctor.add_argument("--json", action="store_true", dest="as_json", help="emit machine-readable JSON")
     doctor.add_argument("--timeout", type=float, default=1.5, help="per-service probe timeout in seconds")
+    doctor.add_argument("--wait-for-server", type=float, metavar="SECONDS", help="check only this installation, and give the server this long to get ready")
     args = parser.parse_args(argv)
     if args.command != "doctor":
         parser.print_help()
         return 2
     timeout_s = max(0.25, min(10.0, float(args.timeout)))
-    checks = asyncio.run(run_doctor(settings, offline=bool(args.offline), timeout_s=timeout_s))
+    checks = asyncio.run(run_doctor(settings, offline=bool(args.offline), timeout_s=timeout_s, wait_for_server_s=args.wait_for_server))
     if args.as_json:
         print(json.dumps({"plane_alerts_version": VERSION, "prediction_version": PREDICTION_VERSION, "checks": [asdict(check) for check in checks]}, sort_keys=True, separators=(",", ":")))
     else:

@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -5,7 +6,7 @@ import pytest
 
 from app.intelligence.route_history import RouteGateResult
 from app.intelligence.trajectory import HistorySample
-from app.worker import monitor
+from app.worker import alert_delivery, monitor
 
 
 class _ApproachStates:
@@ -30,7 +31,7 @@ class _Db:
 
 
 @pytest.mark.asyncio
-async def test_failed_cancellation_delivery_retries_without_closing_alert(monkeypatch):
+async def test_failed_cancellation_message_is_sent_again_by_itself(monkeypatch):
     old = {
         "_id": "state-1",
         "user_id": 1,
@@ -123,14 +124,15 @@ async def test_failed_cancellation_delivery_retries_without_closing_alert(monkey
         velocity=130.0,
     )
 
+    monkeypatch.setattr(alert_delivery, "_PAUSES_S", (0.01,))
+    # The round decides once and goes on; bringing the message to the phone is the delivery's work.
     await monitor._match_user_aircraft(user, [aircraft], {})
     assert len(send_calls) == 1
-    assert states.updates == []
-
-    await monitor._match_user_aircraft(user, [aircraft], {})
-    assert len(send_calls) == 2
-    assert len(states.updates) == 1
-    _query, update, _upsert = states.updates[0]
+    (_query, update, _upsert), = states.updates
     assert update["$set"]["active"] is False
     assert update["$set"]["stage"] == "cancelled"
-    assert update["$set"]["message_id"] == 777
+
+    async with asyncio.timeout(2.0):
+        while len(send_calls) < 2:
+            await asyncio.sleep(0.01)
+    assert [(args[3], args[5]) for args, _kwargs in send_calls] == [("cancelled", 777), ("cancelled", 777)]

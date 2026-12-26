@@ -11,11 +11,11 @@ from datetime import datetime, timezone
 import logging
 import re
 import uuid
-from typing import Any
+from typing import Any, Callable
 
 from app.aircraft.filtering import clear_filter_cache, normalized_filter_config, normalized_rule_config
 from app.config import settings
-from app.database import locations_col, preferences_col, profiles_col, users_col
+from app.database import locations_col, preferences_col, profiles_col, user_state_col, users_col
 
 logger = logging.getLogger(__name__)
 _PROFILE_ID_RE = re.compile(r"^[0-9a-f]{10}$")
@@ -134,6 +134,25 @@ async def ensure_default_profile(user_id: int) -> dict[str, Any]:
     return profile
 
 
+async def _adopt_what_is_watched(user_id: int, profile: dict[str, Any]) -> None:
+    """Until 8.7 a new place and the /spotting switches were stored beside the profile, so its next change undid them.
+    What is being watched is what the person asked for last."""
+    prefs = await preferences_col().find_one({"user_id": user_id}) or {}
+    place = await locations_col().find_one({"user_id": user_id}) or {}
+    if prefs.get("active_profile_id") not in (None, profile["profile_id"]) or place.get("latitude") is None:
+        return
+    config = deepcopy(profile.get("config") or {})
+    known, spotting = config.get("location") or {}, (config.get("preferences") or {}).get("spotting")
+    keys = ("latitude", "longitude", "geohash", "radius_km")
+    if all(known.get(k) == place.get(k) for k in keys) and spotting == prefs.get("spotting"):
+        return
+    config["location"] = {**known, **{k: place[k] for k in keys if place.get(k) is not None}}
+    if prefs.get("spotting") is not None:
+        config.setdefault("preferences", {})["spotting"] = prefs["spotting"]
+    if config != profile.get("config"):
+        await save_profile(user_id, profile["profile_id"], config=config)
+
+
 async def migrate_existing_users() -> int:
     """Idempotently give every configured legacy user an initial profile."""
     migrated = 0
@@ -141,7 +160,10 @@ async def migrate_existing_users() -> int:
     async for user in cursor:
         uid = int(user["user_id"])
         before = await profiles_col().count_documents({"user_id": uid}, limit=1)
-        await ensure_default_profile(uid)
+        try:
+            await _adopt_what_is_watched(uid, await ensure_default_profile(uid))
+        except Exception:
+            logger.exception("profile_migration_failed user=%s", uid)
         if before == 0:
             migrated += 1
     return migrated
@@ -314,13 +336,27 @@ async def delete_profile(user_id: int, profile_id: str) -> dict[str, Any]:
     return active
 
 
-async def sync_active_profile_from_legacy(user_id: int) -> dict[str, Any]:
-    """Keep legacy commands/setup changes attached to the current profile."""
+def _draft_of(state: dict[str, Any] | None, profile_id: str) -> dict[str, Any] | None:
+    temp = (state or {}).get("temp_data") or {}
+    draft = temp.get("profile_draft")
+    return draft if isinstance(draft, dict) and temp.get("editing_profile_id") == profile_id else None
+
+
+async def change_active_config(user_id: int, change: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+    """Change one thing in the profile in use, from a command that does not go through the profile menus.
+
+    An edit of that profile that is still open gets the change too, or saving it would bring the old value back.
+    """
     active = await ensure_default_profile(user_id)
-    prefs = await preferences_col().find_one({"user_id": int(user_id)})
-    loc = await locations_col().find_one({"user_id": int(user_id)})
-    config = config_from_legacy(prefs, loc)
-    return await save_profile(user_id, active["profile_id"], config=config)
+    config = deepcopy(active.get("config") or {})
+    change(config)
+    profile = await save_profile(user_id, active["profile_id"], config=config)
+    state = await user_state_col().find_one({"user_id": int(user_id)})
+    draft = _draft_of(state, active["profile_id"])
+    if draft is not None:
+        change(draft)
+        await user_state_col().update_one({"user_id": int(user_id)}, {"$set": {"temp_data.profile_draft": draft}})
+    return profile
 
 
 def profile_summary(profile: dict[str, Any]) -> str:
@@ -331,7 +367,8 @@ def profile_summary(profile: dict[str, Any]) -> str:
     rules = normalized_rule_config(prefs)
     radius = loc.get("radius_km")
     if selection["mode"] == "all":
-        aircraft = "All Aircraft"
+        left_out = len(selection["excluded_types"])
+        aircraft = f"All Aircraft except {left_out} type{'s' if left_out != 1 else ''}" if left_out else "All Aircraft"
     else:
         categories = selection["selected_categories"]
         types = selection["selected_types"]

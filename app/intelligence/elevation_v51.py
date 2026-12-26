@@ -9,8 +9,7 @@ from __future__ import annotations
 import math
 from datetime import datetime, timezone
 
-import httpx
-
+from app.aircraft.providers import get_http_client
 from app.config import settings
 from app.database import locations_col
 from app.intelligence.proximity3d_v51 import OBSERVER_ELEVATION_MAX_M, OBSERVER_ELEVATION_MIN_M
@@ -55,8 +54,8 @@ async def resolve_observer_elevation(user_id: int, latitude: float, longitude: f
         "forecast_days": 1,
     }
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_s)) as client:
-            response = await client.get(settings.open_meteo_forecast_url, params=params)
+        client = await get_http_client()
+        response = await client.get(settings.open_meteo_forecast_url, params=params, timeout=timeout_s)
         if response.status_code == 429:
             record_open_meteo_429(response.headers.get("Retry-After"))
             return None

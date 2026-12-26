@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
+import logging
 import re
 from typing import Any
 from uuid import uuid4
@@ -13,8 +14,9 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.aircraft.categories import AIRCRAFT_CATEGORIES, CATEGORY_ORDER
 from app.bot.flight_links import adsb_fi_url, adsb_lol_url, flightradar24_url
-from app.v7.daily_summary import generate_and_deliver_summary_for_user, run_due_daily_summaries
-from app.v7.db import utc_now_iso, v7_db
+from app.front_door import server_busy
+from app.v7.daily_summary import email_every_days, generate_and_deliver_summary_for_user, run_due_daily_summaries
+from app.v7.db import OneConnection, utc_now_iso, v7_db
 from app.v7.email.manager import email_manager
 from app.v7.email.providers import DEFAULT_SUMMARY_FROM, EmailMessagePayload
 from app.v7.live_bridge import (
@@ -22,10 +24,12 @@ from app.v7.live_bridge import (
     normalize_profile_filter,
     v7_synthetic_user_id,
 )
+from app.v7.outside import looks_inside
 from app.v7.profile_rules import validate_profile_rules
 from app.v7.rarity import get_user_rarity_config, infer_category, record_spotted_pass
 from app.v7.security import (
     AuthContext,
+    auth_rate_limiter,
     client_ip,
     require_admin_csrf,
     require_auth,
@@ -36,6 +40,8 @@ from app.v7.security import (
 
 router = APIRouter(prefix="/me", tags=["v7-user-settings"])
 admin_phase3_router = APIRouter(prefix="/admin", tags=["v7-admin-email-summary"])
+
+logger = logging.getLogger(__name__)
 
 _HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$")
 _VALID_PRESETS = {"ultra_rare", "military_heavy", "rare_and_first_time", "custom"}
@@ -195,23 +201,28 @@ async def list_my_profiles(ctx: AuthContext = Depends(require_auth)) -> dict[str
     }
 
 
+def check_room_for_profile(books: OneConnection, ctx: AuthContext) -> int:
+    """How many profiles the person has. Raises when there is no room for another one."""
+    limit = int(ctx.user.get("max_profiles_override") or books.get_setting("max_profiles_per_user", 10) or 10)
+    current = int(books.fetch_scalar("SELECT COUNT(*) FROM user_profiles WHERE user_id = ?", (ctx.user_id,), 0))
+    if current >= limit:
+        raise HTTPException(status_code=403, detail=f"Maximum profile limit ({limit}) reached.")
+    return current
+
+
 @router.post("/profiles", status_code=status.HTTP_201_CREATED)
 async def create_my_profile(
     payload: ProfileCreateRequest,
     ctx: AuthContext = Depends(require_auth_csrf),
 ) -> dict[str, Any]:
-    max_profiles = int(ctx.user.get("max_profiles_override") or v7_db.get_setting("max_profiles_per_user", 10) or 10)
-    current = int(await v7_db.afetch_scalar("SELECT COUNT(*) FROM user_profiles WHERE user_id = ?", (ctx.user_id,), 0) or 0)
-    if current >= max_profiles:
-        raise HTTPException(status_code=403, detail=f"Maximum profile limit ({max_profiles}) reached.")
-
     pid = uuid4().hex
     now = utc_now_iso()
-    make_active = payload.activate or current == 0
-    with v7_db.connection(write=True) as conn:
+
+    def save(books: OneConnection) -> dict[str, Any] | None:
+        make_active = check_room_for_profile(books, ctx) == 0 or payload.activate
         if make_active:
-            conn.execute("UPDATE user_profiles SET is_active = 0 WHERE user_id = ?", (ctx.user_id,))
-        conn.execute(
+            books.execute("UPDATE user_profiles SET is_active = 0 WHERE user_id = ?", (ctx.user_id,))
+        books.execute(
             """
             INSERT INTO user_profiles (
                 id, user_id, name, is_active, latitude, longitude, radius_km,
@@ -237,7 +248,9 @@ async def create_my_profile(
                 now,
             ),
         )
-    row = await v7_db.afetch_one("SELECT * FROM user_profiles WHERE id = ?", (pid,))
+        return books.fetch_one("SELECT * FROM user_profiles WHERE id = ?", (pid,))
+
+    row = await v7_db.awrite(save)
     assert row is not None
     invalidate_live_v7_monitor_cache()
     return {"profile": _decode_profile(row)}
@@ -296,9 +309,12 @@ async def activate_my_profile(
     existing = await v7_db.afetch_one("SELECT id FROM user_profiles WHERE id = ? AND user_id = ?", (profile_id, ctx.user_id))
     if not existing:
         raise HTTPException(status_code=404, detail="Profile not found.")
-    with v7_db.connection(write=True) as conn:
-        conn.execute("UPDATE user_profiles SET is_active = 0 WHERE user_id = ?", (ctx.user_id,))
-        conn.execute("UPDATE user_profiles SET is_active = 1, updated_at = ? WHERE id = ?", (utc_now_iso(), profile_id))
+
+    def save(books: OneConnection) -> None:
+        books.execute("UPDATE user_profiles SET is_active = 0 WHERE user_id = ?", (ctx.user_id,))
+        books.execute("UPDATE user_profiles SET is_active = 1, updated_at = ? WHERE id = ?", (utc_now_iso(), profile_id))
+
+    await v7_db.awrite(save)
     invalidate_live_v7_monitor_cache()
     return {"ok": True, "active_profile_id": profile_id}
 
@@ -308,12 +324,12 @@ async def delete_my_profile(
     profile_id: str,
     ctx: AuthContext = Depends(require_auth_csrf),
 ) -> dict[str, Any]:
-    with v7_db.connection(write=True) as conn:
-        removed = conn.execute(
+    def save(books: OneConnection) -> int:
+        removed = books.execute(
             "DELETE FROM user_profiles WHERE id = ? AND user_id = ?", (profile_id, ctx.user_id)
         ).rowcount
         # Without an active profile nothing is watched, so the most recent one takes over.
-        conn.execute(
+        books.execute(
             """
             UPDATE user_profiles SET is_active = 1, updated_at = ?
             WHERE id = (SELECT id FROM user_profiles WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1)
@@ -321,7 +337,9 @@ async def delete_my_profile(
             """,
             (utc_now_iso(), ctx.user_id, ctx.user_id),
         )
-    if removed == 0:
+        return removed
+
+    if await v7_db.awrite(save) == 0:
         raise HTTPException(status_code=404, detail="Profile not found.")
     invalidate_live_v7_monitor_cache()
     active = await v7_db.afetch_one("SELECT id FROM user_profiles WHERE user_id = ? AND is_active = 1", (ctx.user_id,))
@@ -331,10 +349,14 @@ async def delete_my_profile(
 # ── Rarity Settings & Spotted Passes ─────────────────────────────────────────
 
 
+async def _my_rarity(ctx: AuthContext) -> dict[str, Any]:
+    return await v7_db.aread(lambda books: get_user_rarity_config(ctx.user_id, db=books))
+
+
 @router.get("/rarity")
 async def get_my_rarity_settings(ctx: AuthContext = Depends(require_auth)) -> dict[str, Any]:
     return {
-        "rarity": get_user_rarity_config(ctx.user_id, db=v7_db),
+        "rarity": await _my_rarity(ctx),
         "available_presets": sorted(_VALID_PRESETS),
         "available_categories": [k for k in AIRCRAFT_CATEGORIES.keys() if k != "All Aircraft"],
     }
@@ -345,7 +367,7 @@ async def update_my_rarity_settings(
     payload: RarityPatchRequest,
     ctx: AuthContext = Depends(require_auth_csrf),
 ) -> dict[str, Any]:
-    cur = get_user_rarity_config(ctx.user_id, db=v7_db)
+    cur = await _my_rarity(ctx)
     preset = payload.preset if payload.preset is not None else cur["preset"]
     if preset not in _VALID_PRESETS:
         raise HTTPException(status_code=400, detail=f"Invalid rarity preset: {preset}")
@@ -386,7 +408,7 @@ async def update_my_rarity_settings(
             utc_now_iso(),
         ),
     )
-    return {"rarity": get_user_rarity_config(ctx.user_id, db=v7_db)}
+    return {"rarity": await _my_rarity(ctx)}
 
 
 def _build_plane_links(
@@ -402,43 +424,16 @@ def _build_plane_links(
     }
 
 
-def _find_cached_live_aircraft(icao_hex: str = "", callsign: str = "") -> dict[str, Any] | None:
-    """Best-effort lookup in the regional Next60 ADS-B cache for live telemetry."""
-    target_hex = str(icao_hex or "").strip().lower()
-    target_cs = str(callsign or "").strip().upper()
-    if not target_hex and not target_cs:
-        return None
-    try:
-        from app.intelligence.next60_engine_v61 import recent_live_aircraft
-
-        for aircraft_list in (recent_live_aircraft(),):
-            for ac in aircraft_list:
-                ac_hex = str(getattr(ac, "icao24", "") or "").strip().lower()
-                ac_cs = str(getattr(ac, "callsign", "") or "").strip().upper()
-                if (target_hex and ac_hex == target_hex) or (target_cs and ac_cs == target_cs):
-                    alt_m = getattr(ac, "altitude", None)
-                    alt_ft = int(round(float(alt_m) * 3.28084)) if alt_m is not None else None
-                    gs_raw = getattr(ac, "ground_speed", None)
-                    gs_kt = int(round(float(gs_raw))) if gs_raw is not None else None
-                    hdg_raw = getattr(ac, "heading", None)
-                    if hdg_raw is None:
-                        hdg_raw = getattr(ac, "track", None)
-                    hdg_deg = int(round(float(hdg_raw))) % 360 if hdg_raw is not None else None
-                    return {
-                        "icao_hex": ac_hex.upper(),
-                        "callsign": ac_cs,
-                        "aircraft_type": str(getattr(ac, "aircraft_type", "") or getattr(ac, "display_type", "") or "").strip().upper(),
-                        "registration": str(getattr(ac, "registration", "") or "").strip().upper(),
-                        "operator": str(getattr(ac, "operator", "") or "").strip(),
-                        "altitude_ft": alt_ft,
-                        "ground_speed_kt": gs_kt,
-                        "heading_deg": hdg_deg,
-                        "latitude": getattr(ac, "latitude", None),
-                        "longitude": getattr(ac, "longitude", None),
-                    }
-    except Exception:
-        return None
-    return None
+def _telemetry(ac: Any | None) -> dict[str, Any]:
+    """What an aircraft reports about itself right now."""
+    if ac is None:
+        return {"altitude_ft": None, "ground_speed_kt": None, "heading_deg": None}
+    height, speed, heading = getattr(ac, "altitude", None), getattr(ac, "ground_speed", None), getattr(ac, "heading", None)
+    return {
+        "altitude_ft": int(round(float(height) * 3.28084)) if height is not None else None,
+        "ground_speed_kt": int(round(float(speed))) if speed is not None else None,
+        "heading_deg": int(round(float(heading))) % 360 if heading is not None else None,
+    }
 
 
 @router.get("/passes")
@@ -448,27 +443,17 @@ async def list_my_spotted_passes(
     max_age_minutes: int = Query(default=0, ge=0, le=10080),
     ctx: AuthContext = Depends(require_auth),
 ) -> dict[str, Any]:
-    if max_age_minutes > 0:
-        from datetime import timedelta
-
-        cutoff = (datetime.now(timezone.utc) - timedelta(minutes=max_age_minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        rows = await v7_db.afetch_all(
-            """
-            SELECT * FROM spotted_passes
-            WHERE user_id = ? AND rarity_score >= ? AND spotted_at_utc >= ?
-            ORDER BY spotted_at_utc DESC LIMIT ?
-            """,
-            (ctx.user_id, min_rarity, cutoff, limit),
-        )
-    else:
-        rows = await v7_db.afetch_all(
-            """
-            SELECT * FROM spotted_passes
-            WHERE user_id = ? AND rarity_score >= ?
-            ORDER BY spotted_at_utc DESC LIMIT ?
-            """,
-            (ctx.user_id, min_rarity, limit),
-        )
+    now = datetime.now(timezone.utc)
+    since = (now - timedelta(minutes=max_age_minutes)).isoformat() if max_age_minutes > 0 else ""
+    # An aircraft that was announced is stored with the moment it will pass. Until then it belongs to the next hour.
+    rows = await v7_db.afetch_all(
+        """
+        SELECT * FROM spotted_passes
+        WHERE user_id = ? AND rarity_score >= ? AND spotted_at_utc >= ? AND spotted_at_utc <= ?
+        ORDER BY spotted_at_utc DESC LIMIT ?
+        """,
+        (ctx.user_id, min_rarity, since, now.isoformat(), limit),
+    )
     items = []
     for r in rows:
         item = dict(r)
@@ -485,169 +470,131 @@ async def list_my_spotted_passes(
     return {"items": items, "max_age_minutes": max_age_minutes}
 
 
+def _wanted_aircraft(profile: dict[str, Any]) -> dict[str, Any]:
+    """The aircraft choice of a profile, in the form the alerts read it."""
+    chosen, rules = profile.get("filter") or {}, profile.get("rules") or {}
+    categories, disabled = chosen.get("selected_categories") or [], {str(code).upper() for code in chosen.get("disabled_types") or []}
+    types = {str(code).upper() for code in chosen.get("custom_aircraft") or []}
+    for name in categories:
+        types.update(str(code).upper() for code in AIRCRAFT_CATEGORIES.get(name, []))
+    return {
+        "aircraft_filter": {
+            "mode": "all" if "All Aircraft" in categories else "selected",
+            "selected_types": sorted(types - disabled),
+            "excluded_types": sorted(disabled),
+        },
+        "filter_rules": {
+            "profile": {"min_altitude_ft": profile.get("min_alt_ft"), "max_altitude_ft": profile.get("max_alt_ft")},
+            "excluded_airlines": rules.get("excluded_airlines") or [],
+            "excluded_airlines_by_type": rules.get("excluded_airlines_by_type") or {},
+            "custom_predicates": rules.get("custom_predicates") or [],
+        },
+    }
+
+
+async def _just_passed(user_id: str, now: datetime) -> set[str]:
+    """Aircraft and flights that have passed in the last ten minutes. One that was only announced is still to come."""
+    rows = await v7_db.afetch_all(
+        "SELECT icao_hex, callsign FROM spotted_passes WHERE user_id = ? AND spotted_at_utc >= ? AND spotted_at_utc <= ?",
+        (user_id, (now - timedelta(minutes=10)).isoformat(), now.isoformat()),
+    )
+    return {str(value).strip().upper() for row in rows for value in (row.get("icao_hex"), row.get("callsign")) if value}
+
+
+def _hour_row(doc: dict[str, Any], ac: Any | None, now: datetime) -> dict[str, Any] | None:
+    """One line of the next hour, or None when it does not lie in it."""
+    passes_at = doc.get("predicted_cpa_at")
+    if not isinstance(passes_at, datetime):
+        return None
+    passes_at = passes_at.replace(tzinfo=timezone.utc) if passes_at.tzinfo is None else passes_at.astimezone(timezone.utc)
+    eta_s = (passes_at - now).total_seconds()
+    if not 0.0 < eta_s <= 3600.0:
+        return None
+    minutes = max(1, int(round(eta_s / 60.0)))
+    icao_hex = str(doc.get("aircraft_icao24") or "").strip().upper()
+    callsign = str(doc.get("callsign") or icao_hex or "Unknown").strip().upper()
+    kind = str(doc.get("aircraft_type") or getattr(ac, "aircraft_type", "") or "").strip().upper()
+    kind = "" if kind == "UNKNOWN" else kind
+    registration = str(getattr(ac, "registration", "") or doc.get("registration") or "").strip().upper()
+    try:
+        closest_km = round(float(doc.get("predicted_closest_km")), 1)
+    except (TypeError, ValueError):
+        closest_km = None
+    return {
+        "id": f"n60:{icao_hex or callsign}:{minutes}",
+        "callsign": callsign,
+        "icao_hex": icao_hex,
+        "aircraft_type": kind or "Aircraft",
+        "registration": registration,
+        "operator": str(getattr(ac, "operator", "") or doc.get("operator") or "").strip(),
+        "category": infer_category(kind) if kind else "Commercial",
+        "minutes": minutes,
+        "eta_seconds": int(round(eta_s)),
+        "bucket": "0–15" if minutes <= 15 else "15–30" if minutes <= 30 else "30–60",
+        "closest_km": closest_km,
+        **_telemetry(ac),
+        "confidence": str(doc.get("confidence") or "Low").title(),
+        "source": str(doc.get("source") or "history"),
+        "source_detail": str(doc.get("source_detail") or ""),
+        "stage": str(doc.get("stage") or ""),
+        "history_days": int(doc.get("historical_days") or 0),
+        "predicted_cpa_at": passes_at.isoformat(),
+        "links": _build_plane_links(callsign=callsign, icao_hex=icao_hex, registration=registration),
+    }
+
+
 @router.get("/next60")
 async def get_my_next60(
     profile_id: str | None = Query(default=None),
     ctx: AuthContext = Depends(require_auth),
 ) -> dict[str, Any]:
     """Return planes predicted to pass the user's active profile in the next 60 minutes."""
+    from app.bot import next60 as watched
+    from app.intelligence import next60_engine_v61 as engine
+    from app.intelligence.next60_desk import NotNow
+
+    prof = await v7_db.afetch_one(
+        "SELECT * FROM user_profiles WHERE user_id = ? AND (? = '' OR id = ?) ORDER BY is_active DESC, created_at ASC LIMIT 1",
+        (ctx.user_id, profile_id or "", profile_id or ""),
+    )
     now = datetime.now(timezone.utc)
-    if profile_id:
-        prof = await v7_db.afetch_one(
-            "SELECT * FROM user_profiles WHERE id = ? AND user_id = ?",
-            (profile_id, ctx.user_id),
-        )
-    else:
-        prof = await v7_db.afetch_one(
-            "SELECT * FROM user_profiles WHERE user_id = ? ORDER BY is_active DESC, created_at ASC LIMIT 1",
-            (ctx.user_id,),
-        )
     if not prof or prof.get("latitude") is None or prof.get("longitude") is None:
-        return {
-            "generated_at": now.isoformat(),
-            "profile": None,
-            "rows": [],
-            "count": 0,
-        }
+        return {"generated_at": now.isoformat(), "profile": None, "rows": [], "count": 0, "incomplete": False}
 
     decoded = _decode_profile(prof)
-    flt = decoded.get("filter") or {}
-    prefs = {
-        "selected_categories": flt.get("selected_categories") or ["All Aircraft"],
-        "custom_aircraft": flt.get("custom_aircraft") or [],
-        "disabled_types": flt.get("disabled_types") or [],
-    }
-    disabled_set = {str(x).upper() for x in prefs["disabled_types"]}
+    latitude, longitude = float(decoded["latitude"]), float(decoded["longitude"])
     synth_uid = v7_synthetic_user_id(ctx.user_id)
-
-    async def _fetch_live() -> list[dict[str, Any]]:
-        try:
-            from app.bot.next60 import _live_docs
-
-            return await _live_docs(synth_uid, now)
-        except Exception:
-            return []
-
-    async def _fetch_engine() -> list[dict[str, Any]]:
-        try:
-            from app.intelligence.next60_engine_v61 import build_next60_engine_docs_for_location
-
-            return await build_next60_engine_docs_for_location(
-                ulat=float(decoded["latitude"]),
-                ulon=float(decoded["longitude"]),
-                radius=float(decoded.get("radius_km") or 15.0),
-                prefs=prefs,
-                now=now,
-            )
-        except Exception:
-            return []
-
-    from app.bot.next60 import flights_not_coming, without_flights_not_coming
-
-    raw_engine, raw_live, raw_not_coming = await asyncio.gather(
-        _fetch_engine(), _fetch_live(), flights_not_coming(synth_uid, now), return_exceptions=True
+    forecast, live, not_coming, passed = await asyncio.gather(
+        engine.member_forecast(
+            latitude=latitude, longitude=longitude, radius_km=float(decoded.get("radius_km") or 15.0), prefs=_wanted_aircraft(decoded)
+        ),
+        watched._live_docs(synth_uid, now),
+        watched.flights_not_coming(synth_uid, now),
+        _just_passed(ctx.user_id, now),
+        return_exceptions=True,
     )
-    engine_docs = without_flights_not_coming(
-        raw_engine if isinstance(raw_engine, list) else [],
-        raw_not_coming if isinstance(raw_not_coming, set) else set(),
-    )
-    live_docs = raw_live if isinstance(raw_live, list) else []
+    for part, failure in (("forecast", forecast), ("live", live), ("not_coming", not_coming), ("passed", passed)):
+        if isinstance(failure, BaseException) and not isinstance(failure, NotNow):
+            logger.warning("next60_part_failed part=%s", part, exc_info=failure)
+    live = live if isinstance(live, list) else []
+    if isinstance(forecast, BaseException) and not live:
+        # An empty list would say that nothing is coming.
+        why, retry_after_s = (forecast.why, forecast.retry_after_s) if isinstance(forecast, NotNow) else ("The forecast could not be worked out.", 15.0)
+        raise server_busy(why, retry_after_s)
 
-    merged: dict[str, dict[str, Any]] = {}
-    anon = 0
-    for doc in engine_docs:
-        key = str(doc.get("callsign") or doc.get("aircraft_icao24") or "").strip().upper()
-        if not key:
-            anon += 1
-            key = f"eng-{anon}"
-        merged[key] = doc
-    for doc in live_docs:
-        key = str(doc.get("callsign") or doc.get("aircraft_icao24") or "").strip().upper()
-        if not key:
-            anon += 1
-            key = f"live-{anon}"
-        merged[key] = doc
-
-    # Cross-check recently spotted passes (last 10 min) so already-passed planes never linger in Next 60
-    from datetime import timedelta
-
-    recent_cutoff = (now - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    recent_pass_rows = await v7_db.afetch_all(
-        "SELECT icao_hex, callsign FROM spotted_passes WHERE user_id = ? AND spotted_at_utc >= ?",
-        (ctx.user_id, recent_cutoff),
-    )
-    recently_passed_hex = {str(r.get("icao_hex") or "").strip().upper() for r in recent_pass_rows if r.get("icao_hex")}
-    recently_passed_cs = {str(r.get("callsign") or "").strip().upper() for r in recent_pass_rows if r.get("callsign")}
-    _passed_stages = {"passed", "completed", "cancelled", "canceled", "departed", "receding_passed"}
-
-    rows: list[dict[str, Any]] = []
-    for doc in merged.values():
-        stage_norm = str(doc.get("stage") or "").strip().lower()
-        if stage_norm in _passed_stages:
-            continue
-        cpa_at = doc.get("predicted_cpa_at")
-        if not isinstance(cpa_at, datetime):
-            continue
-        cpa_utc = cpa_at.replace(tzinfo=timezone.utc) if cpa_at.tzinfo is None else cpa_at.astimezone(timezone.utc)
-        raw_eta_s = (cpa_utc - now).total_seconds()
-        if raw_eta_s <= 0.0 or raw_eta_s > 3600.0:
-            continue
-        eta_s = raw_eta_s
-        minutes = max(1, int(round(eta_s / 60.0)))
-        if minutes > 60:
-            continue
-        ac_type = str(doc.get("aircraft_type") or "").strip().upper()
-        if ac_type and ac_type in disabled_set:
-            continue
-        callsign = str(doc.get("callsign") or doc.get("aircraft_icao24") or "Unknown").strip().upper()
-        icao_hex = str(doc.get("aircraft_icao24") or "").strip().upper()
-        if (icao_hex and icao_hex in recently_passed_hex) or (callsign and callsign in recently_passed_cs):
-            continue
-        cached_live = _find_cached_live_aircraft(icao_hex=icao_hex, callsign=callsign)
-        if cached_live:
-            if not icao_hex:
-                icao_hex = cached_live.get("icao_hex", "")
-            if not ac_type:
-                ac_type = cached_live.get("aircraft_type", "")
-        registration = str(doc.get("registration") or (cached_live or {}).get("registration") or "").strip().upper()
-        operator = str(doc.get("operator") or (cached_live or {}).get("operator") or "").strip()
-        try:
-            closest_km = round(float(doc.get("predicted_closest_km")), 1)
-        except (TypeError, ValueError):
-            closest_km = None
-        if minutes <= 15:
-            bucket = "0–15"
-        elif minutes <= 30:
-            bucket = "15–30"
-        else:
-            bucket = "30–60"
-        src = str(doc.get("source") or "history")
-        rows.append(
-            {
-                "id": f"n60:{icao_hex or callsign}:{minutes}",
-                "callsign": callsign,
-                "icao_hex": icao_hex,
-                "aircraft_type": ac_type or "Aircraft",
-                "registration": registration,
-                "operator": operator,
-                "category": infer_category(ac_type) if ac_type else "Commercial",
-                "minutes": minutes,
-                "eta_seconds": int(round(eta_s)),
-                "bucket": bucket,
-                "closest_km": closest_km,
-                "altitude_ft": (cached_live or {}).get("altitude_ft"),
-                "ground_speed_kt": (cached_live or {}).get("ground_speed_kt"),
-                "heading_deg": (cached_live or {}).get("heading_deg"),
-                "confidence": str(doc.get("confidence") or "Low").title(),
-                "source": src,
-                "source_detail": str(doc.get("source_detail") or ""),
-                "stage": str(doc.get("stage") or ""),
-                "history_days": int(doc.get("historical_days") or 0),
-                "predicted_cpa_at": cpa_utc.isoformat(),
-                "links": _build_plane_links(callsign=callsign, icao_hex=icao_hex, registration=registration),
-            }
-        )
-
+    gone = (not_coming if isinstance(not_coming, set) else set()) | (passed if isinstance(passed, set) else set())
+    docs = {
+        str(doc.get("callsign") or doc.get("aircraft_icao24") or f"#{n}").strip().upper(): doc
+        for n, doc in enumerate(watched.without_flights_not_coming(forecast if isinstance(forecast, list) else [], gone))
+    }
+    # What the alerts are following right now comes from the aircraft itself and counts more than anything else.
+    docs.update((str(doc.get("callsign") or doc.get("aircraft_icao24") or f"live-{n}").strip().upper(), doc) for n, doc in enumerate(live))
+    around = {str(getattr(ac, "icao24", "") or "").lower(): ac for ac in engine.aircraft_known_around(latitude, longitude)} if live else {}
+    now = datetime.now(timezone.utc)
+    rows = [
+        row for doc in docs.values()
+        if (row := _hour_row(doc, doc.get("aircraft") or around.get(str(doc.get("aircraft_icao24") or "").lower()), now)) is not None
+    ]
     rows.sort(key=lambda r: (r["eta_seconds"], r["closest_km"] if r["closest_km"] is not None else 999.0))
     return {
         "generated_at": now.isoformat(),
@@ -658,8 +605,9 @@ async def get_my_next60(
             "longitude": decoded["longitude"],
             "radius_km": decoded["radius_km"],
         },
-        "rows": rows[:30],
-        "count": len(rows[:30]),
+        "rows": rows[: engine.ROWS],
+        "count": len(rows[: engine.ROWS]),
+        "incomplete": isinstance(forecast, BaseException),
     }
 
 
@@ -730,6 +678,25 @@ async def get_my_estimated_path(
     )
 
 
+async def _live_aircraft_near_me(user_id: str, *, icao_hex: str, callsign: str) -> Any | None:
+    """An aircraft in the sky around the user's own place. What is known around other people's places is none of their business."""
+    from app.intelligence import next60_engine_v61 as engine
+
+    place = await v7_db.afetch_one(
+        "SELECT latitude, longitude FROM user_profiles WHERE user_id = ? ORDER BY is_active DESC, created_at ASC LIMIT 1", (user_id,)
+    )
+    if not place or place.get("latitude") is None or place.get("longitude") is None:
+        return None
+    wanted = ("icao24", icao_hex) if icao_hex else ("callsign", callsign)
+    return next(
+        (
+            ac for ac in engine.aircraft_known_around(float(place["latitude"]), float(place["longitude"]))
+            if wanted[1] and str(getattr(ac, wanted[0], "") or "").strip().upper() == wanted[1]
+        ),
+        None,
+    )
+
+
 @router.get("/plane-info")
 async def get_my_plane_info(
     pass_id: str = Query(default="", max_length=64),
@@ -776,7 +743,7 @@ async def get_my_plane_info(
                 {"user_id": synth_uid, "aircraft_icao24": resolved_hex.lower()},
                 {"_id": 0},
             )
-        if live_state is None and resolved_cs:
+        elif resolved_cs:  # the number of a flight belongs to another aircraft on another day
             live_state = await db["approach_states"].find_one(
                 {"user_id": synth_uid, "route_callsign": resolved_cs},
                 {"_id": 0},
@@ -784,29 +751,21 @@ async def get_my_plane_info(
     except Exception:
         live_state = None
 
-    cached_live = _find_cached_live_aircraft(icao_hex=resolved_hex, callsign=resolved_cs)
-    if cached_live:
-        if not resolved_hex:
-            resolved_hex = cached_live.get("icao_hex", "")
-        if not resolved_cs:
-            resolved_cs = cached_live.get("callsign", "")
+    live = await _live_aircraft_near_me(ctx.user_id, icao_hex=resolved_hex, callsign=resolved_cs)
+    if live is not None:
+        resolved_hex = resolved_hex or str(getattr(live, "icao24", "") or "").upper()
+        resolved_cs = resolved_cs or str(getattr(live, "callsign", "") or "").strip().upper()
+    telemetry = _telemetry(live)
 
-    ac_type = str(
-        (cached_live or {}).get("aircraft_type")
-        or (live_state or {}).get("aircraft_type")
-        or (spotted or {}).get("aircraft_type")
-        or ""
+    ac_type = next(
+        (
+            kind for kind in (getattr(live, "aircraft_type", ""), (live_state or {}).get("aircraft_type"), (spotted or {}).get("aircraft_type"))
+            if str(kind or "").strip().upper() not in ("", "UNKNOWN")
+        ),
+        "",
     ).strip().upper()
-    registration = str(
-        (cached_live or {}).get("registration")
-        or (spotted or {}).get("registration")
-        or ""
-    ).strip().upper()
-    operator = str(
-        (cached_live or {}).get("operator")
-        or (spotted or {}).get("operator")
-        or ""
-    ).strip()
+    registration = str(getattr(live, "registration", "") or (spotted or {}).get("registration") or "").strip().upper()
+    operator = str(getattr(live, "operator", "") or (spotted or {}).get("operator") or "").strip()
     category = str((spotted or {}).get("category") or (infer_category(ac_type) if ac_type else "")).strip()
 
     rarity_reasons: list[str] = []
@@ -836,10 +795,7 @@ async def get_my_plane_info(
             or 0
         )
 
-    is_live = bool(
-        cached_live
-        or (live_state and bool(live_state.get("active")))
-    )
+    is_live = live is not None or bool((live_state or {}).get("active"))
     cpa_km = None
     if live_state and live_state.get("projected_closest_km") is not None:
         try:
@@ -853,11 +809,14 @@ async def get_my_plane_info(
             cpa_km = None
 
     eta_seconds = None
-    if live_state and live_state.get("active") and live_state.get("time_to_cpa_s") is not None:
-        try:
-            eta_seconds = max(0, int(round(float(live_state["time_to_cpa_s"]))))
-        except (TypeError, ValueError):
-            eta_seconds = None
+    if live_state and live_state.get("active"):
+        from app.bot.next60 import _live_state_doc
+
+        # Counted from the moment of the prediction, which can be a minute old.
+        now = datetime.now(timezone.utc)
+        expected = _live_state_doc(live_state, now)
+        if expected is not None:
+            eta_seconds = int(round((expected["predicted_cpa_at"] - now).total_seconds()))
 
     plane_payload = {
         "pass_id": str((spotted or {}).get("id") or clean_pass_id or ""),
@@ -874,10 +833,10 @@ async def get_my_plane_info(
         "confidence": str((live_state or {}).get("confidence") or ""),
         "cpa_km": cpa_km,
         "eta_seconds": eta_seconds,
-        "altitude_ft": (cached_live or {}).get("altitude_ft") if (cached_live or {}).get("altitude_ft") is not None else (spotted or {}).get("min_alt_ft"),
+        "altitude_ft": telemetry["altitude_ft"] if telemetry["altitude_ft"] is not None else (spotted or {}).get("min_alt_ft"),
         "min_alt_ft": (spotted or {}).get("min_alt_ft"),
-        "ground_speed_kt": (cached_live or {}).get("ground_speed_kt"),
-        "heading_deg": (cached_live or {}).get("heading_deg"),
+        "ground_speed_kt": telemetry["ground_speed_kt"],
+        "heading_deg": telemetry["heading_deg"],
         "max_elevation_deg": (spotted or {}).get("max_elevation_deg"),
         "rarity_score": (spotted or {}).get("rarity_score"),
         "rarity_reasons": rarity_reasons,
@@ -898,7 +857,8 @@ async def record_my_pass(
     ctx: AuthContext = Depends(require_auth_csrf),
 ) -> dict[str, Any]:
     """Record and rarity-score an aircraft pass for the current user."""
-    res = record_spotted_pass(
+    res = await asyncio.to_thread(
+        record_spotted_pass,
         user_id=ctx.user_id,
         icao_hex=payload.icao_hex,
         callsign=payload.callsign,
@@ -921,7 +881,11 @@ async def record_my_pass(
 
 @router.get("/daily-summary")
 async def get_my_daily_summary_settings(ctx: AuthContext = Depends(require_auth)) -> dict[str, Any]:
-    row = await v7_db.afetch_one("SELECT * FROM daily_summary_settings WHERE user_id = ?", (ctx.user_id,))
+    row, has_own_sender, every = await v7_db.aread(lambda books: (
+        books.fetch_one("SELECT * FROM daily_summary_settings WHERE user_id = ?", (ctx.user_id,)),
+        books.fetch_scalar("SELECT EXISTS (SELECT 1 FROM email_providers WHERE owner_user_id = ? AND enabled = 1)", (ctx.user_id,)),
+        email_every_days(books),
+    ))
     if not row:
         cfg = {
             "enabled": False,
@@ -944,7 +908,8 @@ async def get_my_daily_summary_settings(ctx: AuthContext = Depends(require_auth)
             "include_ai_narrative": bool(row["include_ai_narrative"]),
             "last_sent_local_date": row.get("last_sent_local_date"),
         }
-    return {"settings": cfg}
+    # Emails are few, so with many people everybody takes turns; push and the website have it every day.
+    return {"settings": cfg | {"email_every_days": 1 if has_own_sender else every}}
 
 
 @router.patch("/daily-summary")
@@ -1028,11 +993,24 @@ async def list_my_daily_summaries(
     return {"items": items}
 
 
+def _limit_shared_emails(ctx: AuthContext) -> None:
+    """Beside sign-in codes the server has only a few emails a day for everybody together."""
+    auth_rate_limiter.enforce(
+        f"shared-emails:{ctx.user_id}", limit=3, window_seconds=86400, detail="You have sent yourself enough emails for today. Try again tomorrow."
+    )
+
+
 @router.post("/daily-summary/preview")
 async def preview_or_send_my_daily_summary(
     payload: DailySummaryPreviewRequest,
     ctx: AuthContext = Depends(require_auth_csrf),
 ) -> dict[str, Any]:
+    if payload.deliver:
+        _limit_shared_emails(ctx)
+    else:  # every preview asks an AI service
+        auth_rate_limiter.enforce(
+            f"summary-preview:{ctx.user_id}", limit=20, window_seconds=3600, detail="That is enough for this hour. Try again later."
+        )
     res = await generate_and_deliver_summary_for_user(
         ctx.user_id,
         force=payload.deliver,
@@ -1079,6 +1057,17 @@ async def list_my_email_providers(ctx: AuthContext = Depends(require_auth)) -> d
     }
 
 
+_MAX_OWN_SENDERS = 5
+_INSERT_SENDER_SQL = """
+    INSERT INTO email_providers (
+        id, owner_user_id, name, provider_type, priority, enabled,
+        from_email, from_name, config_json, encrypted_secrets,
+        daily_limit, sent_today, sent_today_date, last_error, last_success_at,
+        created_at, updated_at
+    ) VALUES (?, ?, ?, ?, 5, ?, ?, ?, ?, ?, 0, 0, '', '', NULL, ?, ?)
+"""
+
+
 @router.post("/email-providers", status_code=status.HTTP_201_CREATED)
 async def create_my_email_provider(
     payload: UserEmailProviderCreate,
@@ -1086,32 +1075,38 @@ async def create_my_email_provider(
 ) -> dict[str, Any]:
     if payload.provider_type not in _VALID_USER_EMAIL_TYPES:
         raise HTTPException(status_code=400, detail="Unsupported email provider type.")
+    if len(json.dumps([payload.config, payload.secrets])) > 8192:
+        raise HTTPException(status_code=400, detail="These settings are too long.")
+    if not ctx.is_admin:
+        # Checked again for the address itself whenever a message is sent.
+        if payload.provider_type == "local_smtp":
+            raise HTTPException(status_code=403, detail="Only the people who run this server can use its own mail program.")
+        host = str(payload.config.get("host") or "")
+        if payload.provider_type == "custom_smtp" and host and looks_inside(host):
+            raise HTTPException(status_code=400, detail="This mail server is not reachable from the internet. Enter a public one.")
     pid = uuid4().hex
     now = utc_now_iso()
     enc = secret_vault.encrypt_dict(payload.secrets, aad=f"email_provider:{pid}") if payload.secrets else ""
-    await v7_db.aexecute(
-        """
-        INSERT INTO email_providers (
-            id, owner_user_id, name, provider_type, priority, enabled,
-            from_email, from_name, config_json, encrypted_secrets,
-            daily_limit, sent_today, sent_today_date, last_error, last_success_at,
-            created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 5, ?, ?, ?, ?, ?, 0, 0, '', '', NULL, ?, ?)
-        """,
-        (
-            pid,
-            ctx.user_id,
-            payload.name.strip()[:80],
-            payload.provider_type,
-            1 if payload.enabled else 0,
-            payload.from_email.strip(),
-            payload.from_name.strip() or "Plane Alerts",
-            json.dumps(payload.config, separators=(",", ":")),
-            enc,
-            now,
-            now,
-        ),
+
+    def save(books: OneConnection) -> None:
+        if int(books.fetch_scalar("SELECT COUNT(*) FROM email_providers WHERE owner_user_id = ?", (ctx.user_id,))) >= _MAX_OWN_SENDERS:
+            raise HTTPException(status_code=403, detail=f"You can have up to {_MAX_OWN_SENDERS} senders. Remove one first.")
+        books.execute(_INSERT_SENDER_SQL, values)
+
+    values = (
+        pid,
+        ctx.user_id,
+        payload.name.strip()[:80],
+        payload.provider_type,
+        1 if payload.enabled else 0,
+        payload.from_email.strip(),
+        payload.from_name.strip() or "Plane Alerts",
+        json.dumps(payload.config, separators=(",", ":")),
+        enc,
+        now,
+        now,
     )
+    await v7_db.awrite(save)
     return {"id": pid, "ok": True, "has_secrets": bool(enc)}
 
 
@@ -1131,6 +1126,15 @@ async def delete_my_email_provider(
 
 @router.post("/email-providers/test")
 async def test_my_email_delivery(ctx: AuthContext = Depends(require_auth_csrf)) -> dict[str, Any]:
+    has_own = bool(await v7_db.afetch_scalar(
+        "SELECT EXISTS (SELECT 1 FROM email_providers WHERE owner_user_id = ? AND enabled = 1)", (ctx.user_id,)
+    ))
+    if has_own:
+        auth_rate_limiter.enforce(
+            f"email-test:{ctx.user_id}", limit=10, window_seconds=3600, detail="That is enough test emails for this hour. Try again later."
+        )
+    elif not ctx.is_admin:
+        _limit_shared_emails(ctx)
     res = await email_manager.send_email(
         EmailMessagePayload(
             to=str(ctx.user["email"]),
@@ -1142,14 +1146,23 @@ async def test_my_email_delivery(ctx: AuthContext = Depends(require_auth_csrf)) 
             user_id=ctx.user_id,
         ),
         owner_user_id=ctx.user_id,
+        only_own=has_own,  # falling back to the server's sender would hide that the own one does not work
     )
+    # What the server's own mail service said is only for the people who run it.
+    error = res.error if has_own or ctx.is_admin or res.ok else _SHARED_SENDER_TROUBLE.get(res.reason, "The email service is not answering.")
     return {
         "ok": res.ok,
         "provider_type": res.provider_type,
         "provider_name": res.provider_name,
         "message_id": res.message_id,
-        "error": res.error,
+        "error": error,
     }
+
+
+_SHARED_SENDER_TROUBLE = {
+    "used_up": "The server has sent as many emails as it may today. It works again after midnight UTC.",
+    "not_set_up": "This server cannot send emails yet. Its owner has to set up a sender first.",
+}
 
 
 # ── Admin Phase 3 Endpoints (Email Diagnostics & Summary Triggers) ───────────
@@ -1167,7 +1180,7 @@ async def admin_email_diagnose(
         test_recipient=recipient if payload.send_test else None,
         send_test=payload.send_test,
     )
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="admin_email_diagnose",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -1185,7 +1198,7 @@ async def admin_run_due_summaries(
     ctx: AuthContext = Depends(require_admin_csrf),
 ) -> dict[str, Any]:
     res = await run_due_daily_summaries(db=v7_db, mailer=email_manager)
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="admin_run_due_summaries",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -1213,7 +1226,7 @@ async def admin_run_user_summary(
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="admin_run_user_summary",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,

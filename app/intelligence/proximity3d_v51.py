@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable, Sequence
 
 # Global terrestrial bounds deliberately wider than observed inhabited terrain.
 # They allow safe lower-bound reasoning when a user's exact elevation is absent.
@@ -65,17 +65,17 @@ def _valid_observer_altitude(value: Any) -> float | None:
     return number
 
 
-def _altitude_quality(samples: Iterable[Any], *, age_s: float) -> tuple[bool, str, float, str]:
+def altitude_history(samples: Iterable[Any]) -> tuple[str, float | None, float | None, int]:
+    """What the latest reports say about the height: a problem or "", latest height, latest vertical rate, usable reports."""
     recent = list(samples)[-8:]
     if not recent:
-        return False, "Unavailable", 0.0, "no altitude history"
+        return "no altitude history", None, None, 0
     latest_alt = _valid_aircraft_altitude(getattr(recent[-1], "altitude_m", None))
-    if latest_alt is None:
-        return False, "Unavailable", 0.0, "latest ADS-B altitude is missing or outside physical bounds"
-
     vr = _number(getattr(recent[-1], "vertical_rate_mps", None))
+    if latest_alt is None:
+        return "latest ADS-B altitude is missing or outside physical bounds", None, vr, 0
     if vr is not None and abs(vr) > MAX_PLAUSIBLE_VERTICAL_RATE_MPS:
-        return False, "Unavailable", 0.0, "vertical-rate report is outside the v5.1 physical plausibility bound"
+        return "vertical-rate report is outside the v5.1 physical plausibility bound", latest_alt, vr, 0
 
     usable: list[tuple[float, float]] = []
     for sample in recent:
@@ -91,22 +91,22 @@ def _altitude_quality(samples: Iterable[Any], *, age_s: float) -> tuple[bool, st
             # provider unit swaps and multi-thousand-metre ADS-B jumps.
             allowed = 300.0 + MAX_PLAUSIBLE_VERTICAL_RATE_MPS * dt
             if abs(ab - aa) > allowed:
-                return False, "Unavailable", 0.0, "recent altitude history contains an implausible discontinuity"
+                return "recent altitude history contains an implausible discontinuity", latest_alt, vr, 0
+    return "", latest_alt, vr, len(usable)
 
+
+def _altitude_quality(vr: float | None, usable: int, *, age_s: float) -> tuple[str, float]:
     uncertainty = BASE_BARO_UNCERTAINTY_M
     uncertainty += min(750.0, max(0.0, float(age_s)) * min(abs(vr or 0.0), 50.0))
-    if len(usable) < 2:
+    if usable < 2:
         uncertainty += 450.0
-    elif len(usable) < 3:
+    elif usable < 3:
         uncertainty += 150.0
-
-    if len(usable) >= 3 and age_s <= 10.0:
-        confidence = "High"
-    elif len(usable) >= 2 and age_s <= 20.0:
-        confidence = "Medium"
-    else:
-        confidence = "Low"
-    return True, confidence, uncertainty, "altitude evidence passed physical and continuity checks"
+    if usable >= 3 and age_s <= 10.0:
+        return "High", uncertainty
+    if usable >= 2 and age_s <= 20.0:
+        return "Medium", uncertainty
+    return "Low", uncertainty
 
 
 def _vertical_lower_bound_m(aircraft_altitude_m: float, observer_altitude_m: float | None, uncertainty_m: float) -> float:
@@ -121,17 +121,13 @@ def _vertical_lower_bound_m(aircraft_altitude_m: float, observer_altitude_m: flo
     return max(0.0, separation - uncertainty_m)
 
 
-def _parabolic_time(points: list[Any], idx: int, attr: str, step_s: float) -> float:
-    if not 0 < idx < len(points) - 1:
-        return float(getattr(points[idx], "seconds", 0.0))
-    t0 = float(getattr(points[idx - 1], "seconds", 0.0))
-    t1 = float(getattr(points[idx], "seconds", 0.0))
-    t2 = float(getattr(points[idx + 1], "seconds", 0.0))
+def _parabolic_time(seconds: Sequence[float], slant_at: Callable[[int], float], idx: int) -> float:
+    if not 0 < idx < len(seconds) - 1:
+        return float(seconds[idx])
+    t0, t1, t2 = (float(value) for value in seconds[idx - 1 : idx + 2])
     # Fit squared slant distance on actual timestamps so non-uniform spacing
     # (e.g., interpolated t=0 anchor or skipped altitude points) stays exact.
-    y0 = float(getattr(points[idx - 1], attr)) ** 2
-    y1 = float(getattr(points[idx], attr)) ** 2
-    y2 = float(getattr(points[idx + 1], attr)) ** 2
+    y0, y1, y2 = (float(slant_at(i)) ** 2 for i in (idx - 1, idx, idx + 1))
     dt1 = t1 - t0
     dt2 = t2 - t1
     if dt1 <= 1e-6 or dt2 <= 1e-6:
@@ -163,62 +159,96 @@ def assess_proximity_3d(
     observer_altitude_m: float | None,
     step_s: float,
 ) -> Proximity3D:
+    del step_s
     points = list(path)
-    valid, confidence, uncertainty_m, quality_reason = _altitude_quality(samples, age_s=age_s)
+    return assess_way_3d(
+        [float(getattr(point, "seconds", 0.0)) for point in points],
+        [float(getattr(point, "horizontal_km", 0.0)) for point in points],
+        [_valid_aircraft_altitude(getattr(point, "altitude_m", None)) for point in points],
+        lambda i: float(getattr(points[i], "slant_km", 0.0)),
+        history=altitude_history(samples), alert_radius_km=alert_radius_km, age_s=age_s, observer_altitude_m=observer_altitude_m,
+    )
+
+
+def assess_way_3d(
+    seconds: Sequence[float],
+    horizontals: Sequence[float],
+    altitudes: Sequence[float | None],
+    slant_at: Callable[[int], float],
+    *,
+    history: tuple[str, float | None, float | None, int],
+    alert_radius_km: float,
+    age_s: float,
+    observer_altitude_m: float | None,
+) -> Proximity3D:
+    """The assessment on plain numbers. Altitudes outside the physical bounds must be None already."""
+    problem, latest_alt, vr, usable = history
     observer_alt = _valid_observer_altitude(observer_altitude_m)
     observer_known = observer_alt is not None
-    if not valid or not points:
+    if problem or not seconds:
+        confidence, uncertainty = ("Unavailable", None) if problem else _altitude_quality(vr, usable, age_s=age_s)
         return Proximity3D(
             False, observer_known, None, None, None, None, None, None,
-            confidence, uncertainty_m if valid else None, False,
-            f"3D relevance unavailable: {quality_reason}; horizontal CPA retained",
+            confidence, uncertainty, False,
+            f"3D relevance unavailable: {problem or 'altitude evidence passed physical and continuity checks'}; horizontal CPA retained",
         )
+    confidence, uncertainty_m = _altitude_quality(vr, usable, age_s=age_s)
+    if None in altitudes:
+        kept = [i for i, altitude in enumerate(altitudes) if altitude is not None]
+        if not kept:
+            return Proximity3D(
+                False, observer_known, None, None, None, None, None, None,
+                "Unavailable", None, False,
+                "3D relevance unavailable: projected altitude is missing or malformed; horizontal CPA retained",
+            )
+        first_alt = altitudes[0]
+        seconds, horizontals, altitudes = ([values[i] for i in kept] for values in (seconds, horizontals, altitudes))
+        slant_of_all = slant_at
+        slant_at = lambda i: slant_of_all(kept[i])  # noqa: E731
+    else:
+        first_alt = altitudes[0]
 
-    recent_samples = list(samples)[-8:]
-    latest_vr = _number(getattr(recent_samples[-1], "vertical_rate_mps", None)) if recent_samples else None
-    vr_abs = min(abs(latest_vr or 0.0), 35.0)
-    latest_alt = _valid_aircraft_altitude(getattr(recent_samples[-1], "altitude_m", None)) if recent_samples else None
+    vr_abs = min(abs(vr or 0.0), 35.0)
+    # Horizon-dependent vertical uncertainty: steady level cruise retains tight
+    # altitude bounds, while active climbs/descents widen uncertainty over time
+    # so level-offs don't get falsely 3D-suppressed.
+    growth, most = (0.5 + 0.55 * vr_abs, 2200.0) if vr_abs >= 1.5 else (0.45, 450.0)
+    # Never let a descending projection dive underground below a known observer elevation.
+    keep_above_ground = observer_known and latest_alt is not None and latest_alt >= observer_alt
 
-    rows: list[tuple[Any, float, float, float | None]] = []
-    exact_rows: list[tuple[Any, float, float]] = []
-    for point in points:
-        altitude = _valid_aircraft_altitude(getattr(point, "altitude_m", None))
-        if altitude is None:
-            continue
-        # Never let a descending projection dive underground below a known observer elevation.
-        if observer_known and latest_alt is not None and latest_alt >= observer_alt and altitude < observer_alt:
+    def heights(i: int) -> tuple[float, float]:
+        """Slant distance at least and exactly, with the vertical part of the latter in metres."""
+        altitude = altitudes[i]
+        if keep_above_ground and altitude < observer_alt:
             altitude = observer_alt
-        horizontal = max(0.0, float(getattr(point, "horizontal_km", 0.0)))
-        point_t = max(0.0, float(getattr(point, "seconds", 0.0)))
-        # Horizon-dependent vertical uncertainty: steady level cruise retains tight
-        # altitude bounds, while active climbs/descents widen uncertainty over time
-        # so level-offs don't get falsely 3D-suppressed.
-        horizon_unc_m = min(2200.0, point_t * (0.5 + 0.55 * vr_abs)) if vr_abs >= 1.5 else min(450.0, point_t * 0.45)
-        point_uncertainty_m = uncertainty_m + horizon_unc_m
-        lower_vertical = _vertical_lower_bound_m(altitude, observer_alt, point_uncertainty_m)
-        lower_slant = math.hypot(horizontal, lower_vertical / 1000.0)
-        exact_slant = None
-        if observer_known:
-            exact_vertical = abs(altitude - observer_alt)
-            exact_slant = math.hypot(horizontal, exact_vertical / 1000.0)
-            exact_rows.append((point, exact_slant, exact_vertical))
-        rows.append((point, lower_slant, lower_vertical, exact_slant))
+        horizontal = max(0.0, horizontals[i])
+        uncertain_m = uncertainty_m + min(most, max(0.0, seconds[i]) * growth)
+        at_least = math.hypot(horizontal, _vertical_lower_bound_m(altitude, observer_alt, uncertain_m) / 1000.0)
+        if not observer_known:
+            return at_least, math.inf
+        return at_least, math.hypot(horizontal, abs(altitude - observer_alt) / 1000.0)
 
-    if not rows:
-        return Proximity3D(
-            False, observer_known, None, None, None, None, None, None,
-            "Unavailable", None, False,
-            "3D relevance unavailable: projected altitude is missing or malformed; horizontal CPA retained",
-        )
+    # No slant distance is shorter than its horizontal part. So only points that are horizontally closer than the best
+    # slant distance can be better, and those are few.
+    nearest = min(range(len(horizontals)), key=horizontals.__getitem__)
+    lower_min, exact_min = heights(nearest)
+    reach = (max(lower_min, exact_min) if observer_known else lower_min) * (1.0 + 1e-9)
+    lower_min = exact_min = math.inf
+    exact_idx = 0
+    for i, horizontal in enumerate(horizontals):
+        if horizontal <= reach:
+            at_least, exactly = heights(i)
+            if at_least < lower_min:
+                lower_min = at_least
+            if exactly < exact_min:
+                exact_min, exact_idx = exactly, i
 
-    lower_point, lower_min, _, _ = min(rows, key=lambda item: item[1])
-    exact_min = exact_t = exact_horizontal = exact_vertical = current_vertical = None
-    if exact_rows:
-        exact_idx = min(range(len(exact_rows)), key=lambda i: exact_rows[i][1])
-        exact_point, exact_min, exact_vertical = exact_rows[exact_idx]
-        exact_horizontal = float(getattr(exact_point, "horizontal_km", 0.0))
-        exact_t = _parabolic_time([row[0] for row in exact_rows], exact_idx, "slant_km", float(step_s))
-        first_alt = _valid_aircraft_altitude(getattr(points[0], "altitude_m", None))
+    exact_t = exact_horizontal = exact_vertical = current_vertical = None
+    if observer_known:
+        altitude = altitudes[exact_idx]
+        exact_vertical = abs((observer_alt if keep_above_ground and altitude < observer_alt else altitude) - observer_alt)
+        exact_horizontal = float(horizontals[exact_idx])
+        exact_t = _parabolic_time(seconds, slant_at, exact_idx)
         if first_alt is not None:
             current_vertical = abs(first_alt - observer_alt)
 
@@ -244,7 +274,7 @@ def assess_proximity_3d(
         True,
         observer_known,
         current_vertical,
-        exact_min,
+        exact_min if observer_known else None,
         lower_min,
         exact_t,
         exact_horizontal,

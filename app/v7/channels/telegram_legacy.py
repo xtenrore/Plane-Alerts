@@ -2,17 +2,41 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import timedelta
 from html import escape
 import logging
-from typing import Any
 
-from app.config import settings
+from telegram.error import BadRequest, ChatMigrated, Forbidden, InvalidToken, RetryAfter, TelegramError
+
+from app.v7.alert_books import alert_books, read
 from app.v7.channels.base import ChannelResult, FlightAlertPayload
-from app.v7.db import V7Database, v7_db
+from app.v7.channels.reach import Unreachable
+from app.v7.db import V7Database, utc_now_iso, v7_db
 
 logger = logging.getLogger(__name__)
 
 TelegramSenderFn = Callable[[int, str], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class TelegramTrouble:
+    """What a failed Telegram call means for the next one."""
+
+    again: bool  # the same message may work a moment later
+    retry_after_s: float = 0.0
+    unreachable: bool = False  # the person blocked the bot or deleted the chat
+
+
+def telegram_trouble(exc: BaseException) -> TelegramTrouble:
+    if isinstance(exc, RetryAfter):
+        wait = exc.retry_after
+        return TelegramTrouble(True, wait.total_seconds() if isinstance(wait, timedelta) else float(wait))
+    if isinstance(exc, Forbidden) or (isinstance(exc, BadRequest) and "chat not found" in str(exc).lower()):
+        return TelegramTrouble(False, unreachable=True)
+    if isinstance(exc, (BadRequest, ChatMigrated, InvalidToken)):
+        return TelegramTrouble(False)
+    return TelegramTrouble(isinstance(exc, (TelegramError, OSError, TimeoutError)))
 
 
 class LegacyTelegramChannel:
@@ -50,14 +74,10 @@ class LegacyTelegramChannel:
         return "\n".join(lines)
 
     async def _default_send(self, chat_id: int, html_text: str) -> None:
-        token = settings.telegram_bot_token.strip()
-        if not token or token == "your_bot_token_from_botfather":
-            raise RuntimeError("TELEGRAM_BOT_TOKEN is not configured.")
-        from telegram import Bot
-        from telegram.constants import ParseMode
+        """Raises Unreachable when the message was not even tried."""
+        from app.worker.notifications import send_telegram_text
 
-        bot = Bot(token=token)
-        await bot.send_message(chat_id=chat_id, text=html_text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+        await send_telegram_text(chat_id, html_text)
 
     async def send_to_user(
         self,
@@ -65,30 +85,48 @@ class LegacyTelegramChannel:
         payload: FlightAlertPayload,
         *,
         target_subscription_id: str | None = None,
+        skip: frozenset[str] = frozenset(),
     ) -> ChannelResult:
         res = ChannelResult(channel=self.name)
-        link = await self._db.afetch_one(
-            "SELECT telegram_user_id, enabled FROM legacy_telegram_links WHERE user_id = ?",
-            (user_id,),
-        )
-        if not link or not bool(link.get("enabled")):
+        link = await read(self._db, lambda reader: reader.fetch_one(
+            "SELECT telegram_user_id, enabled FROM legacy_telegram_links WHERE user_id = ?", (user_id,)
+        ))
+        if not link or not bool(link.get("enabled")) or f"telegram:{link['telegram_user_id']}" in skip:
             res.skipped = True
             return res
 
         chat_id = int(link["telegram_user_id"])
         res.attempted = 1
-        html_text = self.format_html(payload)
-        send_fn = self._sender or self._default_send
         try:
-            await send_fn(chat_id, html_text)
-            res.delivered = 1
-            res.details.append({"telegram_user_id": chat_id, "status": "sent"})
+            await (self._sender or self._default_send)(chat_id, self.format_html(payload))
+        except Unreachable:
+            res.failed, res.again, res.busy = 1, True, True
+            return res
         except Exception as exc:
-            res.failed = 1
-            err = f"{type(exc).__name__}: {exc}"[:240]
-            logger.debug("Legacy Telegram delivery failed for user %s: %s", user_id, err)
-            res.details.append({"telegram_user_id": chat_id, "status": "failed", "error": err})
+            trouble = telegram_trouble(exc)
+            res.failed, res.again, res.retry_after_s = 1, trouble.again, trouble.retry_after_s
+            error = f"{type(exc).__name__}: {exc}"[:240]
+            logger.warning("telegram_channel_failed user=%s again=%s error=%s", user_id, trouble.again, type(exc).__name__)
+            res.details.append({"telegram_user_id": chat_id, "status": "failed", "error": error})
+            if trouble.unreachable:
+                await self._disconnect(user_id, chat_id)
+            return res
+        res.delivered = 1
+        res.served.append(f"telegram:{chat_id}")
+        res.details.append({"telegram_user_id": chat_id, "status": "sent"})
         return res
+
+    async def _disconnect(self, user_id: str, chat_id: int) -> None:
+        """The person blocked the bot: show the link as off until they turn it on again."""
+        now = utc_now_iso()
+        entry = alert_books.add(self._db, lambda conn: conn.execute(
+            "UPDATE legacy_telegram_links SET enabled = 0, updated_at = ? WHERE user_id = ? AND telegram_user_id = ?",
+            (now, user_id, chat_id),
+        ))
+        await alert_books.wait(entry, 0.5)
+        from app.v7.live_bridge import invalidate_live_v7_monitor_cache
+
+        invalidate_live_v7_monitor_cache()
 
 
 legacy_telegram_channel = LegacyTelegramChannel(db=v7_db)

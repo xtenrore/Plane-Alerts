@@ -497,7 +497,7 @@ say(saved);
 def test_interface_12_failed_load_is_not_shown_as_no_profile(tmp_path):
     text = page(tmp_path, r"""
 await b.open(DIST, "/app", serve({ "/api/v7/me/next60": lost, "/api/v7/me/passes": lost }));
-await b.until(() => b.text().includes("Failed to fetch"), "error message"); say(seen());
+await b.until(() => b.text().includes("cannot be reached"), "error message"); say(seen());
 """)
     assert "No active profile" not in text and "Add a place" not in text, text
 
@@ -573,11 +573,11 @@ const view = document.querySelector(".su-view"); view.clientHeight = 700; view.s
 document.querySelectorAll("section").filter((s) => s.closest(".su-track")).forEach((s, i) => { s.offsetTop = i * 700; s.offsetHeight = 700; });
 view.scrollTo = ({ top }) => { view.scrollTop = top; view.dispatchEvent({ type: "scroll" }); };
 for (const label of ["Next", "Next", "Start watching"]) { await b.until(() => b.find(label), label); await b.click(b.find(label)); await b.pass(500); }
-await b.until(() => sent.profile && sent.summary, "saved"); say(sent);
+await b.until(() => sent.profile && !document.querySelector(".su-view"), "saved"); say(sent);
 """)
     chosen = sent["profile"].get("filter", {}).get("selected_categories", ["All Aircraft"])
     assert chosen == ["All Aircraft"], f"the profile watched every aircraft and is now cut down to {chosen}"
-    assert not sent["summary"].get("enabled"), "a daily summary that was off is switched on"
+    assert not (sent.get("summary") or {}).get("enabled"), "a daily summary that was off is switched on"
 
 
 async def test_interface_23_second_person_on_the_same_browser_can_turn_on_alerts(web, tmp_path):

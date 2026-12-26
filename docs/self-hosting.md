@@ -1,6 +1,6 @@
 # Self-hosting Plane Alerts
 
-Plane Alerts v8.7.0 supports guided and manual self-hosting on Linux x86-64, Linux ARM64, Raspberry Pi 4/5 with a 64-bit OS, Windows x64 and Windows ARM64. The alert-critical prediction path remains the same deterministic/statistical code used in production.
+Plane Alerts v8.8.0 supports guided and manual self-hosting on Linux x86-64, Linux ARM64, Raspberry Pi 4/5 with a 64-bit OS, Windows x64 and Windows ARM64. The alert-critical prediction path remains the same deterministic/statistical code used in production.
 
 You can use Plane Alerts via **either the Web App (native Android, iPhone, and Desktop Web Push) or Telegram (`@PlaneSpotterXYZBot`)**. By default, v7 binds to `0.0.0.0:8000` so headless Raspberry Pis and home servers are immediately reachable from any device on your LAN (`http://<LAN_IP>:8000` — reserve a **Static DHCP IP** in your router so the address never changes). You can complete setup either via the interactive SSH terminal (`--terminal`) or in the browser (`--browser-setup` → `/setup`), choose **LAN Only** or **LAN + Connected to `planealerts.xtenrore.com`** (zero port forwarding via outbound WebSocket relay with 6-digit pairing).
 
@@ -51,12 +51,13 @@ docker compose ps
 
 The app is exposed on port `8000` by default. Set `PLANE_ALERTS_PORT` before `docker compose up` to choose a different host port.
 
-Two named volumes are persistent:
+Three named volumes are persistent:
 
+- `accounts_data:/data/accounts` — accounts, web settings and the key that protects stored passwords of mail servers. Before 8.8.0 these were lost with every new container.
 - `mongo_data:/data/db` — normal Plane Alerts application/user/configuration data.
 - `prediction_lab_data:/data/prediction_lab` — v5.5 Prediction Lab audit/shadow evidence and migration archive.
 
-Both survive normal container replacement/restarts. Do not place either volume inside an updater-replaced source directory.
+All three survive normal container replacement/restarts. Do not place any of them inside an updater-replaced source directory.
 
 Once running, validate the installation without revealing secrets:
 
@@ -120,16 +121,18 @@ python scripts/planealerts doctor
 Then start the application with:
 
 ```bash
-uvicorn app.main:app --host 0.0.0.0 --port 8000
+python scripts/planealerts serve
 ```
 
-Use a persistent writable Prediction Lab path; do not use `/tmp` for production evidence. The bare `planealerts` executable is installed inside the project Docker image. From a native source checkout use `python scripts/planealerts doctor` or `python -m app.doctor_v49 doctor`.
+It reads `.env`, `HOST` and `PORT`, and is how the service, Docker and Railway start the server too.
+
+Use a persistent writable Prediction Lab path; do not use `/tmp` for production evidence. The bare `planealerts` executable is installed inside the project Docker image. From a native source checkout use `python scripts/planealerts doctor` 
 
 ## Configuration validation
 
 Important rules include:
 
-- `TELEGRAM_BOT_TOKEN` is required for the Telegram runtime.
+- `TELEGRAM_BOT_TOKEN` is only needed for the Telegram bot. The web app works without it.
 - `DATABASE_BACKEND` must be `sqlite` or `mongodb`.
 - `SQLITE_PATH` should be persistent when SQLite is selected.
 - `MONGO_URI` must use `mongodb://` or `mongodb+srv://` when MongoDB is selected.
@@ -142,6 +145,24 @@ Important rules include:
 - `PREDICTION_LAB_ROOT`, when overridden, should be a persistent writable path and must not contain credentials in its pathname.
 
 Optional Gemini/Groq/contrail enrichment remains non-authoritative and is not required for the deterministic alert path.
+
+## The first account
+
+Whoever creates the first account runs the server. From the server's own home network that is open. From anywhere else it takes the setup code: the server writes it to `setup-code.txt` in its data folder when somebody opens the setup from outside. You can choose it yourself with `V7_SETUP_CODE`.
+
+## Flight data sources
+
+adsb.fi is the main source and needs no account; the server never asks it more than once a second. Optional settings:
+
+- `ADSB_LOL_API_KEY` and `ADSB_LOL_REQUESTS_PER_DAY` (500 without a key): a backup while adsb.fi is out of reach.
+- `OPENSKY_1`: one free OpenSky account. One worldwide look every 90 seconds shows which areas have nothing coming, which leaves more questions for the others.
+- `AIRPLANES_LIVE_ENABLED` is off, because its terms do not fit every operator. Read them before you switch it on.
+
+These sources are free for non-commercial use and ask to be named. The web interface does that at the bottom of every page.
+
+## Room on the computer
+
+The server keeps 15 GB, or a tenth of a smaller disk, free: old Prediction Lab evidence goes first, never your settings or accounts. The systemd unit limits the server to 80% of the memory and lets other programs be stopped before it. With Docker the limit is `PLANE_ALERTS_MEMORY` (2 GB).
 
 ## Health and recovery
 
@@ -167,6 +188,8 @@ Do not interpret missing ADS-B coverage as proof that a route did or did not occ
 Before a version upgrade, back up normal application storage and persistent local data. Keep `.env` and local receiver configuration separately; do not put secrets into backups intended for sharing.
 
 For upgrades from the previous published community stable v5.5.3 to the v6.0.1 release, keep the verified pre-upgrade MongoDB backup until the cumulative operational-storage migrations report verified export counts and the application is production-healthy. The file archive is additive evidence; normal application data remains in MongoDB.
+
+The nightly updater downloads everything while the old release still runs, stops the server only for the switch, and keeps the old packages beside the new ones, so going back needs no internet. A power cut in the middle is put right at the next run. A release that did not work on your computer is tried again after a week, or at once with `--update`. Your settings stay as they are, and your own changes to the service belong into `plane-alerts-community.service.d/`.
 
 The guided updater discovers only the newest stable semantic GitHub release, refuses dirty tracked source changes, and validates the target with offline and live doctor checks. Before changing code it backs up `.env`, installation metadata, setup checkpoint and (when SQLite is selected) the SQLite database. If validation or final state recording fails, it restores the previous code commit and those backed-up local files. It never follows `main` as the installed stable version.
 

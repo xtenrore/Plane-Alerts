@@ -5,11 +5,14 @@ history, predicted CPA/ETA/confidence/uncertainty, explainable airport/arrival
 classification, non-blocking terrain LOS status, and final decision + stable reason
 code) without altering qualification, suppression, cancellation, ETA, CPA, or
 notification timing.
+
+Working out that evidence costs more than a millisecond for each user and aircraft, so it happens only for the
+evaluations that are recorded: every step in the life of an alert, and as many others as the server can afford
+(prediction_lab_audit.worth_a_look).
 """
 from __future__ import annotations
 
-from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import hashlib
 import logging
@@ -34,19 +37,31 @@ from app.intelligence.terrain_visibility_v6 import (
     evaluate_pass_terrain_visibility,
 )
 from app.intelligence.trajectory import HistorySample, bearing_deg, haversine_km
-from app.prediction_lab_files_v55 import append_evidence, observer_ref as spool_observer_ref
+from app.prediction_lab_audit import recently_recorded, worth_a_background_look, worth_a_look
+from app.prediction_lab_files_v55 import observer_ref as spool_observer_ref
+from app.prediction_lab_recorder import recorder
 from app.version import PREDICTION_VERSION, VERSION
 
 logger = logging.getLogger(__name__)
 
 _SPOOL_THROTTLE_S = 45.0
-_SPOOL_THROTTLE_MAX = 4096
-_last_spool_diag: "OrderedDict[tuple[int, str, str, str], float]" = OrderedDict()
+
+
+@dataclass(slots=True)
+class Phase1Evidence:
+    """What was seen and worked out about one aircraft evaluation."""
+
+    observation_source: str
+    observed_at_s: float | None
+    effective_age_s: float
+    airport_eval: AirportArrivalExplanation
+    terrain_eval: TerrainLineOfSightResult
+    eta_cpa_eval: EtaCpaDiagnosis
 
 
 @dataclass(slots=True)
 class Phase1EvaluationContext:
-    """Intermediate read-only diagnostic state computed for one aircraft evaluation."""
+    """The inputs of one aircraft evaluation. The evidence is worked out when somebody asks for it."""
 
     user_id: int
     user_lat: float
@@ -56,35 +71,44 @@ class Phase1EvaluationContext:
     aircraft: Any
     prediction: Any
     samples: list[HistorySample]
-    observation_source: str
-    observed_at_s: float | None
-    effective_age_s: float
-    airport_eval: AirportArrivalExplanation
-    terrain_eval: TerrainLineOfSightResult
-    eta_cpa_eval: EtaCpaDiagnosis
+    results_by_provider: Mapping[str, Sequence[Any]] | None
+    live_qualifies: bool
+    active: bool
     live_route_suppressed: bool
     live_route_reason: str
+    initial_confirmations_pending: int
     now_epoch_s: float
+    terrain_cache: Any | None
+    precomputed_terrain_eval: TerrainLineOfSightResult | None
+    recorded: bool  # among the evaluations that are looked at closely
+    _evidence: Phase1Evidence | None = field(default=None, repr=False)
 
-    def snapshot_fields(self, *, final_decision: str = "", stable_reason_code: str = "") -> dict[str, Any]:
-        out: dict[str, Any] = {
-            "v6_terrain_los_status": self.terrain_eval.status,
-            "v6_terrain_data_version": self.terrain_eval.terrain_data_version,
-            "v6_terrain_data_quality": self.terrain_eval.terrain_data_quality if hasattr(self.terrain_eval, "terrain_data_quality") else self.terrain_eval.terrain_quality,
-            "v6_terrain_reason_code": self.terrain_eval.reason_code,
-            "v6_airport_classification": self.airport_eval.classification,
-            "v6_airport_code": self.airport_eval.matched_airport_icao or self.airport_eval.matched_airport_iata,
-            "v6_runway_id": self.airport_eval.matched_runway_id,
-            "v6_airport_reason_code": self.airport_eval.reason_code,
-            "v6_eta_cpa_root_cause": self.eta_cpa_eval.primary_driver,
-            "v6_eta_uncertainty_s": self.eta_cpa_eval.eta_uncertainty_s,
-            "v6_cpa_uncertainty_km": self.eta_cpa_eval.cpa_uncertainty_km,
+    def evidence(self) -> Phase1Evidence | None:
+        if self._evidence is None:
+            try:
+                self._evidence = _collect_evidence(self)
+            except Exception:
+                logger.debug("phase1_evidence_failed", exc_info=True)
+        return self._evidence
+
+    def snapshot_fields(self) -> dict[str, Any]:
+        found = self.evidence() if self.recorded else None
+        if found is None:
+            return {}
+        terrain, airport, eta_cpa = found.terrain_eval, found.airport_eval, found.eta_cpa_eval
+        return {
+            "v6_terrain_los_status": terrain.status,
+            "v6_terrain_data_version": terrain.terrain_data_version,
+            "v6_terrain_data_quality": terrain.terrain_data_quality if hasattr(terrain, "terrain_data_quality") else terrain.terrain_quality,
+            "v6_terrain_reason_code": terrain.reason_code,
+            "v6_airport_classification": airport.classification,
+            "v6_airport_code": airport.matched_airport_icao or airport.matched_airport_iata,
+            "v6_runway_id": airport.matched_runway_id,
+            "v6_airport_reason_code": airport.reason_code,
+            "v6_eta_cpa_root_cause": eta_cpa.primary_driver,
+            "v6_eta_uncertainty_s": eta_cpa.eta_uncertainty_s,
+            "v6_cpa_uncertainty_km": eta_cpa.cpa_uncertainty_km,
         }
-        if final_decision:
-            out["v6_final_decision"] = final_decision
-        if stable_reason_code:
-            out["v6_stable_reason_code"] = stable_reason_code
-        return out
 
 
 def _finite(value: Any) -> float | None:
@@ -197,105 +221,103 @@ def prepare_phase1_evaluation_context(
     terrain_cache: Any | None = None,
     precomputed_terrain_eval: TerrainLineOfSightResult | None = None,
 ) -> Phase1EvaluationContext | None:
-    """Compute read-only Phase 1 sub-evaluations without mutating live alert decisions."""
+    """Note the inputs of an evaluation. Never changes a live alert decision."""
     if not is_diagnostics_v6_enabled():
         return None
-    try:
-        now_s = float(now_epoch_s if now_epoch_s is not None else time.time())
-        sample_list = list(samples or ())
-        observed_at = max((float(s.timestamp) for s in sample_list), default=None) if sample_list else None
-        raw_age = _finite(getattr(aircraft, "position_age_s", None)) or 0.0
-        effective_age = max(raw_age, max(0.0, now_s - observed_at)) if observed_at is not None else raw_age
+    return Phase1EvaluationContext(
+        user_id=int(user_id),
+        user_lat=float(user_lat),
+        user_lon=float(user_lon),
+        observer_elevation_m=observer_elevation_m,
+        alert_radius_km=float(alert_radius_km),
+        aircraft=aircraft,
+        prediction=prediction,
+        samples=list(samples or ()),
+        results_by_provider=results_by_provider,
+        live_qualifies=bool(live_qualifies),
+        active=bool(active),
+        live_route_suppressed=bool(live_route_suppressed),
+        live_route_reason=str(live_route_reason or ""),
+        initial_confirmations_pending=int(initial_confirmations_pending),
+        now_epoch_s=float(now_epoch_s if now_epoch_s is not None else time.time()),
+        terrain_cache=terrain_cache,
+        precomputed_terrain_eval=precomputed_terrain_eval,
+        recorded=worth_a_look(
+            int(user_id), str(getattr(aircraft, "icao24", "") or "").lower().strip(), prediction, float(alert_radius_km),
+            matters=bool(live_qualifies or active or live_route_suppressed),
+        ),
+    )
 
+
+def _collect_evidence(ctx: Phase1EvaluationContext) -> Phase1Evidence:
+    aircraft, prediction, radius_km = ctx.aircraft, ctx.prediction, ctx.alert_radius_km
+    observed_at = max((float(sample.timestamp) for sample in ctx.samples), default=None)
+    raw_age = _finite(getattr(aircraft, "position_age_s", None)) or 0.0
+
+    # Read-only lookup of already-cached destination info (never triggers HTTP).
+    dest_airport = None
+    route_plausible = False
+    flight_key = route_mod.normalize_flight_key(getattr(aircraft, "callsign", ""))
+    cached_entry = route_guard.destination_resolver.cached(flight_key) if flight_key else None
+    if cached_entry is not None and cached_entry.resolution is not None:
+        dest_airport = cached_entry.resolution.route.destination
+        route_plausible = bool(cached_entry.resolution.route.plausible)
+
+    airport_eval = evaluate_airport_arrival_v6(
+        aircraft=aircraft,
+        prediction=prediction,
+        samples=ctx.samples,
+        user_lat=ctx.user_lat,
+        user_lon=ctx.user_lon,
+        alert_radius_km=radius_km,
+        candidate_airport=terminal_v47.airport_for_info(dest_airport) if dest_airport is not None else None,
+        destination_airport=dest_airport,
+        route_plausible=route_plausible,
+        now=ctx.now_epoch_s,
+    )
+
+    terrain_eval = ctx.precomputed_terrain_eval
+    if terrain_eval is None:
         ac_lat = _finite(getattr(aircraft, "latitude", None))
         ac_lon = _finite(getattr(aircraft, "longitude", None))
-        ac_alt = _finite(getattr(aircraft, "altitude", None))
         cur_dist = _finite(getattr(prediction, "current_distance_km", None))
         if cur_dist is None and ac_lat is not None and ac_lon is not None:
-            cur_dist = haversine_km(float(user_lat), float(user_lon), ac_lat, ac_lon)
-
-        # Read-only lookup of already-cached destination info (never triggers HTTP).
-        dest_airport = None
-        route_plausible = False
-        flight_key = route_mod.normalize_flight_key(getattr(aircraft, "callsign", ""))
-        if flight_key:
-            cached_entry = route_guard.destination_resolver.cached(flight_key)
-            if cached_entry is not None and cached_entry.resolution is not None:
-                dest_airport = cached_entry.resolution.route.destination
-                route_plausible = bool(cached_entry.resolution.route.plausible)
-
-        candidate_airport = None
-        if dest_airport is not None:
-            candidate_airport = terminal_v47.airport_for_info(dest_airport)
-
-        airport_eval = evaluate_airport_arrival_v6(
-            aircraft=aircraft,
+            cur_dist = haversine_km(ctx.user_lat, ctx.user_lon, ac_lat, ac_lon)
+        terrain_eval = evaluate_pass_terrain_visibility(
+            observer_lat=ctx.user_lat,
+            observer_lon=ctx.user_lon,
+            observer_elevation_m=ctx.observer_elevation_m,
+            aircraft_lat=ac_lat,
+            aircraft_lon=ac_lon,
+            aircraft_altitude_m=_finite(getattr(aircraft, "altitude", None)),
             prediction=prediction,
-            samples=sample_list,
-            user_lat=float(user_lat),
-            user_lon=float(user_lon),
-            alert_radius_km=float(alert_radius_km),
-            candidate_airport=candidate_airport,
-            destination_airport=dest_airport,
-            route_plausible=route_plausible,
-            now=now_s,
+            alert_radius_km=radius_km,
+            cache=ctx.terrain_cache,
+            trigger_fetch=bool(ctx.live_qualifies or ctx.active or (cur_dist is not None and cur_dist <= radius_km)),
+            altitude_uncertainty_m=_finite(getattr(prediction, "altitude_uncertainty_m", None)) or 75.0,
         )
 
-        if precomputed_terrain_eval is not None:
-            terrain_eval = precomputed_terrain_eval
-        else:
-            should_fetch_terrain = bool(
-                live_qualifies
-                or active
-                or (cur_dist is not None and cur_dist <= float(alert_radius_km))
-            )
-            alt_unc_m = _finite(getattr(prediction, "altitude_uncertainty_m", None)) or 75.0
-            terrain_eval = evaluate_pass_terrain_visibility(
-                observer_lat=float(user_lat),
-                observer_lon=float(user_lon),
-                observer_elevation_m=observer_elevation_m,
-                aircraft_lat=ac_lat,
-                aircraft_lon=ac_lon,
-                aircraft_altitude_m=ac_alt,
-                prediction=prediction,
-                alert_radius_km=float(alert_radius_km),
-                cache=terrain_cache,
-                trigger_fetch=should_fetch_terrain,
-                altitude_uncertainty_m=alt_unc_m,
-            )
-
-        eta_cpa_eval = diagnose_eta_cpa(
+    return Phase1Evidence(
+        observation_source=_resolve_observation_source(aircraft, ctx.results_by_provider),
+        observed_at_s=observed_at,
+        effective_age_s=max(raw_age, ctx.now_epoch_s - observed_at) if observed_at is not None else raw_age,
+        airport_eval=airport_eval,
+        terrain_eval=terrain_eval,
+        eta_cpa_eval=diagnose_eta_cpa(
             prediction=prediction,
-            samples=sample_list,
-            alert_radius_km=float(alert_radius_km),
-            now=now_s,
+            samples=ctx.samples,
+            alert_radius_km=radius_km,
+            now=ctx.now_epoch_s,
             airport_classification=airport_eval.classification,
-            airport_alert_changed=bool(live_route_suppressed),
-            initial_confirmations_pending=int(initial_confirmations_pending),
-        )
+            airport_alert_changed=ctx.live_route_suppressed,
+            initial_confirmations_pending=ctx.initial_confirmations_pending,
+        ),
+    )
 
-        return Phase1EvaluationContext(
-            user_id=int(user_id),
-            user_lat=float(user_lat),
-            user_lon=float(user_lon),
-            observer_elevation_m=observer_elevation_m,
-            alert_radius_km=float(alert_radius_km),
-            aircraft=aircraft,
-            prediction=prediction,
-            samples=sample_list,
-            observation_source=_resolve_observation_source(aircraft, results_by_provider),
-            observed_at_s=observed_at,
-            effective_age_s=effective_age,
-            airport_eval=airport_eval,
-            terrain_eval=terrain_eval,
-            eta_cpa_eval=eta_cpa_eval,
-            live_route_suppressed=bool(live_route_suppressed),
-            live_route_reason=str(live_route_reason or ""),
-            now_epoch_s=now_s,
-        )
-    except Exception:
-        logger.debug("phase1_prepare_context_failed", exc_info=True)
-        return None
+
+def _is_alert_step(final_decision: str, stable_reason_code: str) -> bool:
+    """A new alert, its end, or a message that did not get through: always recorded."""
+    return final_decision in {"alert", "cancel", "delivery_failure"} and stable_reason_code != "ALERT_UPDATED_ACTIVE_STAGE"
 
 
 def _should_spool_record(final_decision: str, stable_reason_code: str, live_route_suppressed: bool) -> bool:
@@ -317,25 +339,18 @@ def _should_spool_record(final_decision: str, stable_reason_code: str, live_rout
 
 
 def _enqueue_spool_diagnostic(user_id: int, record: DecisionDiagnosticRecord) -> None:
-    try:
-        from app.prediction_lab_audit import audit_work
+    alert_step = _is_alert_step(record.final_decision, record.stable_reason_code)
+    if not alert_step and recently_recorded(
+        ("diagnostic", int(user_id), record.icao, record.final_decision, record.stable_reason_code), _SPOOL_THROTTLE_S
+    ):
+        return
+    now_dt = datetime.now(timezone.utc)
 
-        now_mono = time.monotonic()
-        throttle_key = (int(user_id), record.icao, record.final_decision, record.stable_reason_code)
-        prev = _last_spool_diag.get(throttle_key)
-        if prev is not None and (now_mono - prev) < _SPOOL_THROTTLE_S and record.final_decision not in {"alert", "cancel", "delivery_failure"}:
-            return
-        _last_spool_diag[throttle_key] = now_mono
-        _last_spool_diag.move_to_end(throttle_key)
-        while len(_last_spool_diag) > _SPOOL_THROTTLE_MAX:
-            _last_spool_diag.popitem(last=False)
-
-        now_dt = datetime.now(timezone.utc)
+    def build() -> list[dict[str, Any]]:
         case_seed = f"{record.observer_ref}|{record.icao.lower()}|{now_dt.date().isoformat()}"
-        case_id = "case-" + hashlib.sha256(case_seed.encode("utf-8")).hexdigest()[:24]
-        payload = {
+        return [{
             "kind": "diagnostic_v6",
-            "case_id": case_id,
+            "case_id": "case-" + hashlib.sha256(case_seed.encode("utf-8")).hexdigest()[:24],
             "release_version": VERSION,
             "prediction_version": PREDICTION_VERSION,
             "captured_at": now_dt,
@@ -346,11 +361,9 @@ def _enqueue_spool_diagnostic(user_id: int, record: DecisionDiagnosticRecord) ->
             "coverage_missing": record.coverage_status == "unknown",
             "shadow_only": False,
             "diagnostic_record": record.to_dict(),
-        }
-        key = ("diag_v6_spool", record.record_id)
-        audit_work.get(key, lambda doc=payload: append_evidence(doc), ttl=5.0)
-    except Exception:
-        logger.debug("phase1_spool_enqueue_failed", exc_info=True)
+        }]
+
+    recorder.put(build, routine=not alert_step)
 
 
 def finalize_phase1_decision(
@@ -364,6 +377,11 @@ def finalize_phase1_decision(
     """Finalize and store a privacy-safe Phase 1 `DecisionDiagnosticRecord`."""
     target_collector = collector or DEFAULT_DIAGNOSTIC_COLLECTOR_V6
     if ctx is None or not target_collector.is_active():
+        return None
+    if collector is None and not ctx.recorded and not _is_alert_step(final_decision, stable_reason_code):
+        return None
+    found = ctx.evidence()
+    if found is None:
         return None
     try:
         ac = ctx.aircraft
@@ -405,12 +423,12 @@ def finalize_phase1_decision(
             icao=str(getattr(ac, "icao24", "") or "UNKNOWN"),
             callsign=getattr(ac, "callsign", None),
             observer_ref_override=obs_ref,
-            observation_timestamp_s=ctx.observed_at_s,
-            observation_source=ctx.observation_source,
-            observation_age_s=ctx.effective_age_s,
+            observation_timestamp_s=found.observed_at_s,
+            observation_source=found.observation_source,
+            observation_age_s=found.effective_age_s,
             has_position=has_pos,
             prediction_stale=bool(getattr(pred, "stale", False)),
-            live_freshness_limit_s=ctx.eta_cpa_eval.freshness_limit_s,
+            live_freshness_limit_s=found.eta_cpa_eval.freshness_limit_s,
             relative_distance_km=rel_dist,
             relative_bearing_deg=rel_brg,
             altitude_ft=(alt_m * 3.28084) if alt_m is not None else None,
@@ -426,13 +444,13 @@ def finalize_phase1_decision(
             predicted_radius_entry_s=_finite(getattr(pred, "radius_entry_s", None)),
             confidence=_finite(getattr(pred, "confidence_score", None)),
             confidence_label=str(getattr(pred, "confidence", "") or "") or None,
-            uncertainty_km=ctx.eta_cpa_eval.cpa_uncertainty_km,
-            eta_uncertainty_s=ctx.eta_cpa_eval.eta_uncertainty_s,
-            airport_eval=ctx.airport_eval,
+            uncertainty_km=found.eta_cpa_eval.cpa_uncertainty_km,
+            eta_uncertainty_s=found.eta_cpa_eval.eta_uncertainty_s,
+            airport_eval=found.airport_eval,
             live_route_suppressed=ctx.live_route_suppressed,
             live_route_reason=ctx.live_route_reason,
-            terrain_eval=ctx.terrain_eval,
-            eta_cpa_eval=ctx.eta_cpa_eval,
+            terrain_eval=found.terrain_eval,
+            eta_cpa_eval=found.eta_cpa_eval,
             final_decision=final_decision,
             stable_reason_code=stable_reason_code,
             notification_id=notification_id,
@@ -464,6 +482,8 @@ def record_missing_coverage_diagnostic(
     """Record missing aircraft position/coverage strictly as `unknown`, never hit or miss."""
     target_collector = collector or DEFAULT_DIAGNOSTIC_COLLECTOR_V6
     if not target_collector.is_active():
+        return None
+    if collector is None and not worth_a_background_look(user_id, str(getattr(aircraft, "icao24", "") or "")):
         return None
     try:
         obs_ref = _resolve_observer_ref(user_id, user_lat, user_lon)
@@ -538,8 +558,6 @@ def enqueue_feedback_diagnostic_v6(
     )
     if collector is None and is_diagnostics_v6_enabled():
         try:
-            from app.prediction_lab_audit import audit_work
-
             obs_ref = updated.observer_ref if updated is not None else spool_observer_ref(int(user_id))
             icao_clean = (updated.icao if updated is not None else str(icao24 or "unknown")).lower().strip() or "unknown"
             now_dt = datetime.now(timezone.utc)
@@ -563,8 +581,7 @@ def enqueue_feedback_diagnostic_v6(
                 "coverage_missing": (updated.coverage_status == "unknown") if updated is not None else False,
                 "shadow_only": False,
             }
-            key = ("diag_v6_fb", str(notification_id), normalized, bool(user_note), int(now_dt.timestamp()))
-            audit_work.get(key, lambda doc=payload: append_evidence(doc), ttl=2.0)
+            recorder.put(lambda: [payload])
         except Exception:
             logger.debug("phase1_feedback_spool_failed", exc_info=True)
     return updated

@@ -1,4 +1,4 @@
-"""Telegram-only profile, aircraft catalogue and advanced-filter UI for v4.3."""
+"""Telegram-only profile, aircraft catalogue and advanced-filter UI."""
 from __future__ import annotations
 
 import asyncio
@@ -101,6 +101,32 @@ def _esc(value: Any) -> str:
     return html.escape(str(value or ""))
 
 
+def _note(text: str) -> str:
+    """A line above a menu that says why a button did not do what was asked. A tap can only be answered once, and that
+    answer went out right away, so everything else has to stand in the message."""
+    return f"⚠️ <b>{_esc(text)}</b>\n\n" if text else ""
+
+
+def _status_text(profile: dict[str, Any], is_active: bool) -> str:
+    if not is_active:
+        return "Status: Inactive"
+    missing = _validate_draft(profile.get("config") or {})
+    return f"Status: Selected, but no alerts yet. {_esc(missing)}" if missing else "Status: Active"
+
+
+async def _start_watching(user_id: int, profile: dict[str, Any]) -> None:
+    """The alert loop only loads people whose setup is complete. It is once the profile in use can be watched,
+    however the person got there."""
+    if _validate_draft(profile.get("config") or {}):
+        return
+    await users_col().update_one(
+        {"user_id": int(user_id), "active_profile_id": profile["profile_id"]}, {"$set": {"setup_complete": True}}
+    )
+    from app.storage_runtime_v48 import storage_runtime
+
+    storage_runtime.invalidate_user_config(int(user_id))
+
+
 async def _profiles_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
     active = await get_active_profile(user_id)
     profiles = await list_profiles(user_id)
@@ -152,6 +178,9 @@ async def cmd_preferences(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     raise ApplicationHandlerStop
 
 
+_ONLY_PROFILE = "This is your only profile, so it cannot be deleted. Create another one first, or edit this one."
+
+
 def _profile_manage_keyboard(profile_id: str, active: bool) -> InlineKeyboardMarkup:
     rows = []
     if not active:
@@ -164,7 +193,7 @@ def _profile_manage_keyboard(profile_id: str, active: bool) -> InlineKeyboardMar
     return InlineKeyboardMarkup(rows)
 
 
-async def _render_profile_detail(update: Update, user_id: int, profile_id: str) -> None:
+async def _render_profile_detail(update: Update, user_id: int, profile_id: str, note: str = "") -> None:
     profile = await get_profile(user_id, profile_id)
     if not profile:
         await _stale(update, user_id)
@@ -172,9 +201,9 @@ async def _render_profile_detail(update: Update, user_id: int, profile_id: str) 
     active = await get_active_profile(user_id)
     is_active = bool(active and active["profile_id"] == profile_id)
     text = (
-        f"<b>{_esc(profile.get('name'))}</b>\n"
+        f"{_note(note)}<b>{_esc(profile.get('name'))}</b>\n"
         f"{_esc(profile_summary(profile))}\n\n"
-        f"Status: {'Active' if is_active else 'Inactive'}"
+        f"{_status_text(profile, is_active)}"
     )
     await _show(update, text, _profile_manage_keyboard(profile_id, is_active))
 
@@ -209,33 +238,34 @@ async def _start_edit(update: Update, user_id: int, profile_id: str) -> None:
     await _render_edit_menu(update, user_id)
 
 
-async def _render_edit_menu(update: Update, user_id: int) -> None:
+async def _render_edit_menu(update: Update, user_id: int, note: str = "") -> None:
     state, temp = await _raw_state(user_id)
     draft = temp.get("profile_draft") or {}
     loc = draft.get("location") or {}
     prefs = draft.get("preferences") or {}
     selection = normalized_filter_config(prefs)
     radius = loc.get("radius_km")
-    location_text = "Set" if loc.get("latitude") is not None and loc.get("longitude") is not None else "Not set"
-    aircraft_text = "All Aircraft" if selection["mode"] == "all" else (
-        f"{len(selection['selected_categories'])} categories, {len(selection['selected_types'])} aircraft"
-    )
     text = (
-        f"<b>Edit {_esc(temp.get('draft_name') or 'Profile')}</b>\n\n"
-        f"Location: {location_text}\n"
-        f"Radius: {float(radius):g} km\n" if radius is not None else
-        f"<b>Edit {_esc(temp.get('draft_name') or 'Profile')}</b>\n\nLocation: {location_text}\nRadius: Not set\n"
+        f"{_note(note)}<b>Edit {_esc(temp.get('draft_name') or 'Profile')}</b>\n\n"
+        f"Location: {'Set' if loc.get('latitude') is not None and loc.get('longitude') is not None else 'Not set'}\n"
+        f"Radius: {f'{float(radius):g} km' if radius is not None else 'Not set'}\n"
+        f"Aircraft: {_esc(_selection_text(selection))}"
     )
-    if radius is not None:
-        text += f"Aircraft: {_esc(aircraft_text)}"
-    else:
-        text += f"Aircraft: {_esc(aircraft_text)}"
     keyboard = InlineKeyboardMarkup([
         [_button("Location", "pf:el"), _button("Radius", "pf:er")],
         [_button("Aircraft", "pf:ea"), _button("Advanced Settings", "pf:adv")],
         [_button("Save", "pf:se"), _button("Cancel", "pf:ec")],
     ])
     await _show(update, text, keyboard)
+
+
+def _selection_text(selection: dict[str, Any]) -> str:
+    if selection["mode"] == "all":
+        text = "All Aircraft"
+    else:
+        text = f"{len(selection['selected_categories'])} categories, {len(selection['selected_types'])} aircraft"
+    left_out = len(selection["excluded_types"])
+    return f"{text}, except {left_out} type{'s' if left_out != 1 else ''}" if left_out else text
 
 
 def _draft_selection(temp: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
@@ -247,21 +277,29 @@ def _draft_selection(temp: dict[str, Any]) -> tuple[dict[str, Any], dict[str, An
     return draft, prefs, selection
 
 
-def _type_selected(selection: dict[str, Any], code: str, category: str | None = None) -> bool:
+def _type_selected(selection: dict[str, Any], code: str) -> bool:
+    """The same order as the alert filter: a type that was switched off stays off."""
     code = code.upper()
-    if selection["mode"] == "all":
-        return True
-    if code in selection["selected_types"]:
-        return True
     if code in selection["excluded_types"]:
         return False
-    if category and category in selection["selected_categories"]:
+    if selection["mode"] == "all" or code in selection["selected_types"]:
         return True
     item = get_aircraft_type(code)
     return bool(item and set(item.categories).intersection(selection["selected_categories"]))
 
 
-async def _render_aircraft_menu(update: Update, user_id: int) -> None:
+def _set_type(selection: dict[str, Any], code: str, wanted: bool) -> None:
+    """Switch one type on or off, whatever the mode and the groups around it say."""
+    code = code.upper()
+    selected, excluded = set(selection["selected_types"]), set(selection["excluded_types"])
+    (excluded if wanted else selected).discard(code)
+    selection["selected_types"], selection["excluded_types"] = sorted(selected), sorted(excluded)
+    if _type_selected(selection, code) != wanted:
+        key = "selected_types" if wanted else "excluded_types"
+        selection[key] = sorted({*selection[key], code})
+
+
+async def _render_aircraft_menu(update: Update, user_id: int, note: str = "") -> None:
     _, temp = await _raw_state(user_id)
     _, _, selection = _draft_selection(temp)
     await _set_state(user_id, "profile:aircraft", temp)
@@ -278,7 +316,8 @@ async def _render_aircraft_menu(update: Update, user_id: int) -> None:
         [_button("Done", "pf:adone"), _button("Cancel", "pf:acancel")],
     ])
     text = (
-        "<b>Select Aircraft</b>\n\n"
+        f"{_note(note)}<b>Select Aircraft</b>\n\n"
+        f"Now: {_esc(_selection_text(selection))}\n\n"
         "Choose categories, individual types, or logical All Aircraft mode. "
         "Trajectory, CPA and pass qualification still apply after this filter."
     )
@@ -298,7 +337,7 @@ async def _render_category(update: Update, user_id: int, category: str, page: in
     rows: list[list[InlineKeyboardButton]] = []
     buttons = [
         _button(
-            f"{'✓' if _type_selected(selection, item.code, category) else '○'} {item.code}",
+            f"{'✓' if _type_selected(selection, item.code) else '○'} {item.code}",
             f"pf:t:{category}:{page}:{item.code}",
         )
         for item in chunk
@@ -323,43 +362,19 @@ async def _render_category(update: Update, user_id: int, category: str, page: in
 
 async def _toggle_type(user_id: int, code: str) -> None:
     _, temp = await _raw_state(user_id)
-    _, prefs, selection = _draft_selection(temp)
-    code = code.upper()
-    selected_types = set(selection["selected_types"])
-    excluded = set(selection["excluded_types"])
-    if _type_selected(selection, code):
-        if code in selected_types:
-            selected_types.remove(code)
-            # If a selected category would immediately re-enable it, preserve
-            # the user's explicit off choice as an exclusion.
-            item = get_aircraft_type(code)
-            if item and set(item.categories).intersection(selection["selected_categories"]):
-                excluded.add(code)
-        else:
-            excluded.add(code)
-    else:
-        selected_types.add(code)
-        excluded.discard(code)
-    selection["selected_types"] = sorted(selected_types)
-    selection["excluded_types"] = sorted(excluded)
-    prefs["aircraft_filter"] = selection
+    _, _, selection = _draft_selection(temp)
+    _set_type(selection, code, not _type_selected(selection, code))
     await _set_state(user_id, "profile:aircraft", temp)
 
 
 async def _category_select_all(user_id: int, category: str, enabled: bool) -> None:
     _, temp = await _raw_state(user_id)
-    _, prefs, selection = _draft_selection(temp)
+    _, _, selection = _draft_selection(temp)
     categories = set(selection["selected_categories"])
-    excluded = set(selection["excluded_types"])
-    if enabled:
-        categories.add(category)
-        for item in category_members(category):
-            excluded.discard(item.code)
-    else:
-        categories.discard(category)
+    (categories.add if enabled else categories.discard)(category)
     selection["selected_categories"] = sorted(categories)
-    selection["excluded_types"] = sorted(excluded)
-    prefs["aircraft_filter"] = selection
+    for item in category_members(category):
+        _set_type(selection, item.code, enabled)
     await _set_state(user_id, "profile:aircraft", temp)
 
 
@@ -422,7 +437,7 @@ def _format_rule_summary_short(rule: dict[str, Any]) -> str:
     return " · ".join(parts) if parts else "Default rules"
 
 
-async def _render_advanced(update: Update, user_id: int, notice: str = "") -> None:
+async def _render_advanced(update: Update, user_id: int, notice: str = "", problem: str = "") -> None:
     _, temp = await _raw_state(user_id)
     rules = _rules(temp)
     dirty = bool(temp.get("advanced_dirty"))
@@ -435,7 +450,7 @@ async def _render_advanced(update: Update, user_id: int, notice: str = "") -> No
         )
     )
     text = (
-        "<b>Advanced Settings</b>\n\n"
+        f"{_note(problem)}<b>Advanced Settings</b>\n\n"
         f"{status_line}"
         f"• <b>All Aircraft:</b> {_esc(prof_summary)}\n"
         f"• <b>Category Overrides:</b> {cat_count} active\n"
@@ -506,6 +521,11 @@ async def _save_advanced_settings(update: Update, user_id: int) -> None:
     config = temp.setdefault("profile_draft", {})
     profile_id = str(temp.get("editing_profile_id") or "")
 
+    problem = _rules_problem(config.get("preferences") or {})
+    if problem:
+        await _render_advanced(update, user_id, problem=problem)
+        return
+
     # If entered during create/preset flow before location was set, hydrate from active profile if needed
     if not profile_id:
         active = await ensure_default_profile(user_id)
@@ -523,7 +543,7 @@ async def _save_advanced_settings(update: Update, user_id: int) -> None:
             await _render_advanced(update, user_id, notice="Advanced rules saved to your active profile")
             return
         created = await create_profile(user_id, temp.get("draft_name") or "Profile", config, activate=True)
-        await users_col().update_one({"user_id": int(user_id)}, {"$set": {"setup_complete": True}})
+        await _start_watching(user_id, created)
         temp["editing_profile_id"] = created["profile_id"]
         temp["profile_flow"] = "edit"
         temp["profile_return"] = "edit"
@@ -534,14 +554,11 @@ async def _save_advanced_settings(update: Update, user_id: int) -> None:
 
     error = _validate_draft(config)
     if error:
-        query = update.callback_query
-        if query:
-            await query.answer(error, show_alert=True)
-        else:
-            await _show(update, _esc(error), InlineKeyboardMarkup([[_button("Back", "pf:adv")]]))
+        await _render_advanced(update, user_id, problem=error)
         return
 
     await save_profile(user_id, profile_id, config=config)
+    await _start_watching(user_id, {"profile_id": profile_id, "config": config})
     temp["advanced_dirty"] = False
     await _set_state(user_id, "profile:edit_menu", temp)
     await _render_advanced(update, user_id, notice="Advanced Settings saved")
@@ -662,34 +679,24 @@ async def _render_rule(update: Update, user_id: int, scope: str, target: str = "
     await _show(update, text, InlineKeyboardMarkup(rows))
 
 
+_NEXT_AIRLINE_MODE = {"all": "whitelist", "whitelist": "blacklist", "blacklist": "all"}
+
+
 async def _cycle_rule_field(user_id: int, field: str) -> None:
+    """Move on from the value that is on the screen, inherited or not, so that every tap changes something."""
     _, temp = await _raw_state(user_id)
     scope = temp.get("rule_scope")
     target = temp.get("rule_target") or ""
     if scope not in {"profile", "category", "aircraft"}:
         return
+    now = _effective_rule_for_ui(temp, scope, target)
     own = _rule_object(temp, scope, target)
     if field == "airline_mode":
-        current = own.get(field)
-        sequence = [None, "all", "whitelist", "blacklist"] if scope != "profile" else [None, "whitelist", "blacklist", "all"]
-        try:
-            next_value = sequence[(sequence.index(current) + 1) % len(sequence)]
-        except ValueError:
-            next_value = "all"
-        if next_value is None:
-            own.pop(field, None)
-            own.pop("airlines", None)
-        else:
-            own[field] = next_value
-            if next_value == "all":
-                own["airlines"] = []
+        own[field] = _NEXT_AIRLINE_MODE.get(str(now.get(field)), "all")
+        if own[field] == "all":
+            own["airlines"] = []
     elif field == "enabled":
-        current = own.get(field, None)
-        next_value = True if current is None else (False if current is True else None)
-        if next_value is None:
-            own.pop(field, None)
-        else:
-            own[field] = next_value
+        own[field] = not now.get(field, True)
     temp["advanced_dirty"] = True
     await _set_state(user_id, "profile:rule", temp)
 
@@ -714,6 +721,27 @@ async def _begin_rule_text(update: Update, user_id: int, field: str) -> None:
     await _show(update, f"<b>Set {field.replace('_', ' ').title()}</b>\n\n{hint}", InlineKeyboardMarkup([[_button("Back", "pf:ruleback")]]))
 
 
+def _rules_problem(prefs: dict[str, Any]) -> str | None:
+    """Why no aircraft could pass one of the advanced rules, each taken together with what it inherits."""
+    rules = normalized_rule_config(prefs)
+    profile, categories = dict(rules["profile"]), rules["categories"]
+    effective = [("the profile", profile)]
+    for category, rule in categories.items():
+        effective.append((CATEGORY_LABELS.get(category, category), {**profile, **rule}))
+    for code, rule in rules["aircraft"].items():
+        effective.append((code, {**profile, **categories.get(primary_category(code), {}), **rule}))
+    for label, rule in effective:
+        low, high = rule.get("min_altitude_ft"), rule.get("max_altitude_ft")
+        if low is not None and high is not None and float(low) > float(high):
+            return (
+                f"Altitude settings conflict for {label}: minimum {float(low):g} ft exceeds effective maximum {float(high):g} ft. "
+                "Adjust the Advanced altitude limits or use Parent for the override."
+            )
+        if rule.get("airline_mode") == "whitelist" and not rule.get("airlines"):
+            return f"Only listed airlines are allowed for {label}, but the list is empty. Add an airline or change Airline Mode."
+    return None
+
+
 def _validate_draft(config: dict[str, Any]) -> str | None:
     loc = config.get("location") or {}
     if loc.get("latitude") is None or loc.get("longitude") is None:
@@ -729,13 +757,7 @@ def _validate_draft(config: dict[str, Any]) -> str | None:
     selection = normalized_filter_config(prefs)
     if selection["mode"] != "all" and not selection["selected_categories"] and not selection["selected_types"]:
         return "Select at least one aircraft/category, or enable All Aircraft."
-    rules = normalized_rule_config(prefs)
-    for rule in [rules["profile"], *rules["categories"].values(), *rules["aircraft"].values()]:
-        low = rule.get("min_altitude_ft")
-        high = rule.get("max_altitude_ft")
-        if low is not None and high is not None and float(low) > float(high):
-            return "A minimum altitude cannot be higher than its maximum altitude."
-    return None
+    return _rules_problem(prefs)
 
 
 async def _render_create_confirmation(update: Update, user_id: int) -> None:
@@ -743,20 +765,15 @@ async def _render_create_confirmation(update: Update, user_id: int) -> None:
     config = temp.get("profile_draft") or {}
     error = _validate_draft(config)
     if error:
-        query = update.callback_query
-        if query:
-            await query.answer(error, show_alert=True)
-        else:
-            await _show(update, _esc(error))
+        await _render_aircraft_menu(update, user_id, error)
         return
     loc = config.get("location") or {}
     selection = normalized_filter_config((config.get("preferences") or {}))
-    aircraft = "All Aircraft" if selection["mode"] == "all" else f"{len(selection['selected_categories'])} categories · {len(selection['selected_types'])} individual types"
     text = (
         f"<b>Save Profile?</b>\n\n"
         f"Name: {_esc(temp.get('draft_name'))}\n"
         f"Radius: {float(loc.get('radius_km')):g} km\n"
-        f"Aircraft: {_esc(aircraft)}"
+        f"Aircraft: {_esc(_selection_text(selection))}"
     )
     await _show(update, text, InlineKeyboardMarkup([[_button("Save Profile", "pf:sn")], [_button("Back", "pf:ab"), _button("Cancel", "pf:home")]]))
 
@@ -769,7 +786,7 @@ async def _save_new(update: Update, user_id: int) -> None:
         await _show(update, _esc(error), InlineKeyboardMarkup([[_button("Back", "pf:ab")]]))
         return
     profile = await create_profile(user_id, temp.get("draft_name") or "Profile", config, activate=True)
-    await users_col().update_one({"user_id": int(user_id)}, {"$set": {"setup_complete": True}})
+    await _start_watching(user_id, profile)
     await _clear_state(user_id)
     await _show(update, f"Active profile changed to:\n<b>{_esc(profile.get('name'))}</b>", InlineKeyboardMarkup([[_button("Profiles", "pf:home")]]))
 
@@ -780,11 +797,10 @@ async def _save_edit(update: Update, user_id: int) -> None:
     config = temp.get("profile_draft") or {}
     error = _validate_draft(config)
     if error:
-        query = update.callback_query
-        if query:
-            await query.answer(error, show_alert=True)
+        await _render_edit_menu(update, user_id, error)
         return
     await save_profile(user_id, profile_id, config=config)
+    await _start_watching(user_id, {"profile_id": profile_id, "config": config})
     await _clear_state(user_id)
     await _render_profile_detail(update, user_id, profile_id)
 
@@ -820,8 +836,14 @@ async def profile_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await _render_profile_detail(update, uid, parts[2])
         elif action == "a" and len(parts) == 3:
             profile = await activate_profile(uid, parts[2])
+            await _start_watching(uid, profile)
             await _clear_state(uid)
-            await _show(update, f"Active profile changed to:\n<b>{_esc(profile.get('name'))}</b>", InlineKeyboardMarkup([[_button("Profiles", "pf:home")]]))
+            missing = _validate_draft(profile.get("config") or {})
+            await _show(
+                update,
+                f"Active profile changed to:\n<b>{_esc(profile.get('name'))}</b>" + (f"\n\nNo alerts yet. {_esc(missing)}" if missing else ""),
+                InlineKeyboardMarkup([*([[_button("Edit", f"pf:e:{parts[2]}")]] if missing else []), [_button("Profiles", "pf:home")]]),
+            )
         elif action == "e" and len(parts) == 3:
             await _start_edit(update, uid, parts[2])
         elif action == "r" and len(parts) == 3:
@@ -837,18 +859,23 @@ async def profile_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             profile = await get_profile(uid, parts[2])
             if not profile:
                 await _stale(update, uid)
+            elif len(await list_profiles(uid)) == 1:
+                await _render_profile_detail(update, uid, parts[2], _ONLY_PROFILE)
             else:
                 await _show(update, f"Delete <b>{_esc(profile.get('name'))}</b>?", InlineKeyboardMarkup([[_button("Delete", f"pf:xd:{parts[2]}"), _button("Cancel", f"pf:o:{parts[2]}")]]))
         elif action == "xd" and len(parts) == 3:
-            await delete_profile(uid, parts[2])
-            await _clear_state(uid)
-            await _render_profiles(update, uid)
+            if len(await list_profiles(uid)) == 1 and await get_profile(uid, parts[2]):
+                await _render_profile_detail(update, uid, parts[2], _ONLY_PROFILE)
+            else:
+                await delete_profile(uid, parts[2])
+                await _clear_state(uid)
+                await _render_profiles(update, uid)
         elif data == "pf:use_loc":
             _, temp = await _raw_state(uid)
             active = await get_active_profile(uid)
             loc = deepcopy(((active or {}).get("config") or {}).get("location") or {})
             if loc.get("latitude") is None:
-                await query.answer("The active profile has no saved location.", show_alert=True)
+                await _show(update, f"{_note('The active profile has no saved location.')}Send a Telegram location.", InlineKeyboardMarkup([[_button("Cancel", "pf:home")]]))
             else:
                 draft = temp.setdefault("profile_draft", {})
                 draft["location"] = loc
@@ -977,7 +1004,7 @@ async def profile_location(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if not user or not message or not message.location:
         return
     state, temp = await _raw_state(user.id)
-    if state != "profile:location":
+    if state not in {"profile:location", "profile:edit_menu"}:
         return
     draft = temp.setdefault("profile_draft", {})
     old_loc = dict(draft.get("location") or {})
@@ -989,7 +1016,7 @@ async def profile_location(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         "longitude": lon,
         "geohash": compute_geohash(lat, lon),
     }
-    if temp.get("profile_location_return") == "edit":
+    if state == "profile:edit_menu" or temp.get("profile_location_return") == "edit":
         await _set_state(user.id, "profile:edit_menu", temp)
         await _render_edit_menu(update, user.id)
     else:

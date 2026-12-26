@@ -6,14 +6,26 @@
 export class ApiError extends Error {
   status: number;
   detail: unknown;
+  /** How long the server asked to be left alone, in ms. */
+  waitMs: number;
 
-  constructor(status: number, message: string, detail?: unknown) {
+  constructor(status: number, message: string, detail?: unknown, waitMs = 0) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.detail = detail;
+    this.waitMs = waitMs;
   }
 }
+
+/** Trouble that ends by itself: no connection (status 0), a full or restarting server. */
+export const isPassing = (e: unknown) => e instanceof ApiError && (e.status === 0 || e.status === 408 || e.status === 429 || e.status >= 500);
+/** The pause before try number `n`, growing to a minute, and never the same for everybody. */
+export function pauseMs(n: number, e?: unknown): number {
+  const own = Math.min(60_000, 2_000 * 2 ** Math.min(n, 6)), asked = e instanceof ApiError ? e.waitMs : 0;
+  return Math.max(own, asked) * (1 + Math.random() * 0.3);
+}
+const ANSWER_WITHIN_MS = 30_000;
 
 export function getCookie(name: string): string {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -36,20 +48,27 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
     }
   }
 
-  const resp = await fetch(url, {
-    method,
-    credentials: "include",
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
-
-  const contentType = resp.headers.get("content-type") || "";
-  const data = contentType.includes("application/json")
-    ? await resp.json().catch(() => ({}))
-    : await resp.text().catch(() => "");
+  // Only reading is given up on: a change may still go through, and must not be sent twice.
+  const stop = new AbortController(), late = isMutating ? 0 : window.setTimeout(() => stop.abort(), ANSWER_WITHIN_MS);
+  let resp: Response, data: unknown;
+  try {
+    resp = await fetch(url, {
+      method,
+      credentials: "include",
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: stop.signal,
+    });
+    const contentType = resp.headers.get("content-type") || "";
+    data = contentType.includes("application/json") ? await resp.json().catch((e) => { if (e instanceof SyntaxError) return {}; throw e; }) : await resp.text();
+  } catch {
+    throw new ApiError(0, stop.signal.aborted ? "The server takes very long to answer." : navigator.onLine === false ? "You are offline." : "The server cannot be reached.");
+  } finally {
+    clearTimeout(late);
+  }
 
   if (!resp.ok) {
-    let msg = `Request failed (HTTP ${resp.status})`;
+    let msg = resp.status >= 500 ? "The server is not answering right now." : `Request failed (HTTP ${resp.status})`;
     if (data && typeof data === "object" && "detail" in data) {
       const det = (data as { detail: unknown }).detail;
       if (typeof det === "string") {
@@ -76,7 +95,10 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
         msg = String((det as { message: unknown }).message);
       }
     }
-    throw new ApiError(resp.status, msg, data && typeof data === "object" ? (data as { detail?: unknown }).detail : data);
+    // A sign-in that ended is noticed wherever it shows first. The account answers are left out: they are how it is checked.
+    if (resp.status === 401 && !url.startsWith("/api/v7/auth/")) window.dispatchEvent(new Event("pa-signed-out"));
+    const wait = Number(resp.headers.get("retry-after"));
+    throw new ApiError(resp.status, msg, data && typeof data === "object" ? (data as { detail?: unknown }).detail : data, wait > 0 ? wait * 1000 : 0);
   }
   return data as T;
 }

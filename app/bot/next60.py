@@ -1,21 +1,18 @@
-"""Native Telegram Next 60 forecast for Plane Alerts v5.5.
+"""Native Telegram Next 60 forecast.
 
-Live entries come from the deterministic production approach state. Longer-range
-history entries are derived on demand from bounded normal route history and are
-shadow-only. No Prediction Lab Mongo collection is required.
+Live entries come from the approach states of the alerts, everything else from the forecast in
+``app.intelligence.next60_engine_v61``. When that fails, the flights that usually pass at this time stand in.
 """
 from __future__ import annotations
 
 import asyncio
 import html
 import logging
-import math
 import re
-import statistics
-from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from fastapi import HTTPException
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.ext import Application, ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, ContextTypes
@@ -28,8 +25,6 @@ from app.worker.optional_work import OptionalCache
 logger = logging.getLogger(__name__)
 
 MAX_ROWS = 30
-MAX_HISTORY_ROUTES = 3000
-HISTORY_DAYS = 7
 LIVE_STATE_MAX_AGE_S = 75
 MORE_PREFIX = "n60_more:"
 _next60_evidence = OptionalCache(max_entries=2048, max_pending=32, concurrency=1, timeout=3.0)
@@ -108,6 +103,8 @@ def _detail_text(now: datetime, doc: dict[str, Any]) -> str:
         source_text = html.escape(str(doc.get("source_detail") or "Inbound regional arrival corridor")); stage_text = "inbound arrival"
     elif source == "seasonal_pattern":
         source_text = html.escape(str(doc.get("source_detail") or "Learned seasonal & runway corridor pattern")); stage_text = "learned schedule forecast"
+    elif doc.get("source_detail"):
+        source_text = html.escape(str(doc["source_detail"])); stage_text = html.escape(str(doc.get("stage") or "forecast only"))
     else:
         history_days = int(doc.get("historical_days") or 0); source_text = f"Prediction Lab history shadow · {history_days} day{'s' if history_days != 1 else ''}"; stage_text = "forecast only"
     return (f"✈️ <b>{callsign}</b>\nAircraft: <b>{aircraft_type}</b>\nETA to closest approach: <b>{_eta_text(now, doc)}</b>\nProjected closest: <b>{_distance_text(doc)}</b>\nConfidence: <b>{confidence}</b>\nState: {stage_text}\nSource: {source_text}\nICAO24: <code>{icao}</code>")
@@ -181,37 +178,6 @@ def render_next60(now: datetime, docs: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    r = 6371.0088; p1, p2 = math.radians(lat1), math.radians(lat2); dp = math.radians(lat2 - lat1); dl = math.radians(lon2 - lon1)
-    a = math.sin(dp / 2.0) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2.0) ** 2
-    return 2.0 * r * math.asin(min(1.0, math.sqrt(a)))
-
-
-def _closest_point(points: list[dict[str, Any]], lat: float, lon: float) -> tuple[float, float] | None:
-    best: tuple[float, float] | None = None
-    for point in points:
-        try: plat = float(point.get("lat", point.get("latitude"))); plon = float(point.get("lon", point.get("longitude"))); ts = float(point.get("t", point.get("timestamp", 0.0)) or 0.0)
-        except (TypeError, ValueError): continue
-        if ts <= 0: continue
-        distance = _haversine_km(lat, lon, plat, plon)
-        if best is None or distance < best[0]: best = (distance, ts)
-    return best
-
-
-def _median_time_of_day(values: list[float]) -> tuple[float, float]:
-    normalized = list(values)
-    if max(normalized) - min(normalized) > 12 * 3600: normalized = [value + 86400.0 if value < 12 * 3600 else value for value in normalized]
-    median = float(statistics.median(normalized)); spread = max(abs(value - median) for value in normalized)
-    return median % 86400.0, float(spread)
-
-
-def _history_confidence(days: int, spread_s: float, horizon_s: float) -> str:
-    if horizon_s > 1800: return "Low"
-    if days >= 3 and spread_s <= 600: return "High"
-    if days >= 2 and spread_s <= 1200: return "Medium"
-    return "Low"
-
-
 def _record_next60_evidence(user_id: int, doc: dict[str, Any], now: datetime) -> None:
     callsign = _identity(doc)
     if not callsign: return
@@ -228,40 +194,14 @@ def _record_next60_evidence(user_id: int, doc: dict[str, Any], now: datetime) ->
 
 
 async def _history_docs(user_id: int, now: datetime) -> list[dict[str, Any]]:
-    """Derive bounded route-history shadow forecasts without Prediction Lab Mongo writes."""
-    db = get_db(); loc = await db["locations"].find_one({"user_id": int(user_id)}, {"latitude": 1, "longitude": 1, "radius_km": 1, "_id": 0})
-    if not loc: return []
-    try: ulat = float(loc["latitude"]); ulon = float(loc["longitude"]); radius = float(loc.get("radius_km") or 15.0)
-    except (KeyError, TypeError, ValueError): return []
-    days = [(now.date() - timedelta(days=i)).isoformat() for i in range(1, HISTORY_DAYS + 1)]
-    cursor = db["flight_route_samples"].find({"utc_date": {"$in": days}}, {"callsign": 1, "aircraft_type": 1, "utc_date": 1, "points": 1, "_id": 0}).limit(MAX_HISTORY_ROUTES)
-    by_callsign: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    async for route in cursor:
-        callsign = str(route.get("callsign") or "").strip().upper()
-        if callsign and route.get("points"): by_callsign[callsign].append(route)
-    midnight = datetime(now.year, now.month, now.day, tzinfo=timezone.utc); docs: list[dict[str, Any]] = []
-    for callsign, routes in by_callsign.items():
-        pass_times: list[float] = []; closest_distances: list[float] = []; used_days: set[str] = set(); aircraft_type = ""
-        for route in routes:
-            closest = _closest_point(list(route.get("points") or []), ulat, ulon)
-            if closest is None: continue
-            distance_km, ts = closest
-            if distance_km > radius + max(2.0, radius * 0.15): continue
-            day = str(route.get("utc_date") or "")
-            if not day or day in used_days: continue
-            used_days.add(day); dt = datetime.fromtimestamp(ts, timezone.utc)
-            pass_times.append(dt.hour * 3600.0 + dt.minute * 60.0 + dt.second + dt.microsecond / 1_000_000.0); closest_distances.append(distance_km)
-            aircraft_type = aircraft_type or str(route.get("aircraft_type") or "").strip().upper()
-        if not pass_times: continue
-        predicted_sod, spread_s = _median_time_of_day(pass_times); predicted_at = midnight + timedelta(seconds=predicted_sod); horizon_s = (predicted_at - now).total_seconds()
-        if horizon_s < 0 or horizon_s > 3600: continue
-        half_window = max(600.0, min(1800.0, spread_s + 300.0))
-        doc = {"callsign": callsign, "aircraft_type": aircraft_type, "predicted_cpa_at": predicted_at, "window_start": predicted_at - timedelta(seconds=half_window),
-               "window_end": predicted_at + timedelta(seconds=half_window), "prediction_horizon_s": round(horizon_s, 1), "predicted_closest_km": round(float(statistics.median(closest_distances)), 3),
-               "historical_days": len(pass_times), "historical_time_spread_s": round(spread_s, 1), "confidence": _history_confidence(len(pass_times), spread_s, horizon_s), "source": "history"}
-        docs.append(doc); _record_next60_evidence(user_id, doc, now)
-    docs.sort(key=lambda d: _aware(d.get("predicted_cpa_at")) or now)
-    return docs[:MAX_ROWS]
+    """Flights that usually pass at this time, from the recorded routes alone."""
+    from app.intelligence.next60_engine_v61 import usual_flights_at
+
+    loc = await get_db()["locations"].find_one({"user_id": int(user_id)}, {"latitude": 1, "longitude": 1, "radius_km": 1, "_id": 0})
+    if not loc or loc.get("latitude") is None or loc.get("longitude") is None: return []
+    docs = await usual_flights_at(float(loc["latitude"]), float(loc["longitude"]), float(loc.get("radius_km") or 15.0), now)
+    for doc in docs: _record_next60_evidence(user_id, doc, now)
+    return docs
 
 
 def _live_state_doc(state: dict[str, Any], now: datetime, type_cache: dict[str, str] | None = None) -> dict[str, Any] | None:
@@ -309,12 +249,15 @@ def _live_state_doc(state: dict[str, Any], now: datetime, type_cache: dict[str, 
     }
 
 
-async def _live_docs(user_id: int, now: datetime) -> list[dict[str, Any]]:
-    type_cache: dict[str, str] = {}
+def _type_reported_by(icao24: str) -> str:
+    """The type a flight-data source gave for this aircraft."""
     try:
         from app.worker.monitor import get_provider_manager
-        type_cache = dict(getattr(get_provider_manager(), "_type_cache", {}) or {})
-    except Exception: type_cache = {}
+        return get_provider_manager()._type_cache.get(icao24, ("", ""))[0]
+    except Exception: return ""
+
+
+async def _live_docs(user_id: int, now: datetime) -> list[dict[str, Any]]:
     cursor = get_db()["approach_states"].find(
         {
             "user_id": user_id,
@@ -333,11 +276,15 @@ async def _live_docs(user_id: int, now: datetime) -> list[dict[str, Any]]:
             "confidence": 1,
             "stage": 1,
             "candidate_state": 1,
+            "route_expected_turn_pending": 1,
         },
     ).limit(MAX_ROWS)
     docs: list[dict[str, Any]] = []
     async for state in cursor:
-        doc = _live_state_doc(state, now, type_cache)
+        if state.get("route_expected_turn_pending") is True:
+            continue  # the alerts hold this one back, because its route turns off before
+        icao24 = str(state.get("aircraft_icao24") or "").lower().strip()
+        doc = _live_state_doc(state, now, {} if state.get("aircraft_type") else {icao24: _type_reported_by(icao24)})
         if doc is not None:
             docs.append(doc)
     return docs
@@ -376,58 +323,35 @@ def without_flights_not_coming(docs: list[dict[str, Any]], not_coming: set[str])
     ]
 
 
-async def _engine_v61_docs(user_id: int, now: datetime) -> list[dict[str, Any]] | None:
-    """Forecast rows, or ``None`` when the engine itself failed."""
-    try:
-        from app.intelligence.next60_engine_v61 import build_next60_engine_docs
+async def _engine_v61_docs(user_id: int, now: datetime) -> list[dict[str, Any]]:
+    from app.intelligence import next60_engine_v61
 
-        return await build_next60_engine_docs(user_id, now)
-    except Exception:
-        logger.warning("next60_engine_failed", exc_info=True)
-        return None
+    return await next60_engine_v61.build_next60_engine_docs(user_id, now)
 
 
 async def build_next60_docs(user_id: int, now: datetime) -> list[dict[str, Any]]:
-    raw_engine_v61, raw_live, raw_not_coming = await asyncio.gather(
-        _engine_v61_docs(user_id, now),
-        _live_docs(user_id, now),
-        flights_not_coming(user_id, now),
-        return_exceptions=True,
+    """What is expected at the user's place. Raises ``NotNow`` rather than calling it a quiet sky when nothing could be worked out."""
+    from app.intelligence.next60_desk import NotNow
+
+    forecast, live, not_coming = await asyncio.gather(
+        _engine_v61_docs(user_id, now), _live_docs(user_id, now), flights_not_coming(user_id, now), return_exceptions=True
     )
-    history: list[dict[str, Any]] = []
-    if not isinstance(raw_engine_v61, list):
-        # The engine reads the same route history and rates every row, so the simple history
-        # layer only stands in when the engine is unavailable.
+    live = live if isinstance(live, list) else []
+    if isinstance(forecast, BaseException):
+        failure = forecast
+        if not isinstance(failure, NotNow): logger.warning("next60_engine_failed", exc_info=failure)
         try:
-            history = await _history_docs(user_id, now)
+            forecast = await _history_docs(user_id, now)
         except Exception:
             logger.warning("next60_history_failed", exc_info=True)
-    not_coming = raw_not_coming if isinstance(raw_not_coming, set) else set()
-    history = without_flights_not_coming(history, not_coming)
-    engine_v61 = without_flights_not_coming(raw_engine_v61 if isinstance(raw_engine_v61, list) else [], not_coming)
-    live = raw_live if isinstance(raw_live, list) else []
-    merged: dict[str, dict[str, Any]] = {}
-    anonymous = 0
-    for doc in history:
-        key = _identity(doc)
-        if not key:
-            anonymous += 1
-            key = f"history-{anonymous}"
-        merged[key] = doc
-    for doc in engine_v61:
-        key = _identity(doc)
-        if not key:
-            anonymous += 1
-            key = f"eng-{anonymous}"
-        merged[key] = doc
-        _record_next60_evidence(user_id, doc, now)
-    for doc in live:
-        key = _identity(doc)
-        if not key:
-            anonymous += 1
-            key = f"live-{anonymous}"
-        merged[key] = doc
-    docs = list(merged.values())
+            forecast = []
+        if not forecast and not live:
+            raise failure if isinstance(failure, NotNow) else NotNow("The forecast could not be worked out.", 30.0)
+    else:
+        for doc in forecast: _record_next60_evidence(user_id, doc, now)
+    forecast = without_flights_not_coming(forecast, not_coming if isinstance(not_coming, set) else set())
+    merged = {_identity(doc) or f"#{n}": doc for n, doc in enumerate([*forecast, *live])}  # what the alerts follow comes last and counts
+    docs = [doc for doc in merged.values() if not _is_passed_doc(now, doc)]
     docs.sort(key=lambda d: _aware(d.get("predicted_cpa_at")) or now)
     return docs[:MAX_ROWS]
 
@@ -473,7 +397,7 @@ def _schedule_next60_auto_prune(sent_message: Any, user_id: int, initial_docs: l
                         fresh = await build_next60_docs(user_id, now_dt)
                         active_docs = [d for d in fresh if not _is_passed_doc(now_dt, d)]
                     except Exception:
-                        pass
+                        logger.info("next60_message_not_refreshed", exc_info=True)  # the rows that have passed go away all the same
                     text, keyboard = render_next60_native(now_dt, active_docs)
                     try:
                         await sent_message.edit_text(
@@ -501,7 +425,11 @@ async def cmd_next60(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     user_doc = await users_col().find_one({"user_id": user.id}, {"setup_complete": 1})
     if not user_doc or not user_doc.get("setup_complete"):
         await message.reply_text("Finish /start setup first so Plane Alerts knows which location to forecast for."); return
-    now = datetime.now(timezone.utc); docs = await build_next60_docs(user.id, now); text, keyboard = render_next60_native(now, docs)
+    now = datetime.now(timezone.utc)
+    try: docs = await build_next60_docs(user.id, now)
+    except HTTPException as exc:
+        await message.reply_text(f"{exc.detail['message']} Send /next60 again then."); return
+    text, keyboard = render_next60_native(now, docs)
     sent = await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard, disable_web_page_preview=True)
     if docs:
         _schedule_next60_auto_prune(sent, user.id, docs)
@@ -510,7 +438,11 @@ async def cmd_next60(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 async def cb_next60_more(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     del context; query = update.callback_query; user = update.effective_user
     if query is None or user is None or not query.data: raise ApplicationHandlerStop
-    token = query.data[len(MORE_PREFIX):]; now = datetime.now(timezone.utc); docs = await build_next60_docs(user.id, now); selected = next((doc for doc in docs if _callback_token(doc) == token), None)
+    token = query.data[len(MORE_PREFIX):]; now = datetime.now(timezone.utc)
+    try: docs = await build_next60_docs(user.id, now)
+    except HTTPException as exc:
+        await query.answer(exc.detail["message"], show_alert=True); raise ApplicationHandlerStop from None
+    selected = next((doc for doc in docs if _callback_token(doc) == token), None)
     if selected is None:
         await query.answer("Forecast changed. Run /next60 again.", show_alert=True); raise ApplicationHandlerStop
     await query.answer()

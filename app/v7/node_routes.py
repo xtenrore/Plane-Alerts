@@ -10,7 +10,8 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field
 
-from app.v7.db import utc_now_iso, v7_db
+from app.intelligence.next60_desk import Desk
+from app.v7.db import OneConnection, utc_now_iso, v7_db
 from app.v7.relay import relay_hub
 from app.v7.security import (
     AuthContext,
@@ -21,6 +22,7 @@ from app.v7.security import (
     require_auth_csrf,
     sha256_hex,
 )
+from app.version import VERSION
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["v7-nodes-relay-leaderboard"])
@@ -66,7 +68,7 @@ class NodeCommandRequest(BaseModel):
 @router.post("/nodes/initiate-pairing", status_code=status.HTTP_201_CREATED)
 async def initiate_node_pairing(payload: InitiatePairingRequest, request: Request) -> dict[str, Any]:
     """Called by a local Raspberry Pi / self-hosted node to get a 6-digit pairing code."""
-    if not bool(v7_db.get_setting("community_relay_enabled", True)):
+    if not bool(await v7_db.aget_setting("community_relay_enabled", True)):
         raise HTTPException(status_code=503, detail="Community node relay is currently disabled by the administrator.")
 
     ip = client_ip(request)
@@ -119,13 +121,13 @@ async def pair_node_to_account(
     ctx: AuthContext = Depends(require_auth_csrf),
 ) -> dict[str, Any]:
     """Authenticated user enters the 6-digit code displayed on their home LAN node."""
-    if not bool(v7_db.get_setting("community_relay_enabled", True)):
+    if not bool(await v7_db.aget_setting("community_relay_enabled", True)):
         raise HTTPException(status_code=503, detail="Community node relay is disabled.")
 
     # A six-digit code lives for 15 minutes, so guessing has to be slow.
     auth_rate_limiter.enforce(f"node_pair:{ctx.user_id}", limit=10, window_seconds=900)
 
-    max_nodes = int(ctx.user.get("max_nodes_override") or v7_db.get_setting("max_nodes_per_user", 5) or 5)
+    max_nodes = int(ctx.user.get("max_nodes_override") or await v7_db.aget_setting("max_nodes_per_user", 5) or 5)
     current_nodes = int(
         await v7_db.afetch_scalar("SELECT COUNT(*) FROM linked_nodes WHERE user_id = ?", (ctx.user_id,), 0) or 0
     )
@@ -157,17 +159,19 @@ async def pair_node_to_account(
     display_handle = (payload.display_handle or f"@{ctx.user['username']}").strip()[:48]
     region_label = (payload.region_label or "").strip()[:64]
 
-    with v7_db.connection(write=True) as conn:
-        conn.execute(
+    def save(books: OneConnection) -> bool:
+        claimed = books.execute(
             """
             UPDATE linked_nodes
             SET user_id = ?, node_name = ?, pairing_code_hash = NULL, pairing_expires_at = NULL,
                 node_token_hash = ?, exposure_mode = 'lan_plus_cloud', updated_at = ?
-            WHERE id = ?
+            WHERE id = ? AND user_id IS NULL
             """,
             (ctx.user_id, final_name, token_hash, now_iso, row["id"]),
-        )
-        conn.execute(
+        ).rowcount
+        if not claimed:
+            return False
+        books.execute(
             """
             INSERT OR REPLACE INTO node_leaderboard_stats (
                 node_id, user_id, public_opt_in, display_handle, region_label, receiver_type,
@@ -178,9 +182,13 @@ async def pair_node_to_account(
             """,
             (row["id"], ctx.user_id, 1 if payload.public_opt_in else 0, display_handle, region_label, now_iso),
         )
+        return True
 
+    if not await v7_db.awrite(save):
+        raise HTTPException(status_code=404, detail="Invalid or already-claimed pairing code.")
+    _board.clear()
     relay_hub.mark_pairing_completed(node_id=str(row["id"]), raw_node_token=raw_node_token)
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="node_paired",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -216,6 +224,7 @@ async def claim_node_pairing(payload: ClaimPairingRequest, request: Request) -> 
 
 @router.get("/nodes")
 async def list_my_nodes(ctx: AuthContext = Depends(require_auth)) -> dict[str, Any]:
+    await relay_hub.mark_silent_offline()
     rows = await v7_db.afetch_all(
         """
         SELECT n.id, n.node_name, n.lan_url, n.exposure_mode, n.app_version,
@@ -251,7 +260,7 @@ async def update_my_node(
     if not existing:
         raise HTTPException(status_code=404, detail="Paired node not found.")
     now = utc_now_iso()
-    with v7_db.connection(write=True) as conn:
+    def save(books: OneConnection) -> None:
         if payload.node_name is not None or payload.exposure_mode is not None:
             sets: list[str] = ["updated_at = ?"]
             params: list[Any] = [now]
@@ -262,7 +271,7 @@ async def update_my_node(
                 sets.append("exposure_mode = ?")
                 params.append(payload.exposure_mode)
             params.append(node_id)
-            conn.execute(f"UPDATE linked_nodes SET {', '.join(sets)} WHERE id = ?", tuple(params))
+            books.execute(f"UPDATE linked_nodes SET {', '.join(sets)} WHERE id = ?", tuple(params))
 
         lb_sets: list[str] = []
         lb_params: list[Any] = []
@@ -279,8 +288,10 @@ async def update_my_node(
             lb_sets.append("updated_at = ?")
             lb_params.append(now)
             lb_params.append(node_id)
-            conn.execute(f"UPDATE node_leaderboard_stats SET {', '.join(lb_sets)} WHERE node_id = ?", tuple(lb_params))
+            books.execute(f"UPDATE node_leaderboard_stats SET {', '.join(lb_sets)} WHERE node_id = ?", tuple(lb_params))
 
+    await v7_db.awrite(save)
+    _board.clear()  # who leaves the public list is gone at once
     return {"ok": True, "node_id": node_id}
 
 
@@ -293,8 +304,9 @@ async def unpair_my_node(
     removed = await v7_db.aexecute("DELETE FROM linked_nodes WHERE id = ? AND user_id = ?", (node_id, ctx.user_id))
     if removed == 0:
         raise HTTPException(status_code=404, detail="Paired node not found.")
+    _board.clear()
     await relay_hub.disconnect_node(node_id, reason="Unpaired by owner")
-    v7_db.write_audit(
+    await v7_db.awrite_audit(
         action="node_unpaired",
         actor_user_id=ctx.user_id,
         actor_label=ctx.actor_label,
@@ -329,7 +341,7 @@ async def send_command_to_my_node(
 @router.websocket("/relay/connect")
 async def relay_websocket_endpoint(websocket: WebSocket) -> None:
     """Zero-port-forwarding outbound WebSocket tunnel from community self-hosted nodes."""
-    if not bool(v7_db.get_setting("community_relay_enabled", True)):
+    if not bool(await v7_db.aget_setting("community_relay_enabled", True)):
         await websocket.close(code=4003, reason="Relay disabled")
         return
 
@@ -375,25 +387,35 @@ async def relay_websocket_endpoint(websocket: WebSocket) -> None:
         await relay_hub.detach(node_id, websocket)
 
 
-def _to_the_hour(value: Any) -> str | None:
-    text = str(value or "")
-    return f"{text[:13]}:00:00Z" if len(text) >= 13 else None
+_SORTS = {
+    "score": lambda r: (r["score"], r["total_rare_passes"], r["total_passes_detected"]),
+    "passes": lambda r: (r["total_passes_detected"], r["score"]),
+    "rare_passes": lambda r: (r["total_rare_passes"], r["score"]),
+    "uptime": lambda r: (r["uptime_hours"], r["score"]),
+}
+_SHOWN = 100
+# The start page of every visitor asks for this, so it is worked out once for all of them.
+_board = Desk("leaderboard", at_once=1, in_line=4, fresh_s=30.0, usable_s=600.0, kept=4)
 
 
 @router.get("/leaderboard")
 async def public_local_hosters_leaderboard(
     sort: str = Query(default="score", pattern="^(score|passes|rare_passes|uptime)$"),
-    limit: int = Query(default=25, ge=1, le=100),
+    limit: int = Query(default=25, ge=1, le=_SHOWN),
 ) -> dict[str, Any]:
-    """Privacy-safe public Top Local Hosters leaderboard (powers the v7 Scrollcraft landing page)."""
-    order_map = {
+    """The public list of stations, with this server as one of them."""
+    board = await _board.get((str(v7_db.path), sort), lambda: _make_board(sort))
+    return {**board, "leaders": board["leaders"][:limit], "recent_flights": board["recent_flights"][:limit]}
+
+
+async def _make_board(sort: str) -> dict[str, Any]:
+    order_sql = {
         "score": "l.score DESC, l.total_rare_passes DESC, l.total_passes_detected DESC",
         "passes": "l.total_passes_detected DESC, l.score DESC",
         "rare_passes": "l.total_rare_passes DESC, l.score DESC",
         "uptime": "l.total_uptime_seconds DESC, l.score DESC",
-    }
-    order_sql = order_map[sort]
-
+    }[sort]
+    await relay_hub.mark_silent_offline()
     summary_row = await v7_db.afetch_one(
         """
         SELECT
@@ -435,7 +457,7 @@ async def public_local_hosters_leaderboard(
         ORDER BY {order_sql}
         LIMIT ?
         """,
-        (limit,),
+        (_SHOWN,),
     )
 
     leaders = []
@@ -467,7 +489,8 @@ async def public_local_hosters_leaderboard(
         SELECT
             COUNT(DISTINCT sp.icao_hex) AS server_aircraft_tracked,
             COUNT(*) AS server_passes_detected,
-            COALESCE(SUM(CASE WHEN sp.rarity_score >= 60 THEN 1 ELSE 0 END), 0) AS server_rare_passes
+            COALESCE(SUM(CASE WHEN sp.rarity_score >= 60 THEN 1 ELSE 0 END), 0) AS server_rare_passes,
+            MIN(sp.spotted_at_utc) AS first_spotted_at
         FROM spotted_passes sp
         WHERE sp.node_id IS NULL
            OR sp.node_id NOT IN (
@@ -479,17 +502,64 @@ async def public_local_hosters_leaderboard(
         """
     ) or {}
 
+    aircraft, passes, rare = (int(server_row.get(f"server_{name}") or 0) for name in ("aircraft_tracked", "passes_detected", "rare_passes"))
+    hours = 0.0
+    if server_row.get("first_spotted_at"):
+        first = datetime.fromisoformat(str(server_row["first_spotted_at"]).replace("Z", "+00:00"))
+        hours = round(max(0.0, (datetime.now(timezone.utc) - first).total_seconds() / 3600.0), 1)
+    leaders.append(
+        {
+            "rank": 0,
+            "node_id": "main-server",
+            "display_handle": "@PlaneAlerts",
+            "station_name": "Main Server Node",
+            "region_label": "Primary Hub",
+            "receiver_type": "adsb",
+            "app_version": VERSION,
+            "is_online": True,
+            "score": passes + rare * 10,
+            "uptime_hours": hours,
+            "current_streak_days": int(hours // 24) + 1,
+            "total_aircraft_tracked": aircraft,
+            "total_passes_detected": passes,
+            "total_rare_passes": rare,
+            "total_alerts_delivered": passes,
+            "last_heartbeat_at": utc_now_iso(),
+        }
+    )
+    leaders.sort(key=_SORTS[sort], reverse=True)
+    for rank, row in enumerate(leaders, start=1):
+        row["rank"] = rank
+
+    # Which types came by, and on which day. A callsign or an exact time next to public flight tracks would tell
+    # where the people live who saw them.
+    types = await v7_db.afetch_all(
+        """
+        SELECT UPPER(sp.aircraft_type) AS aircraft_type, MAX(sp.rarity_score) AS rarity_score, MAX(sp.spotted_at_utc) AS last_at
+        FROM spotted_passes sp
+        JOIN users u ON u.id = sp.user_id
+        WHERE sp.spotted_at_utc >= ? AND u.is_suspended = 0 AND COALESCE(sp.aircraft_type, '') NOT IN ('', 'Unknown', 'UNKNOWN')
+        GROUP BY UPPER(sp.aircraft_type)
+        ORDER BY substr(last_at, 1, 10) DESC, rarity_score DESC, aircraft_type
+        LIMIT ?
+        """,
+        ((datetime.now(timezone.utc) - timedelta(days=30)).isoformat(), _SHOWN),
+    )
     return {
         "sort": sort,
         "summary": {
-            "total_hosters": int(summary_row.get("total_hosters") or 0),
-            "online_nodes": int(summary_row.get("online_nodes") or 0),
-            "total_aircraft_tracked": int(summary_row.get("total_aircraft_tracked") or 0) + int(server_row.get("server_aircraft_tracked") or 0),
-            "total_passes_detected": int(summary_row.get("total_passes_detected") or 0) + int(server_row.get("server_passes_detected") or 0),
-            "total_rare_passes": int(summary_row.get("total_rare_passes") or 0) + int(server_row.get("server_rare_passes") or 0),
-            "total_uptime_hours": round(int(summary_row.get("total_uptime_seconds") or 0) / 3600.0, 1),
-            "server_passes_detected": int(server_row.get("server_passes_detected") or 0),
-            "server_rare_passes": int(server_row.get("server_rare_passes") or 0),
+            "total_hosters": int(summary_row.get("total_hosters") or 0) + 1,
+            "online_nodes": int(summary_row.get("online_nodes") or 0) + 1,
+            "total_aircraft_tracked": int(summary_row.get("total_aircraft_tracked") or 0) + aircraft,
+            "total_passes_detected": int(summary_row.get("total_passes_detected") or 0) + passes,
+            "total_rare_passes": int(summary_row.get("total_rare_passes") or 0) + rare,
+            "total_uptime_hours": round(int(summary_row.get("total_uptime_seconds") or 0) / 3600.0 + hours, 1),
+            "server_passes_detected": passes,
+            "server_rare_passes": rare,
         },
         "leaders": leaders,
+        "recent_flights": [
+            {"aircraft_type": row["aircraft_type"], "rarity_score": int(row["rarity_score"] or 0), "spotted_on": str(row["last_at"])[:10]}
+            for row in types
+        ],
     }

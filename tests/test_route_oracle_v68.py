@@ -683,9 +683,9 @@ def test_dynamic_timeout_radius_override_cancel_and_circuit_breaker_fallback(tmp
         mock_http = httpx.AsyncClient(transport=httpx.MockTransport(failing_handler))
         client = RouteOracleClient(base_url="http://127.0.0.1:19999", fallback=fb, http_client=mock_http)
 
-        # Call 3 times (different user_ids to bypass per-user cache) to trip circuit breaker
+        # Ask about 3 aircraft (answers are shared per aircraft and place) to trip circuit breaker
         for uid in (101, 102, 103):
-            res = await client.poll_or_start_evaluation(user_id=uid, query=q, inline_wait_s=1.0)
+            res = await client.poll_or_start_evaluation(user_id=uid, query=dc_replace(q, icao24=f"394{uid}"), inline_wait_s=1.0)
             assert res.status == "READY"
             assert res.decision is not None
             assert res.decision.oracle_source == "local_fallback"

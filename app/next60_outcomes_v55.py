@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from app.forecast_outcomes import OUTCOME_VERSION, observed_outcome
+from app.operational_volume_v561 import load_route_docs
 from app.prediction_lab_files_v55 import append_evidence, ensure_layout, observer_ref, root_path
 
 logger = logging.getLogger(__name__)
@@ -154,11 +155,11 @@ def _expectation_for_scoring(doc: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-async def _route_for(db: Any, callsign: str, utc_date: str) -> dict[str, Any] | None:
-    return await db["flight_route_samples"].find_one(
-        {"callsign": callsign, "utc_date": utc_date},
-        {"points": 1, "aircraft_type": 1, "_id": 0},
-    )
+async def _recorded_route(callsign: str, window_start: datetime, window_end: datetime) -> dict[str, Any] | None:
+    """The recorded positions of a flight. They are kept per UTC day, so a window over midnight needs two of them."""
+    docs = await load_route_docs(callsign, sorted({window_start.date().isoformat(), window_end.date().isoformat()}))
+    points = sorted((point for doc in docs for point in doc["points"]), key=lambda point: float(point.get("t") or 0.0))
+    return {"points": points, "aircraft_type": next((doc["aircraft_type"] for doc in docs if doc["aircraft_type"]), "")} if points else None
 
 
 async def resolve_next60_outcomes(db: Any, *, now: datetime | None = None, root: Path | None = None) -> dict[str, int]:
@@ -198,7 +199,7 @@ after its outcome evidence has been atomically written to the file spool.
         route = None
         evidence: dict[str, Any] | None = None
         if observer is not None:
-            route = await _route_for(db, callsign, scoring["predicted_cpa_at"].date().isoformat())
+            route = await _recorded_route(callsign, scoring["window_start"], scoring["window_end"])
             points = list((route or {}).get("points") or [])
             if points:
                 evidence = observed_outcome(

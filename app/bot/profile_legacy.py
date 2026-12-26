@@ -32,6 +32,8 @@ from app.bot.profile_handlers import (
     _render_profiles,
     _render_rule,
     _set_state,
+    _start_watching,
+    _validate_draft,
 )
 from app.database import users_col, user_state_col
 from app.version import VERSION
@@ -255,9 +257,12 @@ async def quick_location_message(update: Update, context: ContextTypes.DEFAULT_T
     loc.update({"latitude": lat, "longitude": lon, "geohash": compute_geohash(lat, lon)})
     config["location"] = loc
     profile = await save_profile(user.id, profile_id, config=config)
+    await _start_watching(user.id, profile)
     await _clear_state(user.id)
+    missing = _validate_draft(profile.get("config") or {})
     await message.reply_text(
-        f"Location updated for <b>{_esc(profile.get('name') or 'active profile')}</b>.",
+        f"Location updated for <b>{_esc(profile.get('name') or 'active profile')}</b>."
+        + (f"\n\nNo alerts yet. {_esc(missing)} Use /preferences." if missing else ""),
         parse_mode=ParseMode.HTML,
     )
     raise ApplicationHandlerStop
@@ -266,10 +271,12 @@ async def quick_location_message(update: Update, context: ContextTypes.DEFAULT_T
 # Explicit runtime composition: app.main imports this module only after the
 # profile/Next60 modules exist. Install here so a fresh interpreter import of
 # app.main cannot depend on incidental app.worker import order.
-from app.profile_safety_v542 import install_profile_safety_v542
+from app.photography_safety_v542 import install_photography_safety_v542
+from app.preset_session_v542 import install_preset_session_v542
 from app.bot.interaction_v46 import install_interaction_v46
 
-install_profile_safety_v542()
+install_preset_session_v542()
+install_photography_safety_v542()
 install_interaction_v46()
 
 

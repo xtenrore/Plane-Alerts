@@ -181,12 +181,12 @@ async def test_multi_user_profiles_are_isolated_even_with_same_profile_name(db):
 
 
 @pytest.mark.asyncio
-async def test_sync_active_profile_captures_legacy_location_changes(db):
+async def test_a_location_stored_beside_the_profile_by_an_old_version_is_adopted(db):
     db["users"].docs.append({"user_id": 1, "setup_complete": True})
     db["locations"].docs.append({"user_id": 1, "latitude": 1.0, "longitude": 2.0, "radius_km": 10})
     db["preferences"].docs.append({"user_id": 1, "selected_categories": ["All Aircraft"]})
     active = await profiles.ensure_default_profile(1)
     await db["locations"].update_one({"user_id": 1}, {"$set": {"radius_km": 21}})
-    await profiles.sync_active_profile_from_legacy(1)
+    await profiles.migrate_existing_users()
     refreshed = await profiles.get_profile(1, active["profile_id"])
     assert refreshed["config"]["location"]["radius_km"] == 21

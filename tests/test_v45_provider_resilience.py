@@ -198,8 +198,8 @@ class _ProbeProvider(AircraftDataProvider):
 @pytest.mark.asyncio
 async def test_provider_timeout_opens_circuit_and_recovery_probe_closes_it():
     manager = ProviderManager(); probe = _ProbeProvider(); probe.mode = "timeout"
-    assert await manager._safe_query(probe, 0, 0, 50) == []
-    assert await manager._safe_query(probe, 0, 0, 50) == []
+    assert await manager._safe_query(probe, 0, 0, 50) is None
+    assert await manager._safe_query(probe, 0, 0, 50) is None
     assert probe.circuit_state == "open"
     assert probe.timeout_count == 2
     probe._cooldown_until_mono = 0
@@ -215,7 +215,7 @@ async def test_provider_timeout_opens_circuit_and_recovery_probe_closes_it():
 @pytest.mark.asyncio
 async def test_rate_limit_enters_cooldown_without_hammering():
     manager = ProviderManager(); probe = _ProbeProvider(); probe.mode = "rate"
-    assert await manager._safe_query(probe, 0, 0, 50) == []
+    assert await manager._safe_query(probe, 0, 0, 50) is None
     assert probe.rate_limit_count == 1
     assert probe.circuit_state == "open"
     assert probe.cooldown_remaining_s > 0
@@ -225,7 +225,7 @@ async def test_rate_limit_enters_cooldown_without_hammering():
 @pytest.mark.asyncio
 async def test_malformed_response_is_counted_for_health():
     manager = ProviderManager(); probe = _ProbeProvider(); probe.mode = "malformed"
-    assert await manager._safe_query(probe, 0, 0, 50) == []
+    assert await manager._safe_query(probe, 0, 0, 50) is None
     assert probe.malformed_response_count == 1
     assert probe.get_status()["recent_failures"] == 1
 

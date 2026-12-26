@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from app.aircraft.filtering import compile_filter
-from app.worker.profile_filter_guard_v43 import _maximum_radius
+from app.worker.areas import WATCH_KM, place_of
 
 
 def _aircraft(code, callsign):
@@ -47,4 +47,6 @@ def test_shared_polling_coverage_expands_to_largest_rule_radius():
             },
         },
     }
-    assert _maximum_radius(user) == 75
+    widest = compile_filter(user["preferences"]).widest_radius_km(user["location"]["radius_km"])
+    assert widest == 75
+    assert place_of({**user, "user_id": 1, "location": {"latitude": 41.0, "longitude": 29.0, **user["location"]}}).reach_km == 75 + WATCH_KM

@@ -16,18 +16,23 @@ from telegram.error import Forbidden
 
 from app import storage_runtime_v48
 from app.aircraft.filtering import compile_filter
+from app.aircraft.models import NormalizedAircraft
+from app.aircraft import providers
 from app.intelligence.route_history import RouteGateResult
 from app.intelligence.trajectory import HistorySample
 from app.local_database_v55 import SQLiteDatabase
 from app.v7 import live_bridge
+from app.v7.alert_books import alert_books
 from app.v7.channels.base import FlightAlertPayload
 from app.v7.channels.dispatcher import NotificationDispatcher
 from app.v7.channels.telegram_legacy import LegacyTelegramChannel
 from app.v7.channels.webpush import VapidKeyManager, WebPushChannel, b64url_encode
 from app.v7.db import V7Database
 from app.v7.security import SecretVault
-from app.worker import monitor, notifications, optional_work, v35, v36
-from app.worker.scale_v53 import partition_aircraft_by_user
+from app.worker import lookout as lookout_module
+from app.worker import monitor, notifications, optional_work, v36
+from app.worker.scale_v53 import build_user_spatial_index, partition_aircraft_by_user
+from tests.virtual_time import run_virtually
 
 LAT, LON = 51.5007, -0.1246
 
@@ -170,7 +175,7 @@ def matcher(monkeypatch):
         ),
     )
     monkeypatch.setattr(monitor, "predict_trajectory", lambda *_a, **_k: _prediction())
-    monkeypatch.setattr(monitor, "live_flow", SimpleNamespace(refine=lambda pred, *_a, **_k: pred))
+    monkeypatch.setattr(monitor, "live_flow", SimpleNamespace(refine=lambda pred, *_a, **_k: pred, keep_fresh=lambda _path: None))
     monkeypatch.setattr(monitor.route_history_service, "evaluate", _gate)
     monkeypatch.setattr(monitor.route_oracle_client, "poll_or_start_evaluation", _oracle)
     monkeypatch.setattr(
@@ -182,6 +187,7 @@ def matcher(monkeypatch):
     monkeypatch.setattr(monitor, "enqueue_outcome", lambda **_k: None)
     monkeypatch.setattr(monitor, "_camera", _nothing)
     monkeypatch.setattr(monitor, "_environment", _nothing)
+    monkeypatch.setattr(monitor, "_keep_sky_known", lambda *_a: None)
     return states
 
 
@@ -194,13 +200,15 @@ def _monitor_user(uid: int, lat: float = LAT, lon: float = LON) -> dict:
     }
 
 
-def _cached_poll(aircraft) -> v35.PollResult:
-    return v35.PollResult(list(aircraft), {}, False, True, 0, "adsb.fi", 1.0)
+def _reported(**over) -> NormalizedAircraft:
+    """The same plane as it comes from a flight-data source."""
+    plane = vars(_plane(**over))
+    return NormalizedAircraft(**{k: v for k, v in plane.items() if k in NormalizedAircraft.model_fields}, timestamp=time.time())
 
 
 @pytest.fixture()
 def cycle(monkeypatch):
-    """The real scheduling cycle with bookkeeping writes disabled."""
+    """The real alert round with bookkeeping writes disabled. The sky is what the test puts into it."""
 
     async def _nothing(*_a, **_k):
         return None
@@ -208,15 +216,23 @@ def cycle(monkeypatch):
     async def _same(users):
         return users
 
+    sky = v36.Sky()
+    monkeypatch.setattr(v36, "sky", sky)
+    monkeypatch.setattr(v36, "lookout", v36.Lookout(sky))
+    monkeypatch.setattr(v36.lookout, "ensure_running", lambda: None)
+    monkeypatch.setattr(v36, "_people", {})
     monkeypatch.setattr(v36, "_attach_admin_controls", _same)
     monkeypatch.setattr(v36, "_record_v36_metrics", _nothing)
     monkeypatch.setattr(monitor, "_record_worker_heartbeat", _nothing)
 
-    def _set_users(users):
+    def _set_users(users, *aircraft):
         async def _users():
             return users
 
         monkeypatch.setattr(monitor, "_get_active_users", _users)
+        monkeypatch.setattr(monitor._history, "add", lambda _key, sample: [sample], raising=False)
+        if aircraft:
+            sky.take(aircraft, time.time(), build_user_spatial_index(users))
 
     return _set_users
 
@@ -258,18 +274,22 @@ async def test_alerts_2_busy_database_after_delivery_does_not_repeat_the_push(tm
         return httpx.Response(201)
 
     channel = _push_channel(db, push_service)
-
-    async def _busy(*_a, **_k):
-        raise sqlite3.OperationalError("database is locked")
-
-    monkeypatch.setattr(db, "aexecute", _busy)  # only the bookkeeping after the push uses it
+    channel._vapid.get_or_create()  # exists since the first device was connected
     monkeypatch.setattr(live_bridge, "notification_dispatcher", NotificationDispatcher([channel]))
-
-    for _ in range(3):  # three worker cycles
-        await live_bridge.dispatch_v7_approach_notification(
-            user["user_id"], _plane(), _prediction(), "camera_ready", "n-1", db=db
-        )
-    assert len(pushes) == 1, f"the same alert was pushed {len(pushes)} times"
+    other_program = sqlite3.connect(db.path, isolation_level=None)
+    other_program.execute("BEGIN IMMEDIATE")  # nobody else can write now
+    try:
+        for _ in range(3):  # three worker cycles
+            await live_bridge.dispatch_v7_approach_notification(
+                user["user_id"], _plane(), _prediction(), "camera_ready", "n-1", db=db
+            )
+        assert len(pushes) == 1, f"the same alert was pushed {len(pushes)} times"
+    finally:
+        other_program.execute("ROLLBACK")
+        other_program.close()
+    assert await alert_books.flushed(10.0)
+    assert db.fetch_scalar("SELECT last_push_at FROM push_subscriptions"), "the result is saved when the database is free again"
+    assert db.fetch_scalar("SELECT COUNT(*) FROM spotted_passes") == 1
 
 
 async def test_alerts_3_same_aircraft_next_day_is_not_a_silent_replacement(tmp_path, monkeypatch):
@@ -351,7 +371,7 @@ async def test_alerts_6_removed_web_user_is_never_sent_to_telegram(monkeypatch):
 # ── one user or area against all others ──────────────────────────────────────
 
 
-async def test_alerts_7_error_for_one_user_does_not_stop_the_rest_of_the_area(matcher, monkeypatch):
+async def test_alerts_7_error_for_one_user_does_not_stop_the_rest_of_the_area(matcher, cycle, monkeypatch):
     first, second = _monitor_user(1), _monitor_user(2)
 
     def terrain(**kwargs):
@@ -366,22 +386,36 @@ async def test_alerts_7_error_for_one_user_does_not_stop_the_rest_of_the_area(ma
         sent.append(uid)
         return 77
 
-    async def poll(*_a, **_k):
-        return _cached_poll([_plane()])
-
     monkeypatch.setattr(monitor, "evaluate_pass_terrain_visibility", terrain)
     monkeypatch.setattr(monitor, "send_or_update_approach", send)
-    monkeypatch.setattr(v35._shared_poller, "poll", poll, raising=False)
-    region = v35.SharedPollRegion("area", [first, second], LAT, LON, 100)
-    try:
-        await v35._process_shared_region(region, cycle_number=0, stagger=False)
-    except NameError:
-        pass  # v36 logs this as v4_shared_region_failed and goes on to the next area
+    cycle([first, second], _reported())
+    await v36._monitor_cycle_v36()
+    await asyncio.sleep(0.05)
     assert sent == [2]
 
 
+async def test_alerts_7_a_user_whose_matching_breaks_down_does_not_stop_the_others(cycle, monkeypatch):
+    """Whatever goes wrong for one user, even outside the part that looks at one aircraft."""
+    reached = []
+
+    async def match(user, *_a):
+        if user["user_id"] == 1:
+            raise RuntimeError("broken profile")
+        reached.append(user["user_id"])
+        return 0
+
+    monkeypatch.setattr(monitor, "_match_user_aircraft", match)
+    broken, nowhere, delayed = _monitor_user(3), _monitor_user(5), _monitor_user(6)
+    broken["preferences"]["filter_rules"] = {"profile": {"radius_km": "wide"}}
+    nowhere["location"]["latitude"] = None
+    delayed["admin_control"] = {"delay_seconds": "soon"}
+    cycle([_monitor_user(1), _monitor_user(2), broken, nowhere, delayed, _monitor_user(4)])
+    v36.sky.take([_reported()], time.time(), build_user_spatial_index([_monitor_user(2)]))
+    await v36._monitor_cycle_v36()
+    assert {2, 4, 6} <= set(reached)
+
+
 async def test_alerts_8_slow_delivery_to_one_user_does_not_hold_up_the_others(matcher, cycle, monkeypatch):
-    cycle([_monitor_user(1), _monitor_user(2)])
     release = asyncio.Event()
     reached_second = asyncio.Event()
 
@@ -392,11 +426,8 @@ async def test_alerts_8_slow_delivery_to_one_user_does_not_hold_up_the_others(ma
             reached_second.set()
         return 77
 
-    async def poll(*_a, **_k):
-        return _cached_poll([_plane()])
-
     monkeypatch.setattr(monitor, "send_or_update_approach", send)
-    monkeypatch.setattr(v35._shared_poller, "poll", poll, raising=False)
+    cycle([_monitor_user(1), _monitor_user(2)], _reported())
     task = asyncio.create_task(v36._monitor_cycle_v36())
     try:
         await asyncio.wait_for(reached_second.wait(), 1.0)
@@ -409,54 +440,76 @@ async def test_alerts_8_slow_delivery_to_one_user_does_not_hold_up_the_others(ma
     assert served, "user 2 only got the alert after the delivery to user 1 had ended"
 
 
-async def test_alerts_9_slow_area_does_not_hold_up_the_other_areas(matcher, cycle, monkeypatch):
-    cycle([_monitor_user(1), _monitor_user(2, lat=-33.9, lon=151.2)])
-    release = asyncio.Event()
-    polled: list[int] = []
-    other_done = asyncio.Event()
+async def test_alerts_8_whoever_hangs_is_left_behind_and_not_started_twice(cycle, monkeypatch):
+    started, release = [], asyncio.Event()
 
-    async def poll(region, **_k):
-        uid = region.users[0]["user_id"]
-        polled.append(uid)
-        if len(polled) == 1:
-            await release.wait()  # this area's flight-data source does not answer
-        else:
-            other_done.set()
-        return _cached_poll([])
+    async def match(user, *_a):
+        started.append(user["user_id"])
+        if user["user_id"] <= 20:
+            await release.wait()
+        return 0
 
-    monkeypatch.setattr(v35._shared_poller, "poll", poll, raising=False)
-    task = asyncio.create_task(v36._monitor_cycle_v36())
-    try:
-        await asyncio.wait_for(other_done.wait(), 1.0)
-        served = True
-    except asyncio.TimeoutError:
-        served = False
+    monkeypatch.setattr(monitor, "_match_user_aircraft", match)
+    users = [_monitor_user(n) for n in range(1, 31)]
+    began = time.monotonic()
+    for round_ in range(3):
+        cycle(users, _reported(icao=f"4ca8e{round_}"))
+        monkeypatch.setattr(v36, "_last_user_processed_mono", {})
+        await v36._monitor_cycle_v36()
+    assert time.monotonic() - began < 3 * 1.5, "people whose matching hangs hold up every round"
     release.set()
-    await task
-    assert sorted(polled) == [1, 2]
-    assert served, "the second area was not even polled until the first one had finished"
+    await asyncio.sleep(0.01)
+    assert started.count(1) == 1, "a second match of the same user ran beside the first one"
+    assert started.count(25) == 3
+
+
+def test_alerts_9_slow_area_does_not_hold_up_the_other_areas(monkeypatch):
+    """One of two areas gets no answer for a long time. The round does not wait for it, and neither does the other area."""
+
+    async def scenario():
+        async def source(request):
+            if "/lat/-" not in str(request.url):
+                await asyncio.sleep(1000.0)
+            return httpx.Response(200, json={"now": time.time(), "ac": []})
+
+        manager = providers.ProviderManager()
+        monkeypatch.setattr(providers, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(source)))
+        monkeypatch.setattr(monitor, "_provider_manager", manager)
+        monkeypatch.setattr(lookout_module, "remember_passes", lambda *_a: asyncio.sleep(0))
+        lookout = v36.Lookout(v36.Sky())
+        lookout.watch([_monitor_user(1), _monitor_user(2, lat=-33.9, lon=151.2)])
+        lookout.ensure_running()
+        await asyncio.sleep(3.0)
+        return {round(state.area.latitude): state.looked_at is not None for state in lookout.watched.values()}
+
+    assert run_virtually(scenario()) == {52: False, -34: True}
 
 
 # ── late or missing alerts ───────────────────────────────────────────────────
 
 
-async def test_alerts_10_hot_area_is_refreshed_every_cycle_despite_jitter(monkeypatch):
-    clock = {"now": 5000.0}
-    monkeypatch.setattr(v35, "time", SimpleNamespace(monotonic=lambda: clock["now"], time=lambda: clock["now"]))
-    poller = v35.SharedRegionPoller()
+def test_alerts_10_hot_area_is_refreshed_every_cycle_despite_jitter(monkeypatch):
+    async def scenario():
+        async def source(_request):
+            await asyncio.sleep(0.2)
+            row = {"hex": "4ca8e1", "flight": "RYR12AB", "lat": LAT + 0.2, "lon": LON, "seen_pos": 0.5, "gs": 250, "track": 180, "alt_baro": 9000, "t": "B738"}
+            return httpx.Response(200, json={"now": time.time(), "ac": [row]})
 
-    async def query(_region, name):
-        return [_plane()], {name: [_plane()]}
+        monkeypatch.setattr(providers, "_http_client", httpx.AsyncClient(transport=httpx.MockTransport(source)))
+        monkeypatch.setattr(monitor, "_provider_manager", providers.ProviderManager())
+        monkeypatch.setattr(lookout_module, "remember_passes", lambda *_a: asyncio.sleep(0))
+        lookout = v36.Lookout(v36.Sky())
+        lookout.watch([_monitor_user(1)])
+        lookout.set_need(next(iter(lookout.watched)), close=True, aircraft=5)
+        lookout.ensure_running()
+        fresh = []
+        for cycle_number in range(12):  # rounds start every 5 s, a few milliseconds earlier or later each time
+            await asyncio.sleep(5.0 + (0.02 if cycle_number % 2 == 0 else -0.02))
+            fresh.append(len(lookout.since_last_round()[0]))
+        return fresh
 
-    monkeypatch.setattr(poller, "_query_one", query)
-    monkeypatch.setattr(monitor, "_provider_manager", SimpleNamespace(opensky=SimpleNamespace(can_request_now=lambda: False)))
-    region = v35.SharedPollRegion("area", [_monitor_user(1)], LAT, LON, 100)
-    fresh = []
-    for cycle_number in range(6):
-        # Cycles start every 5 s; the poll itself starts a few milliseconds earlier or later in each.
-        clock["now"] = 5000.0 + 5.0 * cycle_number + (0.02 if cycle_number % 2 == 0 else 0.01)
-        fresh.append((await poller.poll(region, cycle_number=cycle_number, stagger_new_regions=False)).fresh)
-    assert fresh == [True] * 6, f"positions were only refreshed in cycles {[i for i, f in enumerate(fresh) if f]}"
+    fresh = run_virtually(scenario())
+    assert fresh == [1] * 12, f"positions were only refreshed in rounds {[i for i, f in enumerate(fresh) if f]}"
 
 
 async def test_alerts_11_aircraft_that_comes_back_after_a_cancelled_alert_is_announced(tmp_path, matcher, monkeypatch):
@@ -486,6 +539,7 @@ async def test_alerts_11_aircraft_that_comes_back_after_a_cancelled_alert_is_ann
         "last_observation_at": time.time() - 1500, "updated_at": datetime.now(timezone.utc) - timedelta(minutes=25),
     }
     await monitor._match_user_aircraft(user, [_plane()], {})
+    await monitor.alert_delivery.idle()
     assert matcher.docs[(uid, "4ca8e1")]["active"] is True, "the worker believes the user was alerted"
     assert len(pushes) == 1, "nothing was sent for an aircraft inside the radius"
 

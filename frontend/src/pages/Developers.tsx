@@ -5,15 +5,16 @@ import { copyToClipboard } from "@/lib/api";
 import { feet } from "@/lib/format";
 import { Brand, Button, Input, PlaneGlyph, Segmented } from "@/ui/kit";
 import { HourChart } from "@/ui/HourChart";
+import { Sources } from "@/ui/Sources";
 
 interface Param { k: string; label: string; def: string; hint?: string; path?: boolean }
 interface Endpoint { id: string; path: string; title: string; text: string; params: Param[] }
 const LAT: Param = { k: "lat", label: "Latitude", def: "0", hint: "-90 to 90" }, LON: Param = { k: "lon", label: "Longitude", def: "0", hint: "-180 to 180" };
 const ENDPOINTS: Endpoint[] = [
-  { id: "overhead", path: "/api/v1/overhead", title: "Overhead now", text: "Aircraft around a point, nearest first. It reads the positions this server already has, so remote places can come back empty.", params: [LAT, LON, { k: "radius_km", label: "Radius, km", def: "50", hint: "1 to 150" }] },
+  { id: "overhead", path: "/api/v1/overhead", title: "Overhead now", text: "Aircraft around a point, nearest first, for any place on earth. When the server is busy with alerts it answers 503 and says when to come back.", params: [LAT, LON, { k: "radius_km", label: "Radius, km", def: "50", hint: "1 to 150" }] },
   { id: "next60", path: "/api/v1/next60", title: "The next hour", text: "Aircraft expected to pass a point within 60 minutes, each with a time, a closest distance and a confidence.", params: [LAT, LON, { k: "radius_km", label: "Radius, km", def: "20", hint: "2 to 100" }] },
-  { id: "visibility", path: "/api/v1/visibility", title: "Can you see it?", text: "Sun height, darkness and cloud cover at a point, with a plain verdict for spotting.", params: [LAT, LON] },
-  { id: "aircraft", path: "/api/v1/aircraft/{icao_hex}", title: "One airframe", text: "Type, operator, build year and the last recorded pass for a 24-bit ICAO address.", params: [{ k: "icao_hex", label: "ICAO hex", def: "4BA92F", hint: "Six hex characters", path: true }] },
+  { id: "visibility", path: "/api/v1/visibility", title: "Can you see it?", text: "Sun height and darkness at a point, with a plain verdict for spotting.", params: [LAT, LON] },
+  { id: "aircraft", path: "/api/v1/aircraft/{icao_hex}", title: "One airframe", text: "Registration, type, operator and build year for a 24-bit ICAO address.", params: [{ k: "icao_hex", label: "ICAO hex", def: "4BA92F", hint: "Six hex characters", path: true }] },
   { id: "routes", path: "/api/v1/routes/{callsign}", title: "Where it is going", text: "The route a callsign is known to fly, when the route history has it.", params: [{ k: "callsign", label: "Callsign", def: "THY1", path: true }] },
   { id: "stats", path: "/api/v1/stats", title: "Totals", text: "Passes, aircraft and rare sightings recorded across public stations.", params: [] },
   { id: "limits", path: "/api/v1/limits", title: "Your quota", text: "What your address has left this minute and today.", params: [] },
@@ -33,7 +34,7 @@ function Picture({ id, body, params }: { id: string; body: unknown; params: Reco
   if (id === "next60" && b.rows) return <HourChart radius={Number(b.radius_km) || 20} items={b.rows.map((r, i) => ({ key: `${r.callsign}-${i}`, callsign: r.callsign, type: r.aircraft_type, at: Date.parse(r.predicted_cpa_at), closest: r.closest_km, confidence: r.confidence }))} />;
   if (id === "overhead" && b.aircraft) {
     const R = Number(b.radius_km) || 50;
-    return <figure className="slice"><div className="slice-in">{b.aircraft.map((a) => <span key={a.icao_hex} className="slice-p" style={{ left: `${(a.distance_km / R) * 100}%`, bottom: `${Math.min(1, (a.altitude_ft ?? 0) / 45000) * 100}%` }} title={`${a.callsign} ${a.aircraft_type}, ${a.distance_km} km, ${feet(a.altitude_ft)}`}><PlaneGlyph type={a.aircraft_type} category={a.category} size={26} heading={90} /></span>)}{!b.aircraft.length ? <p>No positions held for this area at the moment.</p> : null}</div><figcaption><span>You</span><span>Distance to {R} km, height to 45,000 ft</span></figcaption></figure>;
+    return <figure className="slice"><div className="slice-in">{b.aircraft.map((a) => <span key={a.icao_hex} className="slice-p" style={{ left: `${(a.distance_km / R) * 100}%`, bottom: `${Math.min(1, (a.altitude_ft ?? 0) / 45000) * 100}%` }} title={`${a.callsign} ${a.aircraft_type}, ${a.distance_km} km, ${feet(a.altitude_ft)}`}><PlaneGlyph type={a.aircraft_type} category={a.category} size={26} heading={90} /></span>)}{!b.aircraft.length ? <p>Nothing is flying in this area right now, as far as receivers can see.</p> : null}</div><figcaption><span>You</span><span>Distance to {R} km, height to 45,000 ft</span></figcaption></figure>;
   }
   if (id === "visibility") {
     const e = Number(b.solar_elevation_deg), a = ((90 - Math.max(-30, Math.min(80, e))) * Math.PI) / 180;
@@ -88,7 +89,8 @@ export function Developers() {
             <div className="dev-code"><div className="dev-code-h"><Segmented label="Language" value={lang} onChange={setLang} options={[{ id: "curl", label: "curl" }, { id: "js", label: "JavaScript" }, { id: "python", label: "Python" }]} /><Button size="sm" onClick={async () => { setCopied(await copyToClipboard(code)); setTimeout(() => setCopied(false), 1600); }}>{copied ? <Check aria-hidden /> : <Copy aria-hidden />}{copied ? "Copied" : "Copy"}</Button></div><pre tabIndex={0}><code>{code}</code></pre></div>
           </section>
         </div>
-        <section className="dev-rules"><h2>House rules</h2><dl><div><dt>Limits</dt><dd>120 requests a minute and 5,000 a day for each address. Every answer carries <code>X-RateLimit-Remaining-Minute</code> and <code>X-RateLimit-Remaining-Day</code>.</dd></div><div><dt>Over the limit</dt><dd>You get a 429 with <code>Retry-After</code> in seconds. Wait that long and carry on.</dd></div><div><dt>Units</dt><dd>Kilometres, feet, knots and UTC timestamps, named in the field.</dd></div><div><dt>Care</dt><dd>Predictions are estimates for spotting. Do not use them to fly, steer or stay safe.</dd></div></dl></section>
+        <section className="dev-rules"><h2>House rules</h2><dl><div><dt>Limits</dt><dd>120 requests a minute and 5,000 a day for each address. Ask <code>/api/v1/limits</code> what you have left.</dd></div><div><dt>Not now</dt><dd>Over the limit you get a 429, and a 503 when the server is busy. Both carry <code>Retry-After</code> in seconds. Wait that long and carry on.</dd></div><div><dt>Units</dt><dd>Kilometres, feet, knots and UTC timestamps, named in the field.</dd></div><div><dt>Care</dt><dd>Predictions are estimates for spotting. Do not use them to fly, steer or stay safe.</dd></div></dl></section>
+        <Sources />
       </main>
     </div>
   );

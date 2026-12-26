@@ -18,6 +18,7 @@ Solves the real-world flight trajectory prediction mystery by combining:
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import math
 from statistics import median
@@ -40,9 +41,11 @@ from .geo_math import (
     wind_regime_bucket,
 )
 from .index_store import RouteIndexStore
+from .landing import landing_place
 from .leg_segmenter import normalize_callsign
 from .models import (
     BranchClusterSummary,
+    EarlierPass,
     FlightLeg,
     LastTurnPoint,
     LiveSampleInput,
@@ -70,13 +73,14 @@ _CONFIDENT_HIT_PROB = 0.90
 _CONFIDENT_MISS_PROB = 0.90
 _MIN_CREDIBLE_BRANCH_SHARE = 0.08
 _BRANCH_CLUSTER_DIST_KM = 6.5
-
+_MIN_FLIGHTS_TO_HOLD_BACK = 3  # fewer than this are an anecdote, and an alert is not held back for one
+_TIERS = (("7d", 7), ("30d", 30), ("365d", 365))
+_SOON_S, _LATE_S = 360.0, 3780.0  # the stretch of the clock that /next60 asks about
+_READ_AHEAD_S = 900.0
+_USUAL_DAYS = 14  # on recorded days this names five times as many of the real flights as 30 days, and more of them come
+_PLACES_IN_MEMORY = 300
 
 CADENCE_MIN_DAY_SHARE = 0.5  # a flight seen on fewer than half of the recorded days is not a schedule
-
-
-def _utc_day(ts: float) -> int:
-    return int(float(ts) // 86400)
 
 
 def is_active_current_flight_leg(
@@ -114,6 +118,25 @@ def _segment_heading(points: Sequence[TracePoint], idx: int) -> float | None:
     if idx > 0:
         return bearing_deg(points[idx - 1].latitude, points[idx - 1].longitude, p.latitude, p.longitude)
     return None
+
+
+def _outcome_unknown(points: Sequence[TracePoint], closest_km: float, query: RouteOracleQuery) -> bool:
+    """The flight was lost in the air while it was still coming closer, so nobody knows whether it came over."""
+    last = points[-1]
+    if haversine_km(query.user_lat, query.user_lon, last.latitude, last.longitude) >= closest_km + 0.5:
+        return False
+    before = next((p for p in reversed(points[:-1]) if haversine_km(p.latitude, p.longitude, last.latitude, last.longitude) >= 0.5), None)
+    climb_fpm = last.vertical_rate_fpm
+    landed = landing_place(
+        last.latitude, last.longitude, None if last.altitude_ft is None else last.altitude_ft * 0.3048,
+        bearing_deg(before.latitude, before.longitude, last.latitude, last.longitude) if before is not None else last.track_deg,
+        None if climb_fpm is None else climb_fpm * 0.00508, on_ground=last.on_ground,
+    )
+    if landed is None:
+        return True
+    # The last bit from there to the runway was not recorded. It may have led past the user.
+    km, _ = point_to_segment_distance_km(query.user_lat, query.user_lon, last.latitude, last.longitude, *landed)
+    return km <= query.alert_radius_km
 
 
 def _recency_weight(age_days: float) -> float:
@@ -163,7 +186,10 @@ def _align_prefix_to_leg(
     best_dist_km = math.inf
     best_hdg_err = 0.0
 
+    far_lat = _MAX_ANCHOR_DIST_KM / 110.0
     for i, pt in enumerate(pts):
+        if abs(pt.latitude - query.latitude) > far_lat:
+            continue
         if pt.on_ground and (query.altitude_ft is not None and query.altitude_ft > 1500.0):
             continue
         d_km = haversine_km(query.latitude, query.longitude, pt.latitude, pt.longitude)
@@ -284,6 +310,8 @@ def _align_prefix_to_leg(
         cum_dist_km += seg_len
 
     hits_radius = best_cpa_km <= query.alert_radius_km
+    if not hits_radius and len(trimmed_future) == len(future_pts) and _outcome_unknown(future_pts, best_cpa_km, query):
+        return None
 
     # Curved-path ETA scaled by live groundspeed (blending historical elapsed time when speeds match)
     curved_eta_cpa_s: float | None = None
@@ -532,79 +560,47 @@ class RouteOracleEngine:
         self.store = store
         self._airport_lookup = airport_lookup
         self.oracle_source = oracle_source
+        self._passes: dict[tuple[float, float, float], tuple[float, float, list[EarlierPass], int]] = {}
 
-    def _query_window_legs(
-        self,
-        *,
-        callsign: str,
-        origin_icao: str,
-        dest_icao: str,
-        now_utc: float,
-        window_days: int,
-        near_bbox: tuple[float, float, float, float],
-        mode: str,
-    ) -> list[FlightLeg]:
-        ref_dt = datetime.fromtimestamp(float(now_utc), tz=timezone.utc)
-        # Include today_utc in date query because timezone offsets may place a completed
-        # prior flight on today's UTC date; active_current_flight_leg filters the active trip!
-        end_iso = ref_dt.date().isoformat()
-        start_iso = (ref_dt.date() - timedelta(days=int(window_days))).isoformat()
-        if mode == "callsign":
-            return self.store.query_callsign_legs(
-                callsign,
-                start_date_iso=start_iso,
-                end_date_iso=end_iso,
-                near_bbox=near_bbox,
-                limit=90,
-            )
-        return self.store.query_od_corridor_legs(
-            origin_icao,
-            dest_icao,
-            start_date_iso=start_iso,
-            end_date_iso=end_iso,
-            exclude_callsign=callsign,
-            near_bbox=near_bbox,
-            limit=70,
-        )
-
-    def _evaluate_tier(
-        self,
-        legs: Sequence[FlightLeg],
-        query: RouteOracleQuery,
-        *,
-        tier: str,
-        source_mode: str,
-        active_season: str,
-        active_wind: str,
-        live_local_hour: float,
-    ) -> tuple[list[MatchedLegEvaluation], int]:
-        matched: list[MatchedLegEvaluation] = []
-        excluded_active = 0
-        seen_ids: set[str] = set()
-        for leg in legs:
-            if leg.leg_id in seen_ids:
-                continue
-            seen_ids.add(leg.leg_id)
-            if is_active_current_flight_leg(
-                leg,
-                now_utc=query.now_utc,
-                live_icao24=query.icao24,
-                live_callsign=normalize_callsign(query.callsign),
-            ):
-                excluded_active += 1
-                continue
-            ev = _align_prefix_to_leg(
-                leg,
-                query,
-                tier=tier,
-                source_mode=source_mode,
-                active_season=active_season,
-                active_wind=active_wind,
-                live_local_hour=live_local_hour,
-            )
-            if ev is not None:
-                matched.append(ev)
-        return (matched, excluded_active)
+    def _tiers(
+        self, query: RouteOracleQuery, *, callsign: str, mode: str, active_season: str, active_wind: str, live_local_hour: float
+    ) -> Iterable[tuple[str, list[MatchedLegEvaluation], int]]:
+        """Comparable flights of the last 7, 30 and 365 days, each step with everything found so far. No day is read twice."""
+        near_bbox = bbox_for_radius(query.latitude, query.longitude, 28.0)
+        # Today is included: a completed earlier flight may lie on today's UTC date. The trip under way is left out below.
+        today = datetime.fromtimestamp(float(query.now_utc), tz=timezone.utc).date()
+        limit = 90 if mode == "callsign" else 70
+        legs: list[FlightLeg] = []
+        judged: dict[str, MatchedLegEvaluation | None] = {}
+        active: set[str] = set()
+        newest = 0
+        for tier, days in _TIERS:
+            span = {
+                "start_date_iso": (today - timedelta(days=days)).isoformat(),
+                "end_date_iso": (today - timedelta(days=newest)).isoformat(),
+                "near_bbox": near_bbox,
+                "limit": limit - len(legs),
+            }
+            if len(legs) >= limit:
+                more = []
+            elif mode == "callsign":
+                more = self.store.query_callsign_legs(callsign, **span)
+            else:
+                more = self.store.query_od_corridor_legs(query.origin_icao, query.dest_icao, exclude_callsign=callsign, **span)
+            newest = days + 1
+            if more:
+                legs = self.store.whole_flights([*legs, *more])
+            for leg in legs:
+                if leg.leg_id in judged or leg.leg_id in active:
+                    continue
+                if is_active_current_flight_leg(leg, now_utc=query.now_utc, live_icao24=query.icao24, live_callsign=normalize_callsign(query.callsign)):
+                    active.add(leg.leg_id)
+                    continue
+                judged[leg.leg_id] = _align_prefix_to_leg(
+                    leg, query, tier=tier, source_mode=mode, active_season=active_season, active_wind=active_wind,
+                    live_local_hour=live_local_hour,
+                )
+            yield tier, [ev for leg in legs if (ev := judged.get(leg.leg_id)) is not None], len(active)
 
     @staticmethod
     def _tier_is_sufficient(matches: Sequence[MatchedLegEvaluation], *, tier: str) -> bool:
@@ -644,9 +640,6 @@ class RouteOracleEngine:
             airport_lookup=self._airport_lookup,
         )
 
-        # Bounding box around live aircraft to prune SQLite reads quickly
-        near_bbox = bbox_for_radius(query.latitude, query.longitude, 28.0)
-
         if not cs and not (query.origin_icao and query.dest_icao):
             return self._fallback_decision(
                 query,
@@ -665,26 +658,9 @@ class RouteOracleEngine:
         # ------------------------------------------------------------------
         # Stage 1: Exact Callsign Waterfall (7d -> 30d -> rolling 365d)
         # ------------------------------------------------------------------
+        conditions = {"active_season": active_season, "active_wind": active_wind, "live_local_hour": live_local_hr}
         if cs:
-            for tier_label, days in (("7d", 7), ("30d", 30), ("365d", 365)):
-                raw_legs = self._query_window_legs(
-                    callsign=cs,
-                    origin_icao=query.origin_icao,
-                    dest_icao=query.dest_icao,
-                    now_utc=query.now_utc,
-                    window_days=days,
-                    near_bbox=near_bbox,
-                    mode="callsign",
-                )
-                matches, excl = self._evaluate_tier(
-                    raw_legs,
-                    query,
-                    tier=tier_label,
-                    source_mode="callsign",
-                    active_season=active_season,
-                    active_wind=active_wind,
-                    live_local_hour=live_local_hr,
-                )
+            for tier_label, matches, excl in self._tiers(query, callsign=cs, mode="callsign", **conditions):
                 excluded_total = max(excluded_total, excl)
                 if matches:
                     selected_matches = matches
@@ -699,27 +675,10 @@ class RouteOracleEngine:
         # ------------------------------------------------------------------
         normal_cs_count = sum(1 for m in selected_matches if not m.is_go_around_hit)
         if normal_cs_count < 2 and query.origin_icao and query.dest_icao:
-            for tier_label, days in (("7d", 7), ("30d", 30), ("365d", 365)):
-                od_legs = self._query_window_legs(
-                    callsign=cs,
-                    origin_icao=query.origin_icao,
-                    dest_icao=query.dest_icao,
-                    now_utc=query.now_utc,
-                    window_days=days,
-                    near_bbox=near_bbox,
-                    mode="od_corridor",
-                )
-                od_matches, excl = self._evaluate_tier(
-                    od_legs,
-                    query,
-                    tier=tier_label,
-                    source_mode="od_corridor",
-                    active_season=active_season,
-                    active_wind=active_wind,
-                    live_local_hour=live_local_hr,
-                )
+            of_this_flight = list(selected_matches)
+            for tier_label, od_matches, excl in self._tiers(query, callsign=cs, mode="od_corridor", **conditions):
                 excluded_total = max(excluded_total, excl)
-                combined = list(selected_matches) + od_matches
+                combined = of_this_flight + od_matches
                 if od_matches:
                     selected_matches = combined
                     tier_used = tier_label
@@ -753,7 +712,7 @@ class RouteOracleEngine:
         closest = min(selected_matches, key=lambda m: m.prefix_median_error_km)
 
         # Special case: ONLY go-around historical hits exist and live plane is NOT going around
-        if not normal_matches and go_around_matches and not live_go_around:
+        if not normal_matches and len(go_around_matches) >= _MIN_FLIGHTS_TO_HOLD_BACK and not live_go_around:
             return RouteOracleDecision(
                 action="SUPPRESS_TURN_EXPECTED",
                 callsign=cs,
@@ -960,6 +919,19 @@ class RouteOracleEngine:
                 latency_ms=round((time.perf_counter() - started) * 1000.0, 2),
             )
 
+        if len(normal_matches) < _MIN_FLIGHTS_TO_HOLD_BACK:
+            return replace(
+                self._fallback_decision(
+                    query, callsign=cs, reason_code="ORACLE_TOO_FEW_FLIGHTS",
+                    explanation=f"Only {len(normal_matches)} comparable flight(s) recorded, too few to hold back an alert; relying on live ETA.",
+                    live_go_around=live_go_around, excluded_active_legs=excluded_total, started=started,
+                ),
+                tier_used=tier_used, match_mode=match_mode, matched_leg_count=len(selected_matches),
+                weighted_hit_probability=round(p_hit, 4), weighted_miss_probability=round(p_miss, 4),
+                isolated_go_around_count=isolated_ga_count, closest_match_date=closest.utc_date,
+                closest_match_error_km=closest.prefix_median_error_km, branches=branches,
+            )
+
         # Case D: Overwhelming MISS consensus (>=90% normal branches turn away before user)
         if p_miss >= _CONFIDENT_MISS_PROB:
             ga_note = f" ({isolated_ga_count} isolated go-around(s) ignored)" if isolated_ga_count else ""
@@ -1118,7 +1090,8 @@ class RouteOracleEngine:
             if dec.branches:
                 dom_dest = dec.branches[0].dominant_dest_icao or ac.dest_icao
 
-            suppressed_by_turn = bool(dec.action == "SUPPRESS_TURN_EXPECTED" or p_hit <= 0.15)
+            too_few = dec.action == "FALLBACK_LIVE_ETA"
+            suppressed_by_turn = bool(dec.action == "SUPPRESS_TURN_EXPECTED" or (p_hit <= 0.15 and not too_few))
             will_cross = bool(
                 not suppressed_by_turn
                 and p_hit >= 0.45
@@ -1212,6 +1185,22 @@ class RouteOracleEngine:
                 out[callsign] = found
         return out
 
+    def _passes_at_this_hour(
+        self, lat: float, lon: float, radius_km: float, from_ts: float, to_ts: float
+    ) -> tuple[list[EarlierPass], int]:
+        """Read a little more than asked for, so that the next minutes of the same place are answered from memory."""
+        place = round(lat, 4), round(lon, 4), round(radius_km, 1)
+        known = self._passes.get(place)
+        if known is None or not known[0] <= from_ts or not to_ts <= known[1]:
+            known = (from_ts, to_ts + _READ_AHEAD_S, *self.store.passes_at_this_hour(
+                lat, lon, radius_km, from_ts=from_ts, to_ts=to_ts + _READ_AHEAD_S, days=_USUAL_DAYS
+            ))
+            self._passes.pop(place, None)
+            self._passes[place] = known
+            while len(self._passes) > _PLACES_IN_MEMORY:
+                self._passes.pop(next(iter(self._passes)), None)
+        return known[2], known[3]
+
     def _discover_next60_cadence(
         self,
         *,
@@ -1222,69 +1211,23 @@ class RouteOracleEngine:
         active_wind: str,
     ) -> list[Next60CorridorCadence]:
         """Discover recurring flights historically crossing `(user_lat, user_lon)` within the next 60 min."""
-        ref_dt = datetime.fromtimestamp(float(now_utc), tz=timezone.utc)
-        end_iso = ref_dt.date().isoformat()
-        start_iso = (ref_dt.date() - timedelta(days=30)).isoformat()
-        legs = self.store.query_spatial_legs(
-            user_lat,
-            user_lon,
-            alert_radius_km + 3.0,
-            start_date_iso=start_iso,
-            end_date_iso=end_iso,
-            limit_per_day=180,
-            max_total=900,
-        )
-        if not legs:
-            return []
-
+        from_ts, to_ts = now_utc + _SOON_S, now_utc + _LATE_S
+        passes, days_recorded = self._passes_at_this_hour(user_lat, user_lon, alert_radius_km, from_ts, to_ts)
         active_season = iata_season_for_ts(now_utc)
-        live_local_hr = local_operational_hour(now_utc, user_lon)
         grouped: dict[str, list[tuple[float, float, float, str, str]]] = defaultdict(list)
-        days_recorded = {_utc_day(leg.start_ts) for leg in legs}
-        days_passed: dict[str, set[int]] = defaultdict(set)
-
-        for leg in legs:
-            if leg.has_go_around:
+        for p in passes:
+            if not from_ts <= p.at + p.days_ago * 86400.0 <= to_ts:
                 continue
-            if is_active_current_flight_leg(leg, now_utc=now_utc, live_callsign=leg.callsign):
-                continue
-            pts = leg.points
-            if len(pts) < 2:
-                continue
-            best_d = math.inf
-            best_ts = leg.start_ts
-            for k in range(len(pts) - 1):
-                d_km, frac = point_to_segment_distance_km(
-                    user_lat,
-                    user_lon,
-                    pts[k].latitude,
-                    pts[k].longitude,
-                    pts[k + 1].latitude,
-                    pts[k + 1].longitude,
-                )
-                if d_km < best_d:
-                    best_d = d_km
-                    best_ts = pts[k].timestamp + frac * max(0.0, pts[k + 1].timestamp - pts[k].timestamp)
-            if best_d > alert_radius_km:
-                continue
-
-            hist_hr = local_operational_hour(best_ts, user_lon)
-            # Forward delta into the next 60 minutes [0.10h .. 1.05h]
-            fwd_hr = (hist_hr - live_local_hr) % 24.0
-            if not (0.10 <= fwd_hr <= 1.05):
-                continue
-            age_d = max(0.0, (now_utc - best_ts) / 86400.0)
-            w = _recency_weight(age_d)
-            if leg.iata_season == active_season:
+            w = _recency_weight(max(0.0, (now_utc - p.at) / 86400.0))
+            if p.iata_season == active_season:
                 w *= 1.15
-            if active_wind != "CALM" and leg.wind_regime == active_wind:
+            if active_wind != "CALM" and p.wind_regime == active_wind:
                 w *= 1.20
-            grouped[leg.callsign].append((fwd_hr * 3600.0, best_d, w, leg.origin_icao, leg.dest_icao))
-            days_passed[leg.callsign].add(_utc_day(best_ts))
+            grouped[p.callsign].append((p.at + p.days_ago * 86400.0 - now_utc, p.km, w, p.origin_icao, p.dest_icao))
 
         out: list[Next60CorridorCadence] = []
         for cs, rows in grouped.items():
-            if len(rows) < 2 or len(days_passed[cs]) < CADENCE_MIN_DAY_SHARE * len(days_recorded):
+            if len(rows) < 2 or len(rows) < CADENCE_MIN_DAY_SHARE * days_recorded:
                 continue
             total_w = sum(r[2] for r in rows)
             if total_w < 0.75:
@@ -1310,4 +1253,4 @@ class RouteOracleEngine:
                 )
             )
         out.sort(key=lambda c: c.expected_eta_s)
-        return out[:20]
+        return out[:60]

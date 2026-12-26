@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 import os
 from typing import Any
 
@@ -378,24 +379,30 @@ def test_zero_port_forwarding_node_pairing_ws_relay_and_leaderboard(phase2_env):
 
         # Public Leaderboard shows LTFM-North online with zero email or LAN IP leak!
         lb = owner.get("/api/v7/leaderboard").json()
-        assert lb["summary"]["total_hosters"] == 1
-        assert lb["summary"]["online_nodes"] == 1
+        assert lb["summary"]["total_hosters"] == 2  # with this server itself
+        assert lb["summary"]["online_nodes"] == 2
         assert lb["summary"]["total_rare_passes"] == 2
         assert lb["leaders"][0]["display_handle"] == "LTFM-North"
         assert lb["leaders"][0]["is_online"] is True
         assert "owner@xtenrore.com" not in json.dumps(lb)
         assert "192.168.1.50" not in json.dumps(lb)
 
-    # After WS disconnects, node automatically flips offline
-    nodes_after = owner.get("/api/v7/nodes").json()["nodes"]
+    # After WS disconnects, node automatically flips offline (the server notices a moment later)
+    for _ in range(40):
+        nodes_after = owner.get("/api/v7/nodes").json()["nodes"]
+        if not nodes_after[0]["is_online"]:
+            break
+        time.sleep(0.05)
     assert nodes_after[0]["is_online"] == 0
 
     # Opt-out hides station from public leaderboard immediately
     opt_out = owner.patch(f"/api/v7/nodes/{node_id}", json={"public_opt_in": False}, headers=_csrf_headers(owner))
     assert opt_out.status_code == 200
     lb_hidden = owner.get("/api/v7/leaderboard").json()
-    assert lb_hidden["summary"]["total_hosters"] == 0
-    assert lb_hidden["leaders"] == []
+    assert lb_hidden["summary"]["total_hosters"] == 1
+    assert [row["node_id"] for row in lb_hidden["leaders"]] == ["main-server"]
+    # Nothing that could be matched with public flight tracks.
+    assert all(set(row) == {"aircraft_type", "rarity_score", "spotted_on"} and len(row["spotted_on"]) == 10 for row in lb_hidden["recent_flights"])
 
     # Unpair deletes node cleanly
     unpair = owner.delete(f"/api/v7/nodes/{node_id}", headers=_csrf_headers(owner))

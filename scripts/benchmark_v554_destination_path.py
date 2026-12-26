@@ -104,7 +104,7 @@ async def main() -> None:
             notification_sent=False,
         )
         nonblocking_ms = (time.perf_counter() - started) * 1000.0
-        assert result.suppress_alert
+        assert not result.suppress_alert, "the first look only starts the look-up, it holds nothing back"
         assert nonblocking_ms < 50.0, f"slow provider leaked into monitor path: {nonblocking_ms:.3f} ms"
     finally:
         destination_resolver._refresh = original_refresh

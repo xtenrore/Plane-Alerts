@@ -63,7 +63,8 @@ dialog::backdrop { background: rgb(12 16 19 / .55); animation: fade .25s; } @key
 .modal[open] { animation: rise .45s var(--ease); display: flex; flex-direction: column; } @keyframes rise { from { opacity: 0; transform: translateY(26px) scale(.985); } }
 .sheet { width: min(480px, 100vw); height: 100dvh; margin: 0 0 0 auto; } .sheet[open] { animation: slide .5s var(--ease); display: flex; flex-direction: column; } @keyframes slide { from { transform: translateX(100%); } }
 .dlg-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 22px 24px 14px; } .dlg-head h2 { font-size: 24px; } .dlg-head p { color: var(--ink-3); font-size: 14.5px; margin-top: 5px; }
-.dlg-body { padding: 6px 24px 24px; overflow-y: auto; overscroll-behavior: contain; flex: 1; min-height: 0; }
+/* The basis must be auto: Safari up to 18 takes the 0 of a plain `flex: 1` literally here, and only a strip of the text is left. */
+.dlg-body { padding: 6px 24px 24px; overflow-y: auto; overscroll-behavior: contain; flex: 1 1 auto; min-height: 0; }
 @media (max-width: 640px) { .sheet { height: auto; max-height: 92dvh; width: 100vw; margin: auto 0 0; border-radius: 18px 18px 0 0; } .sheet[open] { animation-name: up; } @keyframes up { from { transform: translateY(100%); } } }
 
 .toasts { position: fixed; z-index: 300; inset: auto; left: 50%; bottom: max(24px, env(safe-area-inset-bottom)); translate: -50% 0; display: grid; gap: 8px; justify-items: center; width: min(520px, calc(100vw - 28px)); pointer-events: none; margin: 0; border: 0; padding: 0; background: none; overflow: visible; }
@@ -85,3 +86,5 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 14.5px; } .tbl th
 .ep-plane { width: 30px; height: 30px; display: grid; place-items: center; } .ep-plane svg { width: 30px; height: 30px; fill: #0b0d10; stroke: #fff; stroke-width: 1.4; paint-order: stroke; }
 .ep-near { width: 14px; height: 14px; margin: 8px; border-radius: 50%; background: #e0202f; border: 3px solid #fff; box-shadow: 0 1px 4px rgb(0 0 0 / .4); }
 .ep-facts { margin-top: 16px; } .ep-basis { margin-top: 12px; color: var(--ink-3); font-size: 14.5px; line-height: 1.45; }
+.sources { color: var(--ink-3); font-size: 14px; line-height: 1.6; } .sources a { text-underline-offset: 3px; } .sources a:hover { color: var(--ink); }
+.shell .sources { max-width: 1280px; padding: 0 clamp(18px, 3.6vw, 60px) 120px; } .ld-foot .sources { margin-top: 18px; } .dev .sources { margin-top: 48px; }

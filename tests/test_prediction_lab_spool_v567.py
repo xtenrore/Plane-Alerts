@@ -16,7 +16,7 @@ def _usage(free: int) -> Usage:
 
 
 def test_v567_routine_prediction_is_shed_below_soft_reserve(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(spool.shutil, "disk_usage", lambda _path: _usage(64 * 1024 * 1024))
+    monkeypatch.setattr("shutil.disk_usage", lambda _path: _usage(64 * 1024 * 1024))
     allowed, reason, free = spool.should_write("prediction", root=tmp_path)
     assert allowed is False
     assert reason == "routine_backpressure"
@@ -24,14 +24,14 @@ def test_v567_routine_prediction_is_shed_below_soft_reserve(tmp_path: Path, monk
 
 
 def test_v567_outcome_survives_soft_pressure_above_critical_reserve(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(spool.shutil, "disk_usage", lambda _path: _usage(64 * 1024 * 1024))
+    monkeypatch.setattr("shutil.disk_usage", lambda _path: _usage(64 * 1024 * 1024))
     allowed, reason, _ = spool.should_write("outcome", root=tmp_path)
     assert allowed is True
     assert reason == "accepted"
 
 
 def test_v567_all_optional_evidence_is_shed_below_critical_reserve(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(spool.shutil, "disk_usage", lambda _path: _usage(8 * 1024 * 1024))
+    monkeypatch.setattr("shutil.disk_usage", lambda _path: _usage(8 * 1024 * 1024))
     for kind in ("prediction", "outcome", "shadow_evaluation", "sentinel_poll"):
         allowed, reason, _ = spool.should_write(kind, root=tmp_path)
         assert allowed is False
@@ -47,7 +47,7 @@ def test_v567_compaction_preserves_every_event_before_unlink(tmp_path: Path, mon
         expected.append(event)
         (raw / f"evt-{index}.json").write_text(json.dumps(event, sort_keys=True) + "\n", encoding="utf-8")
     (raw / "already.json.synced").write_text("acknowledged", encoding="utf-8")
-    monkeypatch.setattr(spool.shutil, "disk_usage", lambda _path: _usage(128 * 1024 * 1024))
+    monkeypatch.setattr("shutil.disk_usage", lambda _path: _usage(128 * 1024 * 1024))
 
     result = spool.compact_unsynced_raw(root=tmp_path, force=True)
 

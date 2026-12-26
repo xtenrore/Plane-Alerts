@@ -10,12 +10,12 @@ import asyncio
 import logging
 import math
 import time
-from collections import OrderedDict
-from dataclasses import dataclass
+from collections import OrderedDict, deque
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable
 from urllib.parse import quote
 
-from app.aircraft.providers import get_http_client
+from app.aircraft.providers import LOOKUPS
 from app.config import settings
 from app.intelligence import route_history as route_mod
 from app.intelligence.airport_arrival_v6 import AirportArrivalExplanation, evaluate_airport_arrival_v6
@@ -25,11 +25,16 @@ logger = logging.getLogger(__name__)
 
 _ADSBDB_CALLSIGN = "https://api.adsbdb.com/v0/callsign"
 _LOOKUP_TIMEOUT_S = 2.2
-_NEGATIVE_TTL_S = 30.0
-_CONFLICT_TTL_S = 60.0
-_MAX_CACHE = 4096
-_MAX_INFLIGHT = 24
+_KNOWN_TTL_S = 6 * 3600.0
+_UNKNOWN_TTL_S = 600.0, 6 * 3600.0  # nobody knows this flight: asked again after ten minutes, then twice as long each time
+_FAILED_TTL_S = 30.0, 600.0  # nobody answered
+_MAX_CACHE = 12_000
+_MAX_INFLIGHT = 200
 _MAX_CONCURRENT = 4
+_ADSBDB_A_MINUTE = 300
+# An alert is held back for a look-up only between these two moments after its start, and not for a pass that is close.
+# The first look at a flight only starts the look-up: it cannot send an alert yet.
+_HOLD_FROM_S, _HOLD_UNTIL_S, _HOLD_LEAD_S = 4.0, 12.0, 60.0
 _TERMINAL_CONTEXT_KM = 180.0
 _TERMINAL_ALTITUDE_M = 8500.0
 _LANDING_AREA_KM = 5.0
@@ -46,9 +51,19 @@ class DestinationResolution:
 
 @dataclass(slots=True)
 class CacheEntry:
+    """What is known about one flight number. The routes are kept as the sources gave them; whether one fits is
+    decided anew for every position."""
+
     resolution: DestinationResolution | None
-    state: str
+    state: str  # resolved | unavailable | failed | conflict
     expires_at: float
+    failures: int = 0
+    routes: dict[str, route_mod.FlightRouteInfo] = field(default_factory=dict)
+    confirmed: bool = False
+
+
+class NoAnswer(RuntimeError):
+    """A source did not answer, which is something else than not knowing the flight."""
 
 
 def _same_airport(
@@ -114,7 +129,6 @@ def _usable(
 ) -> bool:
     return bool(
         route
-        and route.plausible
         and route.destination
         and route.destination.latitude is not None
         and route.destination.longitude is not None
@@ -148,13 +162,7 @@ def _airport_from_adsbdb(raw: Any) -> route_mod.AirportInfo | None:
     )
 
 
-def _route_from_adsbdb(
-    callsign: str,
-    payload: Any,
-    *,
-    latitude: float,
-    longitude: float,
-) -> route_mod.FlightRouteInfo | None:
+def _route_from_adsbdb(callsign: str, payload: Any) -> route_mod.FlightRouteInfo | None:
     if not isinstance(payload, dict):
         return None
     response = payload.get("response")
@@ -168,13 +176,9 @@ def _route_from_adsbdb(
     destination = _airport_from_adsbdb(raw.get("destination"))
     if origin is None or destination is None:
         return None
-    plausible = _route_is_position_plausible(
-        origin, destination, float(latitude), float(longitude)
-    )
     return route_mod.FlightRouteInfo(
         callsign=callsign,
         airport_codes=f"{origin.code}-{destination.code}",
-        plausible=plausible,
         origin=origin,
         destination=destination,
     )
@@ -187,81 +191,48 @@ def _terminal_candidate(
     longitude: float,
     altitude_m: float | None,
     vertical_rate_mps: float | None,
-    velocity_mps: float | None,
 ) -> tuple[bool, float]:
+    """Whether the aircraft looks like arriving at this destination, and how far away it is.
+
+    Being close is not enough: an aircraft that stays high up flies past.
+    """
     destination = route.destination
-    if (
-        destination is None
-        or destination.latitude is None
-        or destination.longitude is None
-    ):
+    if destination is None or destination.latitude is None or destination.longitude is None:
         return False, math.inf
-
-    destination_distance = haversine_km(
-        latitude,
-        longitude,
-        destination.latitude,
-        destination.longitude,
-    )
-    if destination_distance > _TERMINAL_CONTEXT_KM:
-        return False, destination_distance
-
+    distance = haversine_km(latitude, longitude, destination.latitude, destination.longitude)
+    if distance > _TERMINAL_CONTEXT_KM:
+        return False, distance
     try:
-        altitude = float(altitude_m) if altitude_m is not None else math.inf
+        low = altitude_m is not None and float(altitude_m) <= _TERMINAL_ALTITUDE_M
+        descending = vertical_rate_mps is not None and float(vertical_rate_mps) <= -0.35
     except (TypeError, ValueError):
-        altitude = math.inf
-    try:
-        vertical_rate = (
-            float(vertical_rate_mps) if vertical_rate_mps is not None else 0.0
-        )
-    except (TypeError, ValueError):
-        vertical_rate = 0.0
-    try:
-        speed = float(velocity_mps) / 1000.0 if velocity_mps is not None else 0.0
-    except (TypeError, ValueError):
-        speed = 0.0
-
-    descending = vertical_rate <= -0.35
-    low = altitude <= _TERMINAL_ALTITUDE_M
-    eta_destination = (
-        destination_distance / speed if speed > 0.04 else math.inf
-    )
-
-    origin_distance = math.inf
+        return False, distance
     origin = route.origin
-    if (
-        origin is not None
-        and origin.latitude is not None
-        and origin.longitude is not None
-    ):
-        origin_distance = haversine_km(
-            latitude, longitude, origin.latitude, origin.longitude
-        )
-
-    arrival_side = (
-        destination_distance + 20.0 < origin_distance
-        or descending
-        or destination_distance <= 55.0
+    from_origin = (
+        haversine_km(latitude, longitude, origin.latitude, origin.longitude)
+        if origin is not None and origin.latitude is not None and origin.longitude is not None
+        else math.inf
     )
-    terminal = (
-        arrival_side
-        and (
-            descending
-            or low
-            or eta_destination <= 22.0 * 60.0
-        )
-    )
-    return terminal, destination_distance
+    arriving = distance + 20.0 < from_origin or descending or distance <= 55.0
+    return arriving and (descending or low), distance
 
 
 class DestinationResolver:
-    """Bounded ADSB.lol + ADSBDB resolver with no monitor-path network awaits."""
+    """Where is a flight going? One question per flight number, shared by everybody and remembered for hours.
+
+    adsbdb.com is asked first: it answers. adsb.lol allows 500 requests a day for everything this server sends, so it is
+    asked about flights adsbdb.com does not know, and for a second opinion before a route holds an alert back.
+    The alert loop never waits for the network, and an old answer counts until the new one is there.
+    """
 
     def __init__(self) -> None:
         self._cache: OrderedDict[str, CacheEntry] = OrderedDict()
         self._inflight: dict[str, asyncio.Task] = {}
+        self._asked_at: dict[str, float] = {}
         self._semaphore: asyncio.Semaphore | None = None
         self._source_cooldown_until: dict[str, float] = {}
+        self._adsbdb_asked: deque[float] = deque()
+        self._confirming: set[asyncio.Task] = set()
 
     def clear(self) -> None:
         for task in self._inflight.values():
@@ -269,7 +240,9 @@ class DestinationResolver:
                 task.cancel()
         self._cache.clear()
         self._inflight.clear()
+        self._asked_at.clear()
         self._source_cooldown_until.clear()
+        self._adsbdb_asked.clear()
         self._semaphore = None
 
     def _source_cooled_down(self, source: str) -> bool:
@@ -288,7 +261,7 @@ class DestinationResolver:
                 cooldown_s = float(retry_after.strip())
             except (TypeError, ValueError):
                 cooldown_s = float(default_s)
-        cooldown_s = max(30.0, min(600.0, cooldown_s))
+        cooldown_s = max(30.0, min(3600.0, cooldown_s))
         self._source_cooldown_until[source] = time.monotonic() + cooldown_s
         return cooldown_s
 
@@ -298,222 +271,80 @@ class DestinationResolver:
         resolution: DestinationResolution | None,
         state: str,
         ttl_s: float,
+        **known: Any,
     ) -> None:
         self._cache[key] = CacheEntry(
             resolution=resolution,
             state=state,
             expires_at=time.monotonic() + max(1.0, ttl_s),
+            **known,
         )
         self._cache.move_to_end(key)
         while len(self._cache) > _MAX_CACHE:
             self._cache.popitem(last=False)
 
     def cached(self, key: str) -> CacheEntry | None:
-        entry = self._cache.get(key)
-        if entry is None:
-            return None
-        if entry.expires_at <= time.monotonic():
-            self._cache.pop(key, None)
-            return None
-        self._cache.move_to_end(key)
-        return entry
+        return self._cache.get(key)
 
-    async def _fetch_adsb_lol(
-        self,
-        callsign: str,
-        latitude: float,
-        longitude: float,
-    ) -> route_mod.FlightRouteInfo | None:
-        single_url = str(
-            getattr(settings, "route_lookup_single_url", "") or ""
-        ).strip()
-        bulk_url = str(getattr(settings, "route_lookup_url", "") or "").strip()
-        single_ready = bool(single_url and not self._source_cooled_down("adsb.lol-single"))
-        bulk_ready = bool(bulk_url and not self._source_cooled_down("adsb.lol"))
-        if not single_ready and not bulk_ready:
-            return None
-
-        client = await get_http_client()
-
-        if single_ready:
-            response = None
-            try:
-                url = (
-                    f"{single_url.rstrip('/')}/{quote(callsign, safe='')}"
-                    f"/{latitude:.5f}/{longitude:.5f}"
-                )
-                response = await client.get(url, timeout=_LOOKUP_TIMEOUT_S)
-                if response.status_code in (429, 503):
-                    cd = self._trip_source_cooldown(
-                        "adsb.lol-single",
-                        retry_after=response.headers.get("Retry-After"),
-                        default_s=600.0,
-                    )
-                    logger.info(
-                        "destination_source_cooldown callsign=%s "
-                        "source=adsb.lol-single status=%s cooldown_s=%.0f",
-                        callsign,
-                        response.status_code,
-                        cd,
-                    )
-                elif response.status_code in (201, 204) or not (response.content or b"").strip():
-                    cd = self._trip_source_cooldown(
-                        "adsb.lol-single",
-                        default_s=600.0,
-                    )
-                    logger.info(
-                        "destination_source_cooldown callsign=%s "
-                        "source=adsb.lol-single status=%s reason=empty_body cooldown_s=%.0f",
-                        callsign,
-                        response.status_code,
-                        cd,
-                    )
-                else:
-                    response.raise_for_status()
-                    route = route_mod._route_info(callsign, response.json())
-                    if _usable(route, latitude, longitude):
-                        return route
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                status = getattr(response, "status_code", None)
-                if status in (429, 503) or isinstance(exc, ValueError):
-                    self._trip_source_cooldown(
-                        "adsb.lol-single",
-                        retry_after=getattr(response, "headers", {}).get("Retry-After") if response is not None else None,
-                        default_s=120.0,
-                    )
-                logger.info(
-                    "destination_source_attempt_failed callsign=%s "
-                    "source=adsb.lol-single status=%s error=%s",
-                    callsign,
-                    status if status is not None else "na",
-                    type(exc).__name__,
-                )
-
-        if not bulk_ready:
-            return None
+    async def _answer(self, source: str, callsign: str, request: Any) -> Any:
+        """The JSON a source sent, or None for "no such route". Raises NoAnswer for everything else."""
         response = None
         try:
-            response = await client.post(
-                bulk_url,
-                json={
-                    "planes": [
-                        {
-                            "callsign": callsign,
-                            "lat": latitude,
-                            "lng": longitude,
-                        }
-                    ]
-                },
-                timeout=_LOOKUP_TIMEOUT_S,
-            )
-            if response.status_code in (429, 503):
-                cd = self._trip_source_cooldown(
-                    "adsb.lol",
-                    retry_after=response.headers.get("Retry-After"),
-                    default_s=600.0,
-                )
-                logger.info(
-                    "destination_source_cooldown callsign=%s "
-                    "source=adsb.lol status=%s cooldown_s=%.0f",
-                    callsign,
-                    response.status_code,
-                    cd,
-                )
-                return None
-            if response.status_code in (201, 204) or not (response.content or b"").strip():
-                cd = self._trip_source_cooldown(
-                    "adsb.lol",
-                    default_s=600.0,
-                )
-                logger.info(
-                    "destination_source_cooldown callsign=%s "
-                    "source=adsb.lol status=%s reason=empty_body cooldown_s=%.0f",
-                    callsign,
-                    response.status_code,
-                    cd,
-                )
-                return None
-            response.raise_for_status()
-            route = route_mod._route_info(callsign, response.json())
-            return route if _usable(route, latitude, longitude) else None
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            status = getattr(response, "status_code", None)
-            if status in (429, 503) or isinstance(exc, ValueError):
-                self._trip_source_cooldown(
-                    "adsb.lol",
-                    retry_after=getattr(response, "headers", {}).get("Retry-After") if response is not None else None,
-                    default_s=120.0,
-                )
-            logger.info(
-                "destination_source_failed callsign=%s source=adsb.lol "
-                "status=%s error=%s",
-                callsign,
-                status if status is not None else "na",
-                type(exc).__name__,
-            )
-            return None
-
-    async def _fetch_adsbdb(
-        self,
-        callsign: str,
-        latitude: float,
-        longitude: float,
-    ) -> route_mod.FlightRouteInfo | None:
-        if self._source_cooled_down("adsbdb"):
-            return None
-        client = await get_http_client()
-        response = None
-        try:
-            response = await client.get(
-                f"{_ADSBDB_CALLSIGN}/{quote(callsign, safe='')}",
-                timeout=_LOOKUP_TIMEOUT_S,
-            )
+            response = await request
             if response.status_code == 404:
                 return None
             if response.status_code in (429, 503):
-                cd = self._trip_source_cooldown(
-                    "adsbdb",
-                    retry_after=response.headers.get("Retry-After"),
-                    default_s=120.0,
-                )
+                pause = self._trip_source_cooldown(source, retry_after=response.headers.get("Retry-After"), default_s=120.0)
                 logger.info(
-                    "destination_source_cooldown callsign=%s "
-                    "source=adsbdb status=%s cooldown_s=%.0f",
-                    callsign,
-                    response.status_code,
-                    cd,
+                    "destination_source_cooldown callsign=%s source=%s status=%s cooldown_s=%.0f",
+                    callsign, source, response.status_code, pause,
                 )
-                return None
+                raise NoAnswer(source)
             response.raise_for_status()
-            route = _route_from_adsbdb(
-                callsign,
-                response.json(),
-                latitude=latitude,
-                longitude=longitude,
-            )
-            return route if _usable(route, latitude, longitude) else None
-        except asyncio.CancelledError:
+            return response.json()
+        except (asyncio.CancelledError, NoAnswer):
             raise
         except Exception as exc:
-            status = getattr(response, "status_code", None)
-            if status in (429, 503):
-                self._trip_source_cooldown(
-                    "adsbdb",
-                    retry_after=getattr(response, "headers", {}).get("Retry-After") if response is not None else None,
-                    default_s=120.0,
-                )
+            if isinstance(exc, ValueError):  # a page without JSON: this service is out of order for now
+                self._trip_source_cooldown(source, default_s=3600.0)
             logger.info(
-                "destination_source_failed callsign=%s source=adsbdb "
-                "status=%s error=%s",
-                callsign,
-                status if status is not None else "na",
-                type(exc).__name__,
+                "destination_source_failed callsign=%s source=%s status=%s error=%s",
+                callsign, source, getattr(response, "status_code", None) or "na", type(exc).__name__,
             )
-            return None
+            raise NoAnswer(source) from exc
+
+    async def _fetch_adsb_lol(self, callsign: str, latitude: float, longitude: float) -> route_mod.FlightRouteInfo | None:
+        from app.worker.monitor import get_provider_manager
+
+        url = str(getattr(settings, "route_lookup_single_url", "") or "").strip()
+        gate = get_provider_manager().adsb_lol
+        if not url or self._source_cooled_down("adsb.lol") or not gate.reserve(LOOKUPS):
+            raise NoAnswer("adsb.lol")
+        client = await route_mod.get_http_client()
+        started = time.monotonic()
+        try:
+            payload = await self._answer("adsb.lol", callsign, client.get(
+                f"{url.rstrip('/')}/{quote(callsign, safe='')}/{latitude:.5f}/{longitude:.5f}",
+                headers=gate._headers(), timeout=_LOOKUP_TIMEOUT_S,
+            ))
+        except NoAnswer:
+            gate.record_failure("route look-up refused", rate_limited=self._source_cooled_down("adsb.lol"))
+            raise
+        gate.record_success((time.monotonic() - started) * 1000.0, [])
+        return route_mod._route_info(callsign, payload)
+
+    async def _fetch_adsbdb(self, callsign: str, latitude: float, longitude: float) -> route_mod.FlightRouteInfo | None:
+        now = time.monotonic()
+        while self._adsbdb_asked and now - self._adsbdb_asked[0] >= 60.0:
+            self._adsbdb_asked.popleft()
+        if self._source_cooled_down("adsbdb") or len(self._adsbdb_asked) >= _ADSBDB_A_MINUTE:
+            raise NoAnswer("adsbdb")
+        self._adsbdb_asked.append(now)
+        client = await route_mod.get_http_client()
+        payload = await self._answer(
+            "adsbdb", callsign, client.get(f"{_ADSBDB_CALLSIGN}/{quote(callsign, safe='')}", timeout=_LOOKUP_TIMEOUT_S)
+        )
+        return _route_from_adsbdb(callsign, payload)
 
     @staticmethod
     def choose(
@@ -537,13 +368,6 @@ class DestinationResolver:
                     ),
                     "resolved",
                 )
-
-            logger.warning(
-                "destination_source_conflict callsign=%s adsb_lol=%s adsbdb=%s",
-                callsign,
-                adsb_lol.destination.code if adsb_lol.destination else "unknown",
-                adsbdb.destination.code if adsbdb.destination else "unknown",
-            )
 
             # Provider disagreement is normally ambiguous and fails open. One
             # exception is intentionally deterministic: if exactly one provider
@@ -569,7 +393,6 @@ class DestinationResolver:
                         longitude=float(longitude),
                         altitude_m=altitude_m,
                         vertical_rate_mps=vertical_rate_mps,
-                        velocity_mps=velocity_mps,
                     )
                     rows.append((source, route, terminal, distance))
 
@@ -582,16 +405,6 @@ class DestinationResolver:
                         selected[3] + 120.0,
                         selected[3] * 2.5,
                     ):
-                        logger.warning(
-                            "destination_conflict_resolved_by_live_geometry "
-                            "callsign=%s source=%s destination=%s "
-                            "destination_km=%.1f competing_km=%.1f",
-                            callsign,
-                            selected[0],
-                            selected[1].destination.code,
-                            selected[3],
-                            other[3],
-                        )
                         return (
                             DestinationResolution(
                                 selected[1],
@@ -611,112 +424,162 @@ class DestinationResolver:
             "resolved",
         )
 
-    async def _refresh(
-        self,
-        key: str,
-        latitude: float,
-        longitude: float,
-        *,
-        altitude_m: float | None = None,
-        vertical_rate_mps: float | None = None,
-        velocity_mps: float | None = None,
-    ) -> None:
+    def _decide(self, entry: CacheEntry, key: str, latitude: float, longitude: float, ac: Any = None) -> CacheEntry:
+        """The entry as it applies to an aircraft at this position."""
+        if not entry.routes:
+            return entry
+        fits = {source: route for source, route in entry.routes.items() if _usable(route, latitude, longitude)}
+        resolution, state = self.choose(
+            key,
+            fits.get("adsb.lol"),
+            fits.get("adsbdb"),
+            latitude=latitude,
+            longitude=longitude,
+            altitude_m=getattr(ac, "altitude", None),
+            vertical_rate_mps=getattr(ac, "vertical_rate_mps", None),
+            velocity_mps=getattr(ac, "velocity", None),
+        )
+        if resolution is not None and not resolution.route.plausible:
+            resolution = replace(resolution, route=replace(resolution.route, plausible=True))
+        entry.resolution, entry.state = resolution, state
+        return entry
+
+    async def _refresh(self, key: str, latitude: float, longitude: float) -> None:
         started = time.monotonic()
+        before = self._cache.get(key)
+        routes: dict[str, route_mod.FlightRouteInfo] = {}
+        failed = False
         try:
             if self._semaphore is None:
                 self._semaphore = asyncio.Semaphore(_MAX_CONCURRENT)
             async with self._semaphore:
-                adsb_lol, adsbdb = await asyncio.gather(
-                    self._fetch_adsb_lol(key, latitude, longitude),
-                    self._fetch_adsbdb(key, latitude, longitude),
-                )
-            resolution, state = self.choose(
-                key,
-                adsb_lol,
-                adsbdb,
-                latitude=latitude,
-                longitude=longitude,
-                altitude_m=altitude_m,
-                vertical_rate_mps=vertical_rate_mps,
-                velocity_mps=velocity_mps,
-            )
-            if resolution is not None:
-                self._put(
-                    key,
-                    resolution,
-                    "resolved",
-                    float(max(60, int(settings.route_lookup_cache_seconds))),
-                )
-                logger.info(
-                    "destination_resolved callsign=%s source=%s authority=%s "
-                    "destination=%s latency_ms=%.1f",
-                    key,
-                    resolution.source,
-                    resolution.authority,
-                    resolution.route.destination.code,
-                    (time.monotonic() - started) * 1000.0,
-                )
-            elif state == "conflict":
-                self._put(key, None, state, _CONFLICT_TTL_S)
-            else:
-                self._put(key, None, "unavailable", _NEGATIVE_TTL_S)
+                for source, fetch in (("adsbdb", self._fetch_adsbdb), ("adsb.lol", self._fetch_adsb_lol)):
+                    try:
+                        route = await fetch(key, latitude, longitude)
+                    except NoAnswer:
+                        failed = failed or source == "adsbdb"
+                        continue
+                    if route is not None:
+                        routes[source] = route
+                    if _usable(route, latitude, longitude):
+                        break
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("destination_refresh_failed callsign=%s", key)
-            self._put(key, None, "unavailable", _NEGATIVE_TTL_S)
+            failed = True
+        if routes:
+            self._put(key, None, "unavailable", _KNOWN_TTL_S, routes=routes)
+            entry = self._decide(self._cache[key], key, latitude, longitude)
+            if entry.resolution is not None:
+                logger.info(
+                    "destination_resolved callsign=%s source=%s authority=%s destination=%s latency_ms=%.1f",
+                    key, entry.resolution.source, entry.resolution.authority, entry.resolution.route.destination.code,
+                    (time.monotonic() - started) * 1000.0,
+                )
+            return
+        failures = before.failures + 1 if before is not None and before.state == ("failed" if failed else "unavailable") else 1
+        first, longest = _FAILED_TTL_S if failed else _UNKNOWN_TTL_S
+        pause = min(longest, first * 2 ** min(failures - 1, 12))
+        if failed and before is not None and before.routes:
+            before.expires_at = time.monotonic() + pause  # what was known is better than nothing
+        else:
+            self._put(key, None, "failed" if failed else "unavailable", pause, failures=failures)
 
-    def lookup(self, ac: Any) -> tuple[CacheEntry | None, bool]:
-        key = route_mod.normalize_flight_key(getattr(ac, "callsign", ""))
-        latitude = getattr(ac, "latitude", None)
-        longitude = getattr(ac, "longitude", None)
-        if not key or latitude is None or longitude is None:
-            return None, False
-
-        cached = self.cached(key)
-        if cached is not None:
-            return cached, False
-
+    def _start(self, key: str, latitude: float, longitude: float) -> asyncio.Task | None:
         task = self._inflight.get(key)
         if task is not None and not task.done():
-            return None, True
+            return task
         if len(self._inflight) >= _MAX_INFLIGHT:
-            return None, False
-
+            return None
         try:
-            task = asyncio.create_task(
-                self._refresh(
-                    key,
-                    float(latitude),
-                    float(longitude),
-                    altitude_m=getattr(ac, "altitude", None),
-                    vertical_rate_mps=getattr(ac, "vertical_rate_mps", None),
-                    velocity_mps=getattr(ac, "velocity", None),
-                ),
-                name=f"destination-refresh:{key}",
-            )
+            task = asyncio.create_task(self._refresh(key, latitude, longitude), name=f"destination-refresh:{key}")
         except RuntimeError:
-            return None, False
+            return None
         self._inflight[key] = task
+        self._asked_at[key] = time.monotonic()
 
-        def done(
-            finished: asyncio.Task,
-            callsign: str = key,
-        ) -> None:
-            if self._inflight.get(callsign) is finished:
-                self._inflight.pop(callsign, None)
-            if finished.cancelled():
-                return
-            try:
-                finished.exception()
-            except Exception:
-                logger.exception(
-                    "destination_background_task_failed callsign=%s",
-                    callsign,
-                )
+        def done(finished: asyncio.Task) -> None:
+            if self._inflight.get(key) is finished:
+                self._inflight.pop(key, None)
+                self._asked_at.pop(key, None)
+            if not finished.cancelled() and finished.exception() is not None:
+                logger.error("destination_background_task_failed callsign=%s", key, exc_info=finished.exception())
 
         task.add_done_callback(done)
-        return None, True
+        return task
+
+    @staticmethod
+    def _key_and_place(ac: Any) -> tuple[str, float, float] | None:
+        key = route_mod.normalize_flight_key(getattr(ac, "callsign", ""))
+        latitude, longitude = getattr(ac, "latitude", None), getattr(ac, "longitude", None)
+        return (key, float(latitude), float(longitude)) if key and latitude is not None and longitude is not None else None
+
+    def lookup(self, ac: Any) -> tuple[CacheEntry | None, bool]:
+        """What is known about this flight, and whether its first look-up is still under way. Never waits."""
+        question = self._key_and_place(ac)
+        if question is None:
+            return None, False
+        key, latitude, longitude = question
+        entry = self._cache.get(key)
+        if entry is None:
+            return None, self._start(key, latitude, longitude) is not None
+        if entry.expires_at <= time.monotonic():
+            self._start(key, latitude, longitude)
+        self._cache.move_to_end(key)
+        return self._decide(entry, key, latitude, longitude, ac), False
+
+    def waited_s(self, ac: Any) -> float:
+        """How long the look-up of this flight has been under way."""
+        asked_at = self._asked_at.get(route_mod.normalize_flight_key(getattr(ac, "callsign", "")))
+        return time.monotonic() - asked_at if asked_at is not None else 0.0
+
+    async def resolve(self, ac: Any) -> route_mod.FlightRouteInfo | None:
+        """The route of a flight for callers that can wait. Giving up does not stop the look-up, others profit from it."""
+        entry, _ = self.lookup(ac)
+        question = self._key_and_place(ac)
+        if question is None:
+            return None
+        if entry is None:
+            task = self._inflight.get(question[0])
+            if task is not None:
+                await asyncio.wait({task})
+        return self.known(question[0], *question[1:])
+
+    def known(self, key: str, latitude: float | None = None, longitude: float | None = None) -> route_mod.FlightRouteInfo | None:
+        """The last route heard of, with a note whether it fits the position."""
+        entry = self._cache.get(key)
+        if entry is None:
+            return None
+        route = entry.resolution.route if entry.resolution is not None else next(iter(entry.routes.values()), None)
+        if route is None or latitude is None or longitude is None:
+            return route
+        return replace(route, plausible=_usable(route, latitude, longitude))
+
+    def confirm(self, ac: Any) -> None:
+        """This route is about to hold an alert back: ask the other source too, once. If it disagrees, the alert goes out."""
+        question = self._key_and_place(ac)
+        entry = self._cache.get(question[0]) if question else None
+        if entry is None or entry.confirmed or "adsb.lol" in entry.routes or not entry.routes:
+            return
+        entry.confirmed = True
+        key, latitude, longitude = question
+
+        async def ask() -> None:
+            try:
+                route = await self._fetch_adsb_lol(key, latitude, longitude)
+            except NoAnswer:
+                return
+            if route is not None:
+                entry.routes["adsb.lol"] = route
+                logger.info("destination_second_opinion callsign=%s destination=%s", key, route.destination.code if route.destination else "unknown")
+
+        try:
+            task = asyncio.create_task(ask(), name=f"destination-confirm:{key}")
+        except RuntimeError:
+            return
+        self._confirming.add(task)
+        task.add_done_callback(self._confirming.discard)
 
 
 destination_resolver = DestinationResolver()
@@ -865,7 +728,7 @@ def _speed_km_s(ac: Any) -> float:
 def _candidate_time(pred: Any) -> float | None:
     for name in ("radius_entry_s", "time_to_cpa_s"):
         try:
-            value = float(getattr(pred, name))
+            value = float(getattr(pred, name, None))
             if math.isfinite(value) and value >= 0.0:
                 return value
         except (TypeError, ValueError):
@@ -1001,8 +864,15 @@ def _runway_context_suffix(
     return ""
 
 
-async def evaluate_destination_path(
-    self: route_mod.RouteHistoryService,
+async def evaluate_destination_path(self: route_mod.RouteHistoryService, ac: Any, pred: Any, **place: Any) -> route_mod.RouteGateResult:
+    """One deterministic destination/path decision; performs no network await."""
+    result = _destination_path(ac, pred, **place)
+    if result.suppress_alert and result.route_plausible:
+        destination_resolver.confirm(ac)
+    return result
+
+
+def _destination_path(
     ac: Any,
     pred: Any,
     *,
@@ -1012,7 +882,6 @@ async def evaluate_destination_path(
     current_samples: Iterable[Any],
     notification_sent: bool = False,
 ) -> route_mod.RouteGateResult:
-    """One deterministic destination/path decision; performs no network await."""
     key = route_mod.normalize_flight_key(getattr(ac, "callsign", ""))
     latitude = getattr(ac, "latitude", None)
     longitude = getattr(ac, "longitude", None)
@@ -1061,10 +930,16 @@ async def evaluate_destination_path(
 
     entry, pending = destination_resolver.lookup(ac)
     if entry is None:
-        # A brand-new candidate can wait one monitor cycle for bounded
-        # background resolution. Existing alerts are never cancelled only
-        # because provider work is pending.
-        hold = bool(pending and not notification_sent)
+        # A brand-new candidate can wait a moment for bounded background
+        # resolution. Existing alerts are never cancelled only because
+        # provider work is pending.
+        lead_s = _candidate_time(pred)
+        hold = bool(
+            pending
+            and not notification_sent
+            and _HOLD_FROM_S <= destination_resolver.waited_s(ac) < _HOLD_UNTIL_S
+            and (lead_s is None or lead_s > _HOLD_LEAD_S)
+        )
         return _result(
             key,
             hold,

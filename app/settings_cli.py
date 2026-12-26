@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 from typing import Any
 
 from app.telemetry_v67 import DEFAULT_TELEMETRY_ENDPOINT
@@ -99,17 +100,28 @@ def _write_env_updates(env_path: Path, updates: dict[str, str]) -> None:
         if k not in seen:
             new_lines.append(f"{k}={v}")
     env_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = env_path.with_suffix(".env.tmp")
-    tmp.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    _replace_file(env_path, "\n".join(new_lines) + "\n")
+
+
+def _replace_file(path: Path, text: str) -> None:
+    """The old file stays until the new one is complete. Only the owner may read it, from the first moment on."""
+    handle, name = tempfile.mkstemp(dir=path.parent)
     try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    tmp.replace(env_path)
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            file.write(text)
+        os.replace(name, path)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
+
+
+def _installation_json(root: Path) -> Path:
+    """The same place as installation_paths() in scripts/community_installer_v55.py."""
+    return (root.parent / "plane-alerts-data" if root.name == "app" else root / ".community") / "installation.json"
 
 
 def _sync_installation_json(root: Path, cfg: HostSettings) -> None:
-    meta_path = root / ".community" / "installation.json"
+    meta_path = _installation_json(root)
     if not meta_path.parent.exists():
         meta_path.parent.mkdir(parents=True, exist_ok=True)
     meta: dict[str, Any] = {}
@@ -124,14 +136,12 @@ def _sync_installation_json(root: Path, cfg: HostSettings) -> None:
     meta["update_interval_days"] = int(cfg.update_interval_days)
     meta["update_hour"] = int(cfg.update_hour)
     meta["telemetry_enabled"] = bool(cfg.telemetry_enabled)
-    tmp = meta_path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(meta_path)
+    _replace_file(meta_path, json.dumps(meta, indent=2) + "\n")
 
 
 def load_host_settings(root: Path) -> HostSettings:
     env_vals = _parse_env_file(root / ".env")
-    meta_path = root / ".community" / "installation.json"
+    meta_path = _installation_json(root)
     meta: dict[str, Any] = {}
     if meta_path.is_file():
         try:

@@ -136,13 +136,19 @@ def test_users_cannot_make_the_server_call_its_own_network(env):
     assert "127.0.0.1" not in [r.url.host for r in env["requests"]]
 
 
-def test_public_aircraft_route_does_not_give_the_exact_moment_of_a_private_pass(env):
+def test_public_aircraft_route_does_not_give_the_exact_moment_of_a_private_pass(env, monkeypatch):
+    async def register(_url, _allowance):
+        return {"Registration": "TC-JVB", "ICAOTypeCode": "A321"}
+
+    monkeypatch.setattr(public_api_v1, "_ask_register", register)
     uid = _add_user("alice")
     record_spotted_pass(user_id=uid, icao_hex="4BB044", callsign="THY1", aircraft_type="A321", db=v7_db)
     exact = v7_db.fetch_one("SELECT spotted_at_utc FROM spotted_passes WHERE user_id = ?", (uid,))["spotted_at_utc"]
     v7_db.execute("UPDATE spotted_passes SET spotted_at_utc = '2026-12-24T17:42:25Z'")
     assert exact
-    body = _client(env).get("/api/v1/aircraft/4BB044").text
+    answer = _client(env).get("/api/v1/aircraft/4BB044")
+    assert answer.status_code == 200 and answer.json()["registration"] == "TC-JVB"
+    body = answer.text
     assert "17:42:25" not in body, "anyone can match this second with public tracks and locate the observer"
 
 

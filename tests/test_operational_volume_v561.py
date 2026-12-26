@@ -59,29 +59,8 @@ async def test_live_route_write_never_needs_mongo(tmp_path, monkeypatch):
         ac,
         now=datetime(2026, 9, 24, 13, 0, tzinfo=timezone.utc).timestamp(),
     )
+    volume.tracks.flush()
     assert volume.route_db_path().exists()
-
-
-@pytest.mark.asyncio
-async def test_next60_route_lookup_uses_volume_not_mongo(tmp_path, monkeypatch):
-    monkeypatch.setenv("PREDICTION_LAB_ROOT", str(tmp_path))
-    monkeypatch.setattr(volume, "_schedule_route_migration", lambda: None)
-    day = "2026-09-24"
-    await volume.append_route_sample(
-        "THY999",
-        day,
-        {"t": 1.0, "lat": 41.0, "lon": 28.0},
-        captured_at=datetime(2026, 9, 24, tzinfo=timezone.utc).timestamp(),
-        aircraft_type="A359",
-    )
-
-    class ExplodingDb:
-        def __getitem__(self, name):
-            raise AssertionError(f"Mongo must not be used for route history: {name}")
-
-    doc = await volume._next60_route_from_volume(ExplodingDb(), "THY999", day)
-    assert doc is not None
-    assert doc["aircraft_type"] == "A359"
 
 
 @pytest.mark.asyncio
@@ -140,7 +119,7 @@ def test_operational_writer_compatibility_is_permanently_file_backed():
 
 
 def test_install_rebinds_route_consumers_without_old_guard_aliases(monkeypatch):
-    from app import next60_outcomes_v55, prediction_lab_audit, prediction_lab_files_v55, sentinel_network
+    from app import prediction_lab_files_v55, sentinel_network
     from app.intelligence import route_history, route_intelligence_v46, route_observe_guard_v44
 
     for target, name in (
@@ -148,9 +127,7 @@ def test_install_rebinds_route_consumers_without_old_guard_aliases(monkeypatch):
         (route_history.RouteHistoryService, "_historical_paths"),
         (route_intelligence_v46, "observe_v46"),
         (route_intelligence_v46, "historical_paths_v46"),
-        (next60_outcomes_v55, "_route_for"),
         (prediction_lab_files_v55, "migration_verified"),
-        (prediction_lab_audit, "migration_verified"),
         (sentinel_network, "migration_verified"),
     ):
         monkeypatch.setattr(target, name, getattr(target, name))
@@ -162,7 +139,5 @@ def test_install_rebinds_route_consumers_without_old_guard_aliases(monkeypatch):
     assert route_history.RouteHistoryService._historical_paths is volume.historical_paths_volume
     assert route_intelligence_v46.observe_v46 is volume.observe_route_volume
     assert route_intelligence_v46.historical_paths_v46 is volume.historical_paths_volume
-    assert next60_outcomes_v55._route_for is volume._next60_route_from_volume
     assert prediction_lab_files_v55.migration_verified is volume._operational_migration_verified
-    assert prediction_lab_audit.migration_verified is volume._operational_migration_verified
     assert sentinel_network.migration_verified is volume._operational_migration_verified

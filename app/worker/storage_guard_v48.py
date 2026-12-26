@@ -7,7 +7,6 @@ background. Prediction/CPA/qualification behavior is not modified.
 """
 from __future__ import annotations
 
-from copy import deepcopy
 from datetime import datetime, timezone
 import logging
 from typing import Any
@@ -20,7 +19,6 @@ from app.worker import monitor, v36
 logger = logging.getLogger(__name__)
 _INSTALLED = False
 _ORIGINAL_MATERIALIZE_PROFILE = None
-_ORIGINAL_LOAD_ACTIVE_USERS = None
 _ORIGINAL_QUEUE_OBSERVER_ELEVATION = None
 
 
@@ -41,127 +39,6 @@ def _normalize_state_query(
         if document.get("_id") == wanted:
             return {"user_id": int(user_id), "aircraft_icao24": str(icao24)}
     return dict(query)
-
-
-async def _load_active_users_coherent(db: Any) -> dict[int, dict[str, Any]]:
-    """Load only coherent config generations and preserve per-user LKG on tears.
-
-    A failed second materialization write must not turn a successful refresh into
-    removal of a previously monitored user. On a cold process, a torn legacy
-    materialization is repaired from the authoritative active profile before the
-    user is admitted to the cache.
-    """
-    controls: dict[int, dict[str, Any]] = {}
-    active_profile_ids: dict[int, str] = {}
-    ids: list[int] = []
-    cursor = db["users"].find(
-        {"setup_complete": True},
-        {"user_id": 1, "admin_controls": 1, "active_profile_id": 1},
-    )
-    async for row in cursor:
-        uid = int(row["user_id"])
-        ids.append(uid)
-        controls[uid] = dict(row.get("admin_controls") or {})
-        active_profile_ids[uid] = str(row.get("active_profile_id") or "")
-    out: dict[int, dict[str, Any]] = {}
-    if ids:
-        locations: dict[int, dict[str, Any]] = {}
-        preferences: dict[int, dict[str, Any]] = {}
-        async for row in db["locations"].find({"user_id": {"$in": ids}}):
-            locations[int(row["user_id"])] = row
-        async for row in db["preferences"].find({"user_id": {"$in": ids}}):
-            preferences[int(row["user_id"])] = row
-
-        for uid in ids:
-            loc = locations.get(uid)
-            prefs = preferences.get(uid)
-            coherent = bool(
-                loc
-                and prefs
-                and loc.get("config_revision")
-                and loc.get("config_revision") == prefs.get("config_revision")
-            )
-            if coherent:
-                out[uid] = {
-                    "user_id": uid,
-                    "location": loc,
-                    "preferences": prefs,
-                    "admin_control": controls.get(uid, {}),
-                }
-                continue
-
-            previous = storage_runtime._users.get(uid)  # noqa: SLF001 - same-runtime safety guard
-            if previous is not None:
-                preserved = deepcopy(previous)
-                preserved["admin_control"] = controls.get(uid, {})
-                out[uid] = preserved
-                logger.warning(
-                    "storage_v48_config_generation_incomplete user=%s action=preserve_lkg",
-                    uid,
-                )
-                continue
-
-            profile_id = active_profile_ids.get(uid, "")
-            if not profile_id:
-                logger.warning(
-                    "storage_v48_config_generation_incomplete user=%s action=cold_skip reason=no_active_profile",
-                    uid,
-                )
-                continue
-
-            try:
-                profile = await db["profiles"].find_one({"user_id": uid, "profile_id": profile_id})
-                if not profile:
-                    logger.warning(
-                        "storage_v48_config_generation_incomplete user=%s action=cold_skip reason=profile_missing",
-                        uid,
-                    )
-                    continue
-                from app import alert_profiles
-
-                await alert_profiles.materialize_profile(profile)
-                repaired_loc = await db["locations"].find_one({"user_id": uid})
-                repaired_prefs = await db["preferences"].find_one({"user_id": uid})
-                if (
-                    repaired_loc
-                    and repaired_prefs
-                    and repaired_loc.get("config_revision")
-                    and repaired_loc.get("config_revision") == repaired_prefs.get("config_revision")
-                ):
-                    out[uid] = {
-                        "user_id": uid,
-                        "location": repaired_loc,
-                        "preferences": repaired_prefs,
-                        "admin_control": controls.get(uid, {}),
-                    }
-                    logger.warning(
-                        "storage_v48_config_generation_repaired user=%s profile=%s",
-                        uid,
-                        profile_id,
-                    )
-                else:
-                    logger.error("storage_v48_config_generation_repair_unverified user=%s", uid)
-            except Exception as exc:
-                logger.warning(
-                    "storage_v48_config_generation_repair_failed user=%s error=%s",
-                    uid,
-                    type(exc).__name__,
-                )
-
-    try:
-        from app.v7.live_bridge import load_active_v7_monitor_users
-
-        for v7_user in load_active_v7_monitor_users():
-            v7_uid = int(v7_user["user_id"])
-            v7_user.setdefault("admin_control", {})
-            out[v7_uid] = v7_user
-    except Exception:
-        # Keep the web users that were being watched until the database answers again.
-        logger.exception("storage_v48_coherent_v7_users_unavailable action=preserve_lkg")
-        for uid, previous in storage_runtime._users.items():  # noqa: SLF001 - same-runtime safety guard
-            if int(uid) < 0:
-                out.setdefault(int(uid), previous)
-    return out
 
 
 def _queue_observer_elevation_cached(uid: int, loc: dict[str, Any]) -> None:
@@ -215,11 +92,7 @@ async def _prefetch_approach_states_cached(
     user_id: int,
     aircraft_list: list[Any],
 ) -> dict[str, dict[str, Any]]:
-    icao24s = {
-        str(getattr(aircraft, "icao24", "") or "").strip()
-        for aircraft in aircraft_list
-        if str(getattr(aircraft, "icao24", "") or "").strip()
-    }
+    icao24s = {str(getattr(aircraft, "icao24", "") or "").strip() for aircraft in aircraft_list}
     states = storage_runtime.approach_states(int(user_id), icao24s)
     for icao24, document in states.items():
         document.setdefault("_id", _memory_state_id(int(user_id), icao24))
@@ -295,12 +168,9 @@ async def _materialize_profile_invalidating(profile: dict[str, Any]) -> None:
 
 
 def install_storage_guard_v48() -> None:
-    global _INSTALLED, _ORIGINAL_MATERIALIZE_PROFILE, _ORIGINAL_LOAD_ACTIVE_USERS, _ORIGINAL_QUEUE_OBSERVER_ELEVATION
+    global _INSTALLED, _ORIGINAL_MATERIALIZE_PROFILE, _ORIGINAL_QUEUE_OBSERVER_ELEVATION
     if _INSTALLED:
         return
-
-    _ORIGINAL_LOAD_ACTIVE_USERS = storage_runtime._load_active_users  # noqa: SLF001
-    storage_runtime._load_active_users = _load_active_users_coherent  # type: ignore[method-assign]
 
     _ORIGINAL_QUEUE_OBSERVER_ELEVATION = monitor._queue_observer_elevation
     monitor._queue_observer_elevation = _queue_observer_elevation_cached

@@ -204,7 +204,7 @@ async def test_pa_a02_torn_refresh_preserves_per_user_last_known_good(monkeypatc
             "preferences": _ReadCollection([{"user_id": 7, "config_revision": "new"}]),
             "profiles": _ReadCollection([]),
         }
-        loaded = await guard._load_active_users_coherent(db)
+        loaded = await runtime._load_active_users(db)
         assert loaded[7]["location"]["config_revision"] == "old"
         assert loaded[7]["preferences"]["config_revision"] == "old"
     finally:
@@ -362,6 +362,6 @@ def test_pa_a17_product_version_strings_are_canonical():
     from app.bot import profile_legacy
     from app.admin import v36_routes
 
-    assert VERSION == "8.7.0"
+    assert VERSION == "8.8.0"
     assert "v4.3" not in profile_legacy.cmd_help_profiled.__doc__ if profile_legacy.cmd_help_profiled.__doc__ else True
     assert v36_routes.VERSION == VERSION

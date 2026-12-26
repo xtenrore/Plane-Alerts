@@ -4,49 +4,62 @@ import inspect
 import json
 import sqlite3
 from pathlib import Path
-from types import SimpleNamespace
 
+import pytest
+
+from app.aircraft.models import NormalizedAircraft
+from app.intelligence.trajectory import TrajectoryHistoryStore
+from app.worker import monitor
 from app.worker import runtime_recovery_hotfix as recovery
+from app.worker.scale_v53 import build_user_spatial_index
+from app.worker.sky import Sky
 
 
-def _aircraft(icao: str, source: str):
-    return SimpleNamespace(
-        icao24=icao,
-        source=source,
-        field_provenance={"latitude": source, "longitude": source},
+EPOCH = 1_800_000_000.0
+
+
+def _take(sky: Sky, source: str, at: float) -> bool:
+    """One report of an aircraft that flies on steadily. Was it believed?"""
+    aircraft = NormalizedAircraft(
+        icao24="4baa53", callsign="THY1", latitude=41.0 + (at - 100.0) * 0.002, longitude=29.0, altitude=9000.0,
+        velocity=222.0, heading=0.0, timestamp=EPOCH + at, aircraft_type="A321", source=source,
     )
+    index = build_user_spatial_index([{"user_id": 1, "location": {"latitude": 41.0, "longitude": 29.0, "radius_km": 15.0}, "preferences": {}}])
+    return bool(sky.take([aircraft], EPOCH + at + 0.5, index))
+
+
+@pytest.fixture(autouse=True)
+def _own_history(monkeypatch):
+    monkeypatch.setattr(monitor, "_history", TrajectoryHistoryStore(max_age_s=120, max_samples=64))
 
 
 def test_public_provider_switch_requires_three_consecutive_observations():
-    manager = SimpleNamespace()
-    first = _aircraft("4baa53", "adsb.fi")
-    assert recovery._guard_source_switches(manager, [first], now=100.0) == [first]
+    sky = Sky()
+    assert _take(sky, "adsb.fi", 100.0)
+    assert not _take(sky, "adsb.lol", 102.0)
+    assert not _take(sky, "adsb.lol", 105.0)
+    assert _take(sky, "adsb.lol", 108.0)
 
-    switch1 = _aircraft("4baa53", "adsb.lol")
-    switch2 = _aircraft("4baa53", "adsb.lol")
-    switch3 = _aircraft("4baa53", "adsb.lol")
-    assert recovery._guard_source_switches(manager, [switch1], now=105.0) == []
-    assert recovery._guard_source_switches(manager, [switch2], now=110.0) == []
-    assert recovery._guard_source_switches(manager, [switch3], now=115.0) == [switch3]
+
+def test_public_provider_switch_is_immediate_once_the_usual_source_has_gone_quiet():
+    """Three confirmations at one picture a minute would hide the aircraft for three minutes."""
+    sky = Sky()
+    assert _take(sky, "adsb.fi", 100.0)
+    assert _take(sky, "adsb.lol", 140.0)
 
 
 def test_oscillation_does_not_confirm_a_replacement_source():
-    manager = SimpleNamespace()
-    original = _aircraft("4cac15", "adsb.fi")
-    assert recovery._guard_source_switches(manager, [original], now=100.0) == [original]
-
+    sky = Sky()
+    assert _take(sky, "adsb.fi", 100.0)
     for index, source in enumerate(("adsb.lol", "adsb.fi", "adsb.lol", "adsb.fi"), start=1):
-        ac = _aircraft("4cac15", source)
-        result = recovery._guard_source_switches(manager, [ac], now=100.0 + index * 5.0)
-        assert result == ([ac] if source == "adsb.fi" else [])
+        assert _take(sky, source, 100.0 + index * 5.0) is (source == "adsb.fi")
 
 
 def test_local_receiver_handoff_is_immediate():
-    manager = SimpleNamespace()
-    public = _aircraft("4baa92", "adsb.fi")
-    local = _aircraft("4baa92", "local")
-    assert recovery._guard_source_switches(manager, [public], now=100.0) == [public]
-    assert recovery._guard_source_switches(manager, [local], now=105.0) == [local]
+    sky = Sky()
+    assert _take(sky, "adsb.fi", 100.0)
+    assert _take(sky, "local", 105.0)
+    assert not _take(sky, "adsb.fi", 109.0), "while our own receiver hears the aircraft it stays the source"
 
 
 def test_next60_history_reader_uses_authoritative_volume_sqlite(tmp_path: Path):

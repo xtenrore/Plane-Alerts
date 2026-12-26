@@ -1,9 +1,9 @@
 """Plane Alerts v5.6.7 Prediction Lab spool pressure controls.
 
-This module protects the alert-critical persistent volume without deleting unsynced
-evidence. Routine analytical writes may be shed when free space is low, and existing
-raw JSON evidence may be losslessly compacted into verified NDJSON bundles so the
-repository sync can drain the backlog efficiently.
+This module protects the disk that the alerts need. Routine records are not written while
+free space is below what app/storage_space.py wants to keep, no record at all when the disk
+is nearly full. Existing raw JSON evidence may be losslessly compacted into verified NDJSON
+bundles.
 """
 from __future__ import annotations
 
@@ -11,12 +11,13 @@ import hashlib
 import json
 import logging
 import os
-import shutil
 import tempfile
 import threading
 import time
 from pathlib import Path
 from typing import Any
+
+from app.storage_space import disk_space
 
 logger = logging.getLogger(__name__)
 
@@ -60,12 +61,8 @@ def root_path(root: Path | None = None) -> Path:
 
 
 def free_bytes(root: Path | None = None) -> int:
-    base = root_path(root)
-    try:
-        base.mkdir(parents=True, exist_ok=True)
-        return int(shutil.disk_usage(base).free)
-    except OSError:
-        return -1
+    space = disk_space(root_path(root))
+    return space.free if space is not None else -1
 
 
 def pressure_snapshot() -> dict[str, int]:
@@ -75,20 +72,20 @@ def pressure_snapshot() -> dict[str, int]:
 
 def should_write(kind: Any, *, root: Path | None = None) -> tuple[bool, str, int]:
     """Return whether optional evidence may consume disk at the current pressure."""
-    free = free_bytes(root)
-    if free < 0:
+    space = disk_space(root_path(root))
+    if space is None:
         # Unknown disk state is not proof of pressure. Let the normal write path
         # report the real filesystem error rather than silently losing evidence.
-        return True, "disk_unknown", free
-    if free < CRITICAL_FREE_BYTES:
+        return True, "disk_unknown", -1
+    if space.free < CRITICAL_FREE_BYTES or space.state == "full":
         with _lock:
             _stats["shed_critical"] += 1
-        return False, "critical_reserve", free
-    if free < SOFT_FREE_BYTES and str(kind or "") in ROUTINE_KINDS:
+        return False, "critical_reserve", space.free
+    if str(kind or "") in ROUTINE_KINDS and space.free < max(SOFT_FREE_BYTES, space.keep_free):
         with _lock:
             _stats["shed_routine"] += 1
-        return False, "routine_backpressure", free
-    return True, "accepted", free
+        return False, "routine_backpressure", space.free
+    return True, "accepted", space.free
 
 
 def log_pressure(kind: Any, reason: str, free: int) -> None:
@@ -100,12 +97,10 @@ def log_pressure(kind: Any, reason: str, free: int) -> None:
             return
         _last_pressure_log_at = now
     logger.warning(
-        "prediction_lab_backpressure kind=%s reason=%s free_bytes=%d soft_reserve=%d critical_reserve=%d",
+        "prediction_lab_backpressure kind=%s reason=%s free_bytes=%d",
         str(kind or ""),
         reason,
         free,
-        SOFT_FREE_BYTES,
-        CRITICAL_FREE_BYTES,
     )
 
 

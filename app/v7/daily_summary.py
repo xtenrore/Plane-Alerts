@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 import json
 import logging
+import math
 from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -14,11 +15,13 @@ import httpx
 
 from app.ai_keys import build_gemini_key_pool, build_groq_key_pool
 from app.config import settings
+from app.storage_pressure import extras_paused
 from app.v7.channels.base import FlightAlertPayload
 from app.v7.channels.dispatcher import notification_dispatcher
-from app.v7.db import V7Database, utc_now_iso, v7_db
-from app.v7.email.manager import EmailManager, email_manager
+from app.v7.db import OneConnection, V7Database, v7_db
+from app.v7.email.manager import EmailManager, email_manager, extras_a_day
 from app.v7.email.providers import DEFAULT_SUMMARY_FROM, EmailMessagePayload
+from app.v7.frontend_routes import configured_address
 from app.v7.rarity import get_user_rarity_config
 
 logger = logging.getLogger(__name__)
@@ -85,22 +88,29 @@ async def generate_ai_summary_narrative(
         + "\n".join(compact_lines)
     )
 
+    groq_pool, gemini_pool = build_groq_key_pool(), build_gemini_key_pool()
+    if not groq_pool.candidates() and not gemini_pool.candidates():
+        return fallback, "deterministic"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        written = await _ask_ai(client, prompt, groq_pool, gemini_pool)
+    return written or (fallback, "deterministic")
+
+
+async def _ask_ai(client: httpx.AsyncClient, prompt: str, groq_pool: Any, gemini_pool: Any) -> tuple[str, str] | None:
     # Try Groq pool first (very fast OpenAI-compatible endpoint)
-    groq_pool = build_groq_key_pool()
     for state in groq_pool.candidates()[:2]:
         groq_pool.record_attempt(state)
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {state.key}", "Content-Type": "application/json"},
-                    json={
-                        "model": settings.groq_model or "llama-3.3-70b-versatile",
-                        "messages": [{"role": "user", "content": prompt}],
-                        "max_tokens": 180,
-                        "temperature": 0.4,
-                    },
-                )
+            resp = await client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {state.key}", "Content-Type": "application/json"},
+                json={
+                    "model": settings.groq_model or "llama-3.3-70b-versatile",
+                    "messages": [{"role": "user", "content": prompt}],
+                    "max_tokens": 180,
+                    "temperature": 0.4,
+                },
+            )
             if resp.status_code == 200:
                 text = str(resp.json()["choices"][0]["message"]["content"]).strip()
                 if len(text) >= 20:
@@ -112,17 +122,12 @@ async def generate_ai_summary_narrative(
             continue
 
     # Try Gemini pool next
-    gemini_pool = build_gemini_key_pool()
     for state in gemini_pool.candidates()[:2]:
         gemini_pool.record_attempt(state)
         model = settings.gemini_model_secondary or "gemini-2.0-flash"
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={state.key}"
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.post(
-                    url,
-                    json={"contents": [{"parts": [{"text": prompt}]}]},
-                )
+            resp = await client.post(url, json={"contents": [{"parts": [{"text": prompt}]}]})
             if resp.status_code == 200:
                 data = resp.json()
                 text = str(data["candidates"][0]["content"]["parts"][0]["text"]).strip()
@@ -133,8 +138,7 @@ async def generate_ai_summary_narrative(
                 gemini_pool.mark_http_failure(state, resp.status_code, retry_after=resp.headers.get("retry-after"))
         except Exception:
             continue
-
-    return fallback, "deterministic"
+    return None
 
 
 def render_daily_summary_email(
@@ -144,9 +148,11 @@ def render_daily_summary_email(
     tz_name: str,
     narrative: str,
     planes: list[dict[str, Any]],
-    public_url: str = "https://planealerts.xtenrore.com",
+    public_url: str = "",
+    every_days: int = 1,
 ) -> tuple[str, str, str]:
     """Return (subject, plain_text, gmail_safe_html) for a Daily Rarest Planes digest."""
+    rhythm = f"Many people get this email, so yours comes every {every_days} days. The website has a new summary every day." if every_days > 1 else ""
     top_label = ""
     if planes:
         lead = planes[0]
@@ -167,8 +173,13 @@ def render_daily_summary_email(
             f"{idx}. [{p.get('local_time')}] {p.get('callsign') or 'N/A'} ({p.get('aircraft_type') or 'UNK'}) "
             f"| Rarity {p.get('rarity_score')}/100 | CPA {cpa} | Alt {alt} | {reasons}"
         )
-    lines.extend(["", f"Open full summary: {public_url.rstrip('/')}/summaries"])
+    link = f"{public_url.rstrip('/')}/summaries" if public_url else ""
+    lines.extend(["", *([f"Open full summary: {link}"] if link else []), *([rhythm] if rhythm else [])])
     text_body = "\n".join(lines)
+    button = (
+        f"<a href=\"{escape(link, quote=True)}\" style=\"display:inline-block;padding:10px 18px;border-radius:8px;background:#38bdf8;color:#082f49;text-decoration:none;font-weight:700;font-size:13px\">Open Interactive Summary</a>"
+        if link else ""
+    )
 
     rows_html = []
     for p in planes:
@@ -204,7 +215,8 @@ def render_daily_summary_email(
         f"<div style=\"background:#111c33;border-left:3px solid #38bdf8;padding:14px 16px;border-radius:8px;color:#e2e8f0;line-height:1.55;font-size:14px\">{escape(narrative)}</div>"
         f"{table_html}"
         f"<div style=\"margin-top:20px;text-align:center\">"
-        f"<a href=\"{escape(public_url.rstrip('/') + '/summaries', quote=True)}\" style=\"display:inline-block;padding:10px 18px;border-radius:8px;background:#38bdf8;color:#082f49;text-decoration:none;font-weight:700;font-size:13px\">Open Interactive Summary</a>"
+        f"{button}"
+        f"<p style=\"color:#94a3b8;font-size:12px\">{rhythm}</p>"
         f"</div>"
         f"</div></div>"
     )
@@ -217,16 +229,23 @@ async def generate_and_deliver_summary_for_user(
     now_utc: datetime | None = None,
     force: bool = False,
     dry_run: bool = False,
+    email_turn: bool = True,
+    email_every: int = 1,
     db: V7Database = v7_db,
     mailer: EmailManager = email_manager,
 ) -> dict[str, Any]:
-    """Build, store, and optionally deliver (Web Push + Email) a user's Daily Rarest Planes summary."""
-    user = await db.afetch_one("SELECT * FROM users WHERE id = ?", (user_id,))
+    """Build, store, and optionally deliver (Web Push + Email) a user's Daily Rarest Planes summary.
+
+    Without `email_turn` it goes by push and to the website only, see `email_every_days`.
+    """
+    user, cfg, rarity_cfg = await db.aread(lambda books: (
+        books.fetch_one("SELECT * FROM users WHERE id = ?", (user_id,)),
+        books.fetch_one("SELECT * FROM daily_summary_settings WHERE user_id = ?", (user_id,)) or {},
+        get_user_rarity_config(user_id, db=books),
+    ))
     if not user or bool(user["is_suspended"]):
         raise ValueError("User not found or suspended.")
 
-    cfg = await db.afetch_one("SELECT * FROM daily_summary_settings WHERE user_id = ?", (user_id,)) or {}
-    rarity_cfg = get_user_rarity_config(user_id, db=db)
     tz_name = str(cfg.get("timezone") or user.get("timezone") or "UTC")
     try:
         tz = ZoneInfo(tz_name)
@@ -280,21 +299,21 @@ async def generate_and_deliver_summary_for_user(
             }
         )
 
-    include_ai = bool(cfg.get("include_ai_narrative", 1))
+    include_ai = bool(cfg.get("include_ai_narrative", 1)) and not extras_paused()
     narrative, ai_source = await generate_ai_summary_narrative(
         username=str(user["username"]),
         local_date=local_date,
         planes=planes,
         include_ai=include_ai,
     )
-    public_url = settings.v7_public_base_url.strip() or "https://planealerts.xtenrore.com"
     subject, text_body, html_body = render_daily_summary_email(
         username=str(user["username"]),
         local_date=local_date,
         tz_name=tz_name,
         narrative=narrative,
         planes=planes,
-        public_url=public_url,
+        public_url=configured_address(),
+        every_days=email_every,
     )
 
     if dry_run:
@@ -338,7 +357,7 @@ async def generate_and_deliver_summary_for_user(
         else:
             push_status = "failed"
 
-    if bool(cfg.get("deliver_email", 1)) and user.get("email"):
+    if email_turn and bool(cfg.get("deliver_email", 1)) and user.get("email"):
         e_res = await mailer.send_email(
             EmailMessagePayload(
                 to=str(user["email"]),
@@ -352,15 +371,18 @@ async def generate_and_deliver_summary_for_user(
             ),
             owner_user_id=user_id,
         )
-        email_status = "sent" if e_res.ok else "failed"
+        # No emails left for today is not a fault that another try could mend. The summary is on the website.
+        used_up = getattr(e_res, "reason", "") == "used_up"
+        email_status = "sent" if e_res.ok else "skipped" if used_up else "failed"
         email_provider_used = e_res.provider_type
 
     # Every channel failing is not a delivery: leave the day open so the scheduler tries again.
     delivered = "sent" in {push_status, email_status} or "failed" not in {push_status, email_status}
     summary_id = uuid4().hex
     now_iso = now.isoformat()
-    with db.connection(write=True) as conn:
-        conn.execute(
+
+    def save(books: OneConnection) -> None:
+        books.execute(
             """
             INSERT INTO daily_summaries (
                 id, user_id, local_date, plane_count, top_planes_json,
@@ -383,7 +405,7 @@ async def generate_and_deliver_summary_for_user(
                 len(planes),
                 json.dumps(planes, separators=(",", ":")),
                 narrative,
-                html_body,
+                "",  # the email itself is not kept: nothing reads it, and it was 10 KB for everybody every day
                 push_status,
                 email_status,
                 email_provider_used,
@@ -391,11 +413,12 @@ async def generate_and_deliver_summary_for_user(
             ),
         )
         if delivered:
-            conn.execute(
+            books.execute(
                 "UPDATE daily_summary_settings SET last_sent_local_date = ?, updated_at = ? WHERE user_id = ?",
                 (local_date, now_iso, user_id),
             )
 
+    await db.awrite(save)
     return {
         "id": summary_id,
         "user_id": user_id,
@@ -413,10 +436,11 @@ async def generate_and_deliver_summary_for_user(
 
 
 _RETRY_DELAYS_S = (900.0, 3600.0)
+_SIDE_BY_SIDE = 6
 _failed_attempts: dict[tuple[str, str], tuple[int, datetime]] = {}
 
 
-def _note_failed_attempt(user_id: str, local_date: str, now: datetime, db: V7Database) -> None:
+async def _note_failed_attempt(user_id: str, local_date: str, now: datetime, db: V7Database) -> None:
     """Plan the next attempt, or close the day once the retries are used up."""
     key = (user_id, local_date)
     attempts = _failed_attempts.get(key, (0, now))[0] + 1
@@ -426,10 +450,42 @@ def _note_failed_attempt(user_id: str, local_date: str, now: datetime, db: V7Dat
         return
     _failed_attempts.pop(key, None)
     logger.error("daily_summary_undelivered user=%s attempt=%d action=give_up", user_id, attempts)
-    db.execute(
+    await db.aexecute(
         "UPDATE daily_summary_settings SET last_sent_local_date = ?, updated_at = ? WHERE user_id = ?",
         (local_date, now.isoformat(), user_id),
     )
+
+
+def _want_shared_email(books: OneConnection) -> list[str]:
+    """Everybody who wants the summary by email and has no sender of their own, always in the same order."""
+    return [str(row["user_id"]) for row in books.fetch_all(
+        """
+        SELECT d.user_id FROM daily_summary_settings d JOIN users u ON u.id = d.user_id
+        WHERE d.enabled = 1 AND d.deliver_email = 1 AND u.is_suspended = 0 AND u.is_verified = 1
+          AND NOT EXISTS (SELECT 1 FROM email_providers p WHERE p.owner_user_id = d.user_id AND p.enabled = 1)
+        ORDER BY d.user_id
+        """
+    )]
+
+
+def email_every_days(books: OneConnection) -> int:
+    """On every how many days a summary goes out by email.
+
+    The server may send only a few emails a day beside sign-in codes. When more people want theirs than that, everybody
+    takes turns: every second day, every third day, and so on, instead of the same early risers every time.
+    """
+    senders = books.fetch_all("SELECT * FROM email_providers WHERE owner_user_id IS NULL AND enabled = 1")
+    shares = [extras_a_day(row) for row in senders]
+    return 1 if not shares or 0 in shares else max(1, math.ceil(len(_want_shared_email(books)) / sum(shares)))
+
+
+async def _email_turns(user_ids: list[str], now: datetime, db: V7Database) -> tuple[set[str], int]:
+    """Who of these gets the summary by email today, and on every how many days that is."""
+    if not user_ids:
+        return set(), 1
+    waiting, every = await db.aread(lambda books: (_want_shared_email(books), email_every_days(books)))
+    today = now.date().toordinal()
+    return set(user_ids) - {uid for place, uid in enumerate(waiting) if (place + today) % every}, every
 
 
 async def run_due_daily_summaries(
@@ -439,7 +495,7 @@ async def run_due_daily_summaries(
     mailer: EmailManager = email_manager,
 ) -> dict[str, Any]:
     """Find and process every user whose local clock has reached their chosen daily summary time."""
-    if not bool(db.get_setting("daily_summaries_global_enabled", True)):
+    if not bool(await db.aget_setting("daily_summaries_global_enabled", True)):
         return {"skipped": True, "reason": "disabled_globally", "processed": 0, "results": []}
 
     now = now_utc or datetime.now(timezone.utc)
@@ -476,20 +532,26 @@ async def run_due_daily_summaries(
             due_user_ids.append(str(row["user_id"]))
             due_dates[str(row["user_id"])] = local_date
 
-    results: list[dict[str, Any]] = []
-    for uid in due_user_ids:
-        try:
-            res = await generate_and_deliver_summary_for_user(uid, now_utc=now, db=db, mailer=mailer)
-            results.append(res)
-            if res.get("delivered", True):
-                _failed_attempts.pop((uid, due_dates[uid]), None)
-            else:
-                _note_failed_attempt(uid, due_dates[uid], now, db)
-        except Exception as exc:
-            _note_failed_attempt(uid, due_dates[uid], now, db)
-            logger.warning("Daily summary failed for user %s: %s", uid, exc)
-            results.append({"user_id": uid, "error": str(exc)})
+    turns, every = await _email_turns(due_user_ids, now, db)
+    room = asyncio.Semaphore(_SIDE_BY_SIDE)
 
+    async def deliver(uid: str) -> dict[str, Any]:
+        async with room:
+            try:
+                res = await generate_and_deliver_summary_for_user(
+                    uid, now_utc=now, email_turn=uid in turns, email_every=every, db=db, mailer=mailer
+                )
+                if res.get("delivered", True):
+                    _failed_attempts.pop((uid, due_dates[uid]), None)
+                else:
+                    await _note_failed_attempt(uid, due_dates[uid], now, db)
+                return res
+            except Exception as exc:
+                logger.warning("Daily summary failed for user %s: %s", uid, exc)
+                await _note_failed_attempt(uid, due_dates[uid], now, db)
+                return {"user_id": uid, "error": str(exc)}
+
+    results = await asyncio.gather(*(deliver(uid) for uid in due_user_ids))
     return {"skipped": False, "processed": len(results), "results": results}
 
 
