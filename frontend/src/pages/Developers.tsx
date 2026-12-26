@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Check, Copy, Play } from "lucide-react";
-import { copyToClipboard } from "@/lib/api";
+import { API, API_SHOWN, copyToClipboard } from "@/lib/api";
 import { feet } from "@/lib/format";
 import { Brand, Button, Input, PlaneGlyph, Segmented } from "@/ui/kit";
 import { HourChart } from "@/ui/HourChart";
@@ -57,7 +57,7 @@ export function Developers() {
     const id = ++seq.current; setBusy(true); setErr("");
     const t = performance.now();
     try {
-      const r = await fetch(url, { headers: { Accept: "application/json" } });
+      const r = await fetch(API + url, { headers: { Accept: "application/json" } });
       const body = await r.json().catch(() => null);
       if (id === seq.current) setReply({ id: e.id, vals: { ...v }, status: r.status, ms: performance.now() - t, body, left: r.headers.get("x-ratelimit-remaining-minute"), day: r.headers.get("x-ratelimit-remaining-day"), url });
     } catch { if (id === seq.current) { setErr("The request did not reach the server."); setReply(null); } } finally { if (id === seq.current) setBusy(false); }
@@ -65,7 +65,7 @@ export function Developers() {
   useEffect(() => { document.title = "API · Plane Alerts"; void send(); /* first call on open */ // eslint-disable-next-line
   }, []);
   const pick = (e: Endpoint) => { setEp(e); setReply(null); setErr(""); };
-  const full = `${location.origin}${path}`;
+  const full = `${API_SHOWN}${path}`;
   const code = lang === "curl" ? `curl "${full}"` : lang === "js" ? `const res = await fetch("${full}");\nconst data = await res.json();` : `import requests\n\ndata = requests.get("${full}", timeout=10).json()`;
   const quota = reply?.left ? Number(reply.left) : null;
   const pic = reply && reply.status === 200 && reply.id === ep.id ? <Picture id={ep.id} body={reply.body} params={reply.vals} /> : null;

@@ -21,6 +21,8 @@ from typing import Any
 from anyio import to_thread
 from fastapi import HTTPException, status
 
+from app.site_origins import open_to
+
 logger = logging.getLogger(__name__)
 
 _SESSION_COOKIE = b"pa_v7_session="
@@ -277,7 +279,7 @@ async def _come_back(scope: Scope, send: Send, why: str) -> None:
         "status": busy.status_code,
         "headers": [
             (b"content-type", kind), (b"content-length", str(len(body)).encode()), (b"cache-control", b"no-store"),
-            (b"retry-after", (busy.headers or {})["Retry-After"].encode()), (b"access-control-allow-origin", b"*"),
+            (b"retry-after", (busy.headers or {})["Retry-After"].encode()), *open_to(scope),
         ],
     })
     await send({"type": "http.response.body", "body": b"" if scope["method"] == "HEAD" else body})

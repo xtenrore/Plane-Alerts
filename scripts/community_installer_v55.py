@@ -428,7 +428,7 @@ def configure(root: Path, *, reconfigure: bool = False) -> dict[str, Any]:
     )
     if exposure_choice == 2:
         updates["V7_EXPOSURE_MODE"] = "lan_plus_cloud"
-        cloud_url = current.get("V7_CLOUD_URL") or "https://planealerts.xtenrore.com"
+        cloud_url = current.get("V7_CLOUD_URL") or "https://planealerts-api.xtenrore.com"
         updates["V7_CLOUD_URL"] = cloud_url
         if not current.get("V7_NODE_TOKEN"):
             lan_ip = detect_lan_ip()
