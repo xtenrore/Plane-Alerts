@@ -217,7 +217,7 @@ async def test_waiting_alert_survives_a_plane_that_is_later_than_thought(web):
 async def test_alert_taken_back_before_it_arrived_can_be_given_again(web, monkeypatch):
     web.service.answer = lambda _request: httpx.Response(503)
     far = _plane(latitude=51.5007 + 0.2)  # 22 km away; the radius is 15
-    seen = SimpleNamespace(timestamp=time.time() - 200.0, latitude=far.latitude, longitude=far.longitude, altitude_m=3000.0)
+    seen = SimpleNamespace(speed_kts=250.0, on_ground=False, timestamp=time.time() - 200.0, latitude=far.latitude, longitude=far.longitude, altitude_m=3000.0)
     monkeypatch.setattr(monitor, "_history", SimpleNamespace(get=lambda _icao: [seen]))
 
     async def reports(count, **prediction):
@@ -306,7 +306,7 @@ async def test_list_of_passes_shows_what_really_happened(web):
 
 async def test_aircraft_that_turned_away_leaves_the_list_of_passes(web, monkeypatch):
     far = _plane(latitude=51.5007 + 0.2)  # 22 km away; the radius is 15
-    seen = SimpleNamespace(timestamp=time.time() - 60.0, latitude=far.latitude, longitude=far.longitude, altitude_m=3000.0)
+    seen = SimpleNamespace(speed_kts=250.0, on_ground=False, timestamp=time.time() - 60.0, latitude=far.latitude, longitude=far.longitude, altitude_m=3000.0)
     monkeypatch.setattr(monitor, "_history", SimpleNamespace(get=lambda _icao: [seen]))
 
     async def three_reports(**prediction):
