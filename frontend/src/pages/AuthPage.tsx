@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/auth";
 import { errText } from "@/lib/format";
 import { useStill } from "@/lib/scrub";
 import { Brand, Button, Input, Note } from "@/ui/kit";
+import { Captcha, type CaptchaHandle } from "@/ui/Captcha";
 import { Flow } from "./landing/flow";
 import "./landing/landing.css";
 
@@ -75,11 +76,13 @@ export function AuthPage() {
   };
   const explain = (err: unknown, fallback: string) => { const t = trouble(err); return t.code === "no_code" && t.retry_at ? noCodes(t.retry_at) : errText(err, fallback); };
 
+  const guarded = Boolean(config?.captcha_site_key) && (mode === "login" || mode === "register" || mode === "forgot"), check = useRef<CaptchaHandle>(null);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault(); setBusy(true); setError("");
     try {
+      const proof = guarded ? await check.current?.take() : undefined;
       if (mode === "login") {
-        try { await apiPost("/api/v7/auth/login", { identifier: f.identifier.trim(), password: f.password }); }
+        try { await apiPost("/api/v7/auth/login", { identifier: f.identifier.trim(), password: f.password }, proof); }
         catch (err) {
           const d = trouble(err);
           if (d.code === "email_not_verified") { set("email")(d.email || f.identifier); setCodeSent(false); go("verify", "Your email still needs verifying. Use the code we sent, or ask for a new one."); return; }
@@ -87,10 +90,10 @@ export function AuthPage() {
         }
         await refresh();
       } else if (mode === "register") {
-        const r = await apiPost<{ status: string; message?: string; email_delivery?: Delivery }>("/api/v7/auth/register", { email: f.email, username: f.username, password: f.password, display_name: f.display || f.username, timezone: tz, invite_code: f.invite });
+        const r = await apiPost<{ status: string; message?: string; email_delivery?: Delivery }>("/api/v7/auth/register", { email: f.email, username: f.username, password: f.password, display_name: f.display || f.username, timezone: tz, invite_code: f.invite }, proof);
         if (r.status === "verification_required") go("verify", ...told(r.email_delivery, r.message || "")); else await refresh();
       } else if (mode === "verify") { await apiPost("/api/v7/auth/verify-email", { email: f.email, code: f.code.trim(), password: f.password }); await refresh(); }
-      else if (mode === "forgot") { await apiPost("/api/v7/auth/forgot-password", { email: f.email }); go("reset", "If that email has an account, a code is on its way."); }
+      else if (mode === "forgot") { await apiPost("/api/v7/auth/forgot-password", { email: f.email }, proof); go("reset", "If that email has an account, a code is on its way."); }
       else if (mode === "reset") { await apiPost("/api/v7/auth/reset-password", { email: f.email, code: f.code.trim(), new_password: f.next }); setF((p) => ({ ...p, identifier: p.email, password: "", code: "", next: "" })); go("login", "Password changed. Sign in with the new one."); }
       else { target.current = "/admin-v7"; await apiPost("/api/v7/auth/bootstrap-owner", { email: f.email, username: f.username, password: f.password, display_name: f.display || f.username, timezone: tz, setup_code: f.setup.trim() }); await refresh(); }
     } catch (err) {
@@ -126,6 +129,7 @@ export function AuthPage() {
             {mode === "register" && config?.invite_only_mode ? <Input label="Invite code" value={f.invite} onChange={(v) => set("invite")(v.toUpperCase())} code placeholder="PA-XXXX-XXXX-XXXX" required /> : null}
             {mode === "bootstrap" && (askSetup || config?.setup_code_needed) ? <Input label="Setup code" value={f.setup} onChange={(v) => set("setup")(v.toUpperCase())} code autoComplete="off" hint="You are not in the server's home network. The code is in the file setup-code.txt in its data folder." required /> : null}</> : null}
           {mode === "forgot" ? email : null}{mode === "verify" ? <>{email}{code}</> : null}{mode === "reset" ? <>{email}{code}<Input label="New password" type="password" value={f.next} onChange={set("next")} autoComplete="new-password" minLength={8} required /></> : null}
+          {guarded ? <Captcha ref={check} siteKey={config!.captcha_site_key!} /> : null}
           <Button type="submit" variant="sign" size="lg" wide busy={busy || line > 0} disabled={Boolean(closed)}>{line ? "Waiting for a free place" : copy.go}{busy || line ? null : <ArrowRight aria-hidden />}</Button>
           <div className="auth-links">
             {mode === "login" ? <><button type="button" onClick={() => go("register")}>Create an account</button><button type="button" onClick={() => go("forgot")}>Forgot password</button></> : null}

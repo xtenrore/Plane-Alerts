@@ -33,6 +33,7 @@ from app.v7.db import v7_db
 from app.v7.email.manager import email_manager
 from app.v7.frontend_routes import frontend_router, has_built_frontend, serve_spa_index
 from app.v7.housekeeping import accounts_housekeeping_loop
+from app.v7.live_pages import live_pages
 from app.v7.own_keys import own_keys_loop
 from app.v7.public_api_v1 import router as public_api_v1_router
 from app.v7.relay_client import community_relay_client
@@ -225,6 +226,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     storage_task = asyncio.create_task(_until_it_works(open_storage, tried[1]), name="storage-connect")
     await asyncio.wait({asyncio.create_task(event.wait()) for event in tried}, timeout=10.0)
 
+    storage_runtime.on_saved = live_pages.note
     key_count = opensky_key_manager.load_keys()
     logger.info("OpenSky key manager: %d key(s) available.", key_count)
     await init_services()

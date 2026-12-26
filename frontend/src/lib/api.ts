@@ -40,10 +40,11 @@ export function getCookie(name: string): string {
   return match ? decodeURIComponent(match[1]) : "";
 }
 
-async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
+async function request<T>(method: string, url: string, body?: unknown, proof?: string): Promise<T> {
   const headers: Record<string, string> = {
     Accept: "application/json",
   };
+  if (proof) headers["X-Captcha"] = proof;
   const isMutating = method !== "GET" && method !== "HEAD";
   if (isMutating) {
     const csrf = API ? csrfTold : getCookie("pa_v7_csrf");
@@ -112,7 +113,7 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
 }
 
 export const apiGet = <T>(url: string) => request<T>("GET", url);
-export const apiPost = <T>(url: string, body?: unknown) => request<T>("POST", url, body);
+export const apiPost = <T>(url: string, body?: unknown, proof?: string) => request<T>("POST", url, body, proof);
 export const apiPatch = <T>(url: string, body?: unknown) => request<T>("PATCH", url, body);
 export const apiDelete = <T>(url: string) => request<T>("DELETE", url);
 

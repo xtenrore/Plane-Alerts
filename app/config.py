@@ -92,6 +92,8 @@ class Settings(BaseSettings):
     v7_session_ttl_days: int = 30
     v7_verification_code_ttl_minutes: int = 15
     v7_public_base_url: str = ""
+    turnstile_site_key: str = ""  # both together switch the captcha on
+    turnstile_secret_key: str = ""
     v7_site_origins: str = ""  # websites at another address that may sign people in here, separated by commas
     v7_exposure_mode: str = "lan_only"
     v7_cloud_url: str = "https://planealerts-api.xtenrore.com"
