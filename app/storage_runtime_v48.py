@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 import logging
 import time
@@ -81,6 +82,7 @@ class StorageRuntimeV48:
         self._config_invalidated = True
 
         # Ordered by the last update, the oldest first.
+        self.on_saved: Callable[[int, str, dict[str, Any]], None] | None = None  # open pages want to know
         self._approach: OrderedDict[tuple[int, str], dict[str, Any]] = OrderedDict()
         self._approach_versions: dict[tuple[int, str], int] = {}
         self._user_aircraft: dict[int, set[str]] = {}
@@ -452,7 +454,9 @@ class StorageRuntimeV48:
                     if key in self._dirty:
                         self._dirty.move_to_end(key)  # the others get their turn before the next try
                 raise
-            for (key, version, _), stored in zip(batch, results):
+            for (key, version, document), stored in zip(batch, results):
+                if self.on_saved is not None and not isinstance(stored, Exception):
+                    self.on_saved(key[0], key[1], document)
                 unchanged = self._approach_versions.get(key, 0) == version
                 if isinstance(stored, Exception):
                     storage_metrics.record_drop(optional=False)

@@ -54,7 +54,7 @@ class SiteOrigins:
             return
         extra = open_to(scope)
         if scope["method"] == "OPTIONS" and any(name == b"access-control-request-method" for name, _ in scope["headers"]):
-            extra += [(b"access-control-allow-methods", b"GET, POST, PATCH, PUT, DELETE"), (b"access-control-allow-headers", b"Accept, Content-Type, X-CSRF-Token"),
+            extra += [(b"access-control-allow-methods", b"GET, POST, PATCH, PUT, DELETE"), (b"access-control-allow-headers", b"Accept, Content-Type, X-CSRF-Token, X-Captcha"),
                       (b"access-control-max-age", str(_PREFLIGHT_LASTS_S).encode()), (b"content-length", b"0")]
             await send({"type": "http.response.start", "status": 204, "headers": extra})
             await send({"type": "http.response.body", "body": b""})

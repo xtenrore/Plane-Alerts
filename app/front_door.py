@@ -26,6 +26,7 @@ from app.site_origins import open_to
 logger = logging.getLogger(__name__)
 
 _SESSION_COOKIE = b"pa_v7_session="
+_STAY_OPEN = frozenset({"/api/v7/me/live"})
 _ALWAYS = frozenset({"/health", "/ready", "/webhook"})
 _NEARLY_IN = frozenset({"/api/v7/auth/verify-email"})  # their sign-up is only complete with this step
 _READ_HEADERS = frozenset({b"accept", b"cookie", b"user-agent", b"cf-connecting-ip", b"x-forwarded-for"})
@@ -222,7 +223,9 @@ class FrontDoor:
             answering = True
             await send(message)
 
-        crowd.inside += 1
+        # A line that stays open for hours is no work to be done, so it does not make the server look full.
+        counts = int(scope["path"] not in _STAY_OPEN)
+        crowd.inside += counts
         try:
             await self._app(scope, receive, watched_send)
         except sqlite3.OperationalError as exc:  # locked by another program, or the disk is full
@@ -231,7 +234,7 @@ class FrontDoor:
             logger.warning("database_unavailable path=%s error=%s", scope["path"], exc)
             await _come_back(scope, send, "The server cannot read or save anything at the moment.")
         finally:
-            crowd.inside -= 1
+            crowd.inside -= counts
 
     async def _may_come_in(self, scope: Scope) -> bool:
         headers = {name: value for name, value in scope["headers"] if name in _READ_HEADERS}
