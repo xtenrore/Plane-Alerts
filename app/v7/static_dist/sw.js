@@ -1,9 +1,6 @@
 /* Plane Alerts service worker: web push on iOS, Android and desktop */
 "use strict";
 
-/* Filled in when the site is built for an address of its own, see vite.config.ts. */
-const API = "";
-
 const CACHE_NAME = "plane-alerts-v7-shell-v5";
 /* The server sends the plain paths. The suffix makes devices fetch the current artwork. */
 const art = (p) => (/^\/icons\/[\w-]+\.png$/.test(p) ? `${p}?v=fin` : p);
@@ -70,7 +67,7 @@ self.addEventListener("push", (event) => {
 
   const ackPromise =
     options.data && options.data.delivery_id && options.data.ack_token
-      ? fetch(API + "/api/v7/push/ack", {
+      ? fetch("/api/v7/push/ack", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
