@@ -330,7 +330,7 @@ class ADSBFiProvider(_V2Provider):
     base_cooldown_s = 5.0
     auth_base_cooldown_s = 60.0
     auth_max_cooldown_s = 1800.0
-    _min_interval = 1.1
+    _min_interval = 1.2  # a question can arrive a little earlier or later than it was sent
 
     def __init__(self) -> None:
         super().__init__()
@@ -348,9 +348,9 @@ class ADSBFiProvider(_V2Provider):
                 self._newer_address = not self._newer_address
             raise
 
-    async def get_flights(self, callsigns: list[str]) -> list[NormalizedAircraft]:
-        """Where are these flights? One question covers many, anywhere in the world."""
-        return await self._get(f"callsign/{','.join(callsigns)}")
+    async def get_flights(self, addresses: list[str]) -> list[NormalizedAircraft]:
+        """Where are these aircraft, by their 24-bit addresses? One question covers many, anywhere in the world."""
+        return await self._get(f"icao/{','.join(addresses)}")
 
 
 class AirplanesLiveProvider(_V2Provider):
