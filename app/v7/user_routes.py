@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import logging
 import re
+import time
 from typing import Any
 from uuid import uuid4
 
@@ -171,6 +172,18 @@ def _build_category_catalog() -> list[dict[str, Any]]:
     return catalog
 
 
+async def _own_receiver() -> dict[str, Any] | None:
+    """The receiver of this server, for the option on each profile. None on the public site, where nobody has one."""
+    from app.config import settings
+    from app.worker.monitor import get_provider_manager
+
+    mode = str(await v7_db.aget_setting("exposure_mode", settings.v7_exposure_mode or "lan_only"))
+    local = get_provider_manager().local
+    if "hosted" in (mode, settings.v7_exposure_mode) or not local.configured:
+        return None
+    return {"heard": 0.0 < time.time() - local.last_success_time <= 60.0}
+
+
 def _decode_profile(row: dict[str, Any]) -> dict[str, Any]:
     out = dict(row)
     out["is_active"] = bool(out.get("is_active"))
@@ -200,6 +213,7 @@ async def list_my_profiles(ctx: AuthContext = Depends(require_auth)) -> dict[str
         "profiles": [_decode_profile(r) for r in rows],
         "available_categories": [k for k in AIRCRAFT_CATEGORIES.keys() if k != "All Aircraft"],
         "category_catalog": _build_category_catalog(),
+        "receiver": await _own_receiver(),
     }
 
 

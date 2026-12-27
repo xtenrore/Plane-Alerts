@@ -302,7 +302,9 @@ class Lookout:
         """A receiver of our own costs nothing, so it is read all the time, for all areas at once."""
         local = monitor.get_provider_manager().local
         await asyncio.sleep(LOCAL_RECEIVER_S)
-        if self.watched and local.reserve(ALERTS):
+        # A profile can say that it does without the receiver, for example while its antenna is being moved.
+        wanted = any((user.get("preferences") or {}).get("use_receiver", True) for user in self.users)
+        if self.watched and wanted and local.reserve(ALERTS):
             rows = await monitor.get_provider_manager().answer(local, local.get_aircraft_in_area(0.0, 0.0, 20_000))
             self.sky.take(rows or [], time.time(), self.index)
 

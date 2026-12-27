@@ -1,13 +1,13 @@
 export interface PlaneLinks { flightradar24?: string; adsb_fi?: string; adsb_lol?: string }
 export interface FilterCfg { selected_categories: string[]; custom_aircraft: string[]; disabled_types: string[] }
 export interface CategoryItem { name: string; description: string; sample_codes: string[]; total_codes: number }
-export interface Rules { excluded_airlines?: string[]; excluded_airlines_by_type?: Record<string, string[]>; custom_predicates?: Record<string, unknown>[]; poor_conditions_mode?: "suppress" | "alert_with_warning"; is_custom_profile?: boolean; custom_summary?: string[]; [k: string]: unknown }
+export interface Rules { excluded_airlines?: string[]; excluded_airlines_by_type?: Record<string, string[]>; custom_predicates?: Record<string, unknown>[]; poor_conditions_mode?: "suppress" | "alert_with_warning"; is_custom_profile?: boolean; custom_summary?: string[]; use_receiver?: boolean; [k: string]: unknown }
 export interface Profile {
   id: string; name: string; is_active: boolean; latitude: number | null; longitude: number | null; radius_km: number;
   min_alt_ft: number | null; max_alt_ft: number | null; min_elevation_deg: number | null; notifications_enabled: boolean;
   location_mode?: string; location_interval_minutes?: number; filter?: FilterCfg; rules?: Rules;
 }
-export interface ProfilesRes { profiles: Profile[]; available_categories: string[]; category_catalog: CategoryItem[] }
+export interface ProfilesRes { profiles: Profile[]; available_categories: string[]; category_catalog: CategoryItem[]; receiver?: { heard: boolean } | null }
 export interface PushSub { id: string; device_label: string; platform: string; browser: string; is_active: number; last_push_at: string | null; last_error: string }
 export interface TelegramLink { linked: boolean; enabled: boolean; link?: { telegram_username?: string; telegram_user_id?: number } | null }
 export interface Rarity { preset: string; min_rarity_score: number; categories: string[]; always_rare_types: string[]; always_rare_prefixes: string[]; ignore_types: string[]; novelty_window_days: number }
