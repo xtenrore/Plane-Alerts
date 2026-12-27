@@ -748,8 +748,26 @@ async def _set(video_id: str, **values: Any) -> bool:
     return bool(await v7_db.aexecute(f"UPDATE videos SET {names} WHERE id = ? AND status = 'uploading'", (*values.values(), video_id)))
 
 
+_publishing = False
+
+
 async def publish_next(now: datetime | None = None) -> bool:
-    """Publish one video that is due. True when there was one."""
+    """Publish one video that is due. True when there was one.
+
+    One at a time: an upload that is under way looks exactly like an interrupted one, so a second loop would go on with
+    it and both would send the same pieces.
+    """
+    global _publishing
+    if _publishing:
+        return False
+    _publishing = True
+    try:
+        return await _publish_next(now)
+    finally:
+        _publishing = False
+
+
+async def _publish_next(now: datetime | None) -> bool:
     now, account = now or datetime.now(timezone.utc), await _account()
     if not account.get("token_encrypted") or account["trouble"] or account["locked"] or (account["pause_until"] or "") > now.isoformat():
         return False
