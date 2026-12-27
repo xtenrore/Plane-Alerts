@@ -4,6 +4,7 @@ The suite is also run inside the live install, where .env points at the real dat
 A test that drives the full alert chain would then load the real users and send them
 real push notifications. These paths are set before any app module reads its settings.
 """
+import sys
 import atexit
 import os
 import shutil
@@ -47,3 +48,6 @@ def _no_picture_of_the_world_from_another_test():
 
     for name, value in vars(World()).items():
         setattr(world, name, value)
+    engine = sys.modules.get("app.intelligence.next60_engine_v61")
+    if engine is not None:
+        engine._said_before.clear()

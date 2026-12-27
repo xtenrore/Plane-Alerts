@@ -2,6 +2,13 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v9.3.0 — It Gets Up Again by Itself
+
+- **Recovery:** A part of the server that stops or hangs is started again by itself, without restarting the rest. After five failures in half an hour it stops trying and the owner is told. A server that is completely frozen is restarted by the system.
+- **Uptime:** A new admin page shows how long the server was up, every outage with its cause, and memory, processor, answer times and more for up to 90 days.
+- **When the server is away:** The page says so instead of failing, shows the last known flights with their age, tells whether it is your own connection, and comes back by itself.
+- **Next 60 checks itself:** The server compares its lists with what really flew past and writes every mistake to the Prediction Lab.
+
 ## v9.2.0 — The Website at Cloudflare, and Pages That Know at Once
 
 - **Website on Cloudflare:** The official site can be served by Cloudflare Pages while the server at home only answers questions. Pages arrive from a place near the visitor. Home servers keep one address and need nothing.

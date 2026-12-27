@@ -565,10 +565,6 @@ async def get_my_next60(
     ctx: AuthContext = Depends(require_auth),
 ) -> dict[str, Any]:
     """Return planes predicted to pass the user's active profile in the next 60 minutes."""
-    from app.bot import next60 as watched
-    from app.intelligence import next60_engine_v61 as engine
-    from app.intelligence.next60_desk import NotNow
-
     prof = await v7_db.afetch_one(
         "SELECT * FROM user_profiles WHERE user_id = ? AND (? = '' OR id = ?) ORDER BY is_active DESC, created_at ASC LIMIT 1",
         (ctx.user_id, profile_id or "", profile_id or ""),
@@ -576,17 +572,25 @@ async def get_my_next60(
     now = datetime.now(timezone.utc)
     if not prof or prof.get("latitude") is None or prof.get("longitude") is None:
         return {"generated_at": now.isoformat(), "profile": None, "rows": [], "count": 0, "incomplete": False}
+    return await upcoming_for(ctx.user_id, prof, now)
+
+
+async def upcoming_for(user_id: str, prof: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """The list as this person sees it. The audit of the list (next60_audit.py) reads exactly the same."""
+    from app.bot import next60 as watched
+    from app.intelligence import next60_engine_v61 as engine
+    from app.intelligence.next60_desk import NotNow
 
     decoded = _decode_profile(prof)
     latitude, longitude = float(decoded["latitude"]), float(decoded["longitude"])
-    synth_uid = v7_synthetic_user_id(ctx.user_id)
+    synth_uid = v7_synthetic_user_id(user_id)
     forecast, live, not_coming, passed = await asyncio.gather(
         engine.member_forecast(
             latitude=latitude, longitude=longitude, radius_km=float(decoded.get("radius_km") or 15.0), prefs=_wanted_aircraft(decoded)
         ),
         watched._live_docs(synth_uid, now),
         watched.flights_not_coming(synth_uid, now),
-        _just_passed(ctx.user_id, now),
+        _just_passed(user_id, now),
         return_exceptions=True,
     )
     for part, failure in (("forecast", forecast), ("live", live), ("not_coming", not_coming), ("passed", passed)):
@@ -619,7 +623,7 @@ async def get_my_next60(
         "rows": rows[: engine.ROWS],
         "count": len(rows[: engine.ROWS]),
         "incomplete": isinstance(forecast, BaseException),
-        "own_sky": own_keys.has_picture(ctx.user_id),
+        "own_sky": own_keys.has_picture(user_id),
     }
 
 

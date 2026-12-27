@@ -1,15 +1,18 @@
 """Community LAN Node Pairing, Zero-Port-Forwarding WebSocket Relay & Public Hoster Leaderboard."""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
 import secrets
+import sqlite3
 from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, Field
 
+from app.blackbox import blackbox
 from app.intelligence.next60_desk import Desk
 from app.v7.db import OneConnection, utc_now_iso, v7_db
 from app.v7.relay import relay_hub
@@ -503,10 +506,16 @@ async def _make_board(sort: str) -> dict[str, Any]:
     ) or {}
 
     aircraft, passes, rare = (int(server_row.get(f"server_{name}") or 0) for name in ("aircraft_tracked", "passes_detected", "rare_passes"))
-    hours = 0.0
+    hours, days = 0.0, 1
     if server_row.get("first_spotted_at"):
         first = datetime.fromisoformat(str(server_row["first_spotted_at"]).replace("Z", "+00:00"))
-        hours = round(max(0.0, (datetime.now(timezone.utc) - first).total_seconds() / 3600.0), 1)
+        since_s = (datetime.now(timezone.utc) - first).total_seconds()
+        days = int(max(0.0, since_s) // 86400) + 1
+        try:
+            since_s -= await asyncio.to_thread(blackbox.away_s, first.timestamp())
+        except (OSError, sqlite3.Error):
+            logger.warning("leaderboard_without_outages", exc_info=True)
+        hours = round(max(0.0, since_s / 3600.0), 1)
     leaders.append(
         {
             "rank": 0,
@@ -519,7 +528,7 @@ async def _make_board(sort: str) -> dict[str, Any]:
             "is_online": True,
             "score": passes + rare * 10,
             "uptime_hours": hours,
-            "current_streak_days": int(hours // 24) + 1,
+            "current_streak_days": days,
             "total_aircraft_tracked": aircraft,
             "total_passes_detected": passes,
             "total_rare_passes": rare,

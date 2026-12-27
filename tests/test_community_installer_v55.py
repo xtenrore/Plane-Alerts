@@ -354,8 +354,9 @@ def test_support_bundle_redacts_credentials_and_receiver_coordinates(tmp_path: P
     assert payload["config"]["LOCAL_ADSB_RECEIVER_LATITUDE"] == "***"
     assert payload["config"]["LOCAL_ADSB_RECEIVER_LONGITUDE"] == "***"
     assert "123456:secret" not in rendered
-    assert "41.1" not in rendered
-    assert "28.7" not in rendered
+    without_the_time = rendered.replace(payload["generated_at"], "")  # once it was 41.1 seconds past the minute
+    assert "41.1" not in without_the_time
+    assert "28.7" not in without_the_time
 
 def test_fresh_install_configures_sqlite_and_marks_ready(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import json

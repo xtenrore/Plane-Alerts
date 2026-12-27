@@ -37,7 +37,7 @@ from app.v7.live_pages import live_pages
 from app.v7.own_keys import own_keys_loop
 from app.v7.public_api_v1 import router as public_api_v1_router
 from app.v7.relay_client import community_relay_client
-from app.v7.requests_desk import requests_loop
+from app.v7.requests_desk import requests_loop, tell_owners
 from app.v7.router import router as v7_router
 from app.v7.verification_dispatcher import register_email_sender
 from app.aircraft.api_keys import opensky_key_manager
@@ -50,6 +50,7 @@ from app.bot.profile_handlers import register_profile_handlers
 from app.bot.profile_experience_v54 import register_v54_handlers
 from app.bot.profile_legacy import register_profile_legacy_handlers
 from app.bot.storage_failure_v48 import register_storage_failure_handler
+from app.blackbox import blackbox
 from app.config import settings
 from app.version import VERSION, COMMIT
 from app.worker import timing
@@ -60,7 +61,10 @@ from app.database import close_db, connect_db, ping_db, system_status_col, users
 from app.front_door import FrontDoor, crowd
 from app.logging_security import configure_secure_logging
 from app.photography.telegram import register_photography_handlers
+from app.prediction_lab_files_v55 import append_evidence
 from app.prediction_lab_recorder import recorder as evidence_recorder
+from app.intelligence import next60_audit
+from app.recovery import caretaker
 from app.sentinel_network import EUROPE_SENTINELS, run_sentinel_network
 from app.storage_metrics_v48 import error_text, storage_metrics
 from app.site_origins import NeverKept, SiteOrigins
@@ -117,6 +121,7 @@ async def _monitor_loop() -> None:
         except Exception:
             logger.exception("Integrated ADS-B monitor iteration failed")
 
+        caretaker.beat("aircraft-monitor")
         timing.finish_cycle(cycle_started)
         if get_cycle_stats().get("total_cycles", 0) % 12 == 0:
             logger.info("monitor_timing %s", timing.snapshot())
@@ -231,10 +236,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("OpenSky key manager: %d key(s) available.", key_count)
     await init_services()
 
-    monitor_task = asyncio.create_task(_monitor_loop(), name="aircraft-monitor")
-    maintenance_task = asyncio.create_task(storage_maintenance_loop(), name="storage-maintenance")
-    pressure_task = asyncio.create_task(pressure_gauge.watch(), name="pressure-gauge")
-    sentinel_task = asyncio.create_task(run_sentinel_network(), name="prediction-lab-europe-sentinels")
+    # Every loop below is started again by itself when it stops. The alert loop must also give signs of life: one round
+    # is ended after two minutes at the latest, so four minutes of silence mean that it hangs.
+    caretaker.on_trouble = _call_the_owner
+    caretaker.run("aircraft-monitor", _monitor_loop, silent_s=240.0, vital=True)
+    caretaker.run("storage-maintenance", storage_maintenance_loop)
+    caretaker.run("pressure-gauge", pressure_gauge.watch)
+    caretaker.run("prediction-lab-europe-sentinels", run_sentinel_network)
     logger.info("Prediction Lab Europe sentinel network enabled: regions=%d shadow_only=true", len(EUROPE_SENTINELS))
 
     telegram_task: asyncio.Task[None] | None = None
@@ -255,15 +263,23 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     else:
         logger.warning("TELEGRAM_BOT_TOKEN is not configured; Telegram runtime disabled.")
 
-    ai_ops_scheduler_task = asyncio.create_task(ai_ops_scheduler_loop())
-    telemetry_task = asyncio.create_task(telemetry_heartbeat_loop(), name="community-telemetry-heartbeat")
-    daily_summary_task = asyncio.create_task(daily_summary_scheduler_loop(), name="v7-daily-summary-scheduler")
-    relay_client_task = asyncio.create_task(community_relay_client.run_forever(), name="v7-community-relay-client")
-    housekeeping_task = asyncio.create_task(accounts_housekeeping_loop(), name="v7-accounts-housekeeping")
-    requests_task = asyncio.create_task(requests_loop(), name="v7-requests")
-    own_keys_task = asyncio.create_task(own_keys_loop(), name="v7-own-keys")
-    types_task = asyncio.create_task(type_register.keep_fresh(v7_db.path.parent / "aircraft-types.bin"), name="aircraft-types")
-    spare_memory_task = asyncio.create_task(give_back_now_and_then(), name="spare-memory")
+    for name, loop in (
+        ("ai-ops", ai_ops_scheduler_loop),
+        ("community-telemetry-heartbeat", telemetry_heartbeat_loop),
+        ("v7-daily-summary-scheduler", daily_summary_scheduler_loop),
+        ("v7-community-relay-client", community_relay_client.run_forever),
+        ("v7-accounts-housekeeping", accounts_housekeeping_loop),
+        ("v7-requests", requests_loop),
+        ("v7-own-keys", own_keys_loop),
+        ("aircraft-types", lambda: type_register.keep_fresh(v7_db.path.parent / "aircraft-types.bin")),
+        ("spare-memory", give_back_now_and_then),
+        ("next60-audit", next60_audit.run),
+        ("blackbox", lambda: blackbox.run(_report_outage)),
+    ):
+        caretaker.run(name, loop)
+    blackbox.readings = _readings
+    await _look_back()
+    care_task = asyncio.create_task(caretaker.watch(), name="caretaker")
 
     # A full garbage collection stops everything while it looks at every object, 0.2 s every few seconds with 100
     # users. What is loaded by now stays for good and need not be looked at again, and new objects can wait longer.
@@ -275,9 +291,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     logger.info("Shutting down Plane Alerts v%s...", VERSION)
     background = (
-        monitor_task, sentinel_task, storage_task, accounts_task, maintenance_task, pressure_task,
-        ai_ops_scheduler_task, telemetry_task, daily_summary_task, relay_client_task, housekeeping_task, requests_task, own_keys_task, types_task, spare_memory_task,
+        *caretaker.tasks(), storage_task, accounts_task,
     )
+    await stop_tasks((care_task,))  # first, or it would start again what is stopped now
     if telegram_task is not None:
         await stop_tasks((telegram_task,))
     # What alerts need comes first. A step that fails must not keep the ones after it from saving.
@@ -301,6 +317,38 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await close()
         except Exception:
             logger.exception("shutdown_step_failed step=%s", name)
+    try:
+        blackbox.write_alive(stopped="stop")
+    except OSError as exc:
+        logger.warning("last_sign_of_life_not_written error=%s", type(exc).__name__)
+
+
+async def _call_the_owner(part: str, why: str) -> None:
+    await tell_owners("A part of the server needs help.", f"{part}: {why}. Starting it again did not help.", "/admin-v7?tab=uptime")
+
+
+def _readings() -> dict[str, float | None]:
+    stats, looked = get_cycle_stats(), alert_round.lookout.snapshot()
+    return {"round_ms": float(stats.get("last_cycle_duration_ms") or 0.0), "answer_ms": round(crowd.answer_s * 1000.0, 1), "data_age_s": looked.get("picture_age_p50_s")}
+
+
+async def _report_outage(outage: dict[str, Any]) -> None:
+    """One entry for the Prediction Lab. Only a crash of Plane Alerts itself is marked as a bug."""
+    logger.warning("outage cause=%s seconds=%.0f", outage["cause"], outage["ended"] - outage["began"])
+    await append_evidence({
+        "kind": "outage_report", "captured_at": datetime.now(timezone.utc), "cause": outage["cause"], "is_bug": outage["is_bug"],
+        "began_at": datetime.fromtimestamp(outage["began"], timezone.utc), "ended_at": datetime.fromtimestamp(outage["ended"], timezone.utc),
+        "seconds": round(outage["ended"] - outage["began"]), "detail": outage["detail"],
+    })
+
+
+async def _look_back() -> None:
+    try:
+        outage = await asyncio.to_thread(blackbox.came_back)
+        if outage:
+            await _report_outage(outage)
+    except Exception:
+        logger.exception("last_outage_not_reported")
 
 
 async def _stop_telegram() -> None:
@@ -507,6 +555,7 @@ async def _health() -> dict[str, Any]:
         "disk": disk_report(),
         "extras": pressure_gauge.snapshot(),
         "front_door": crowd.snapshot(),
+        "parts": caretaker.snapshot(),
         "evidence": evidence_recorder.snapshot(),
         "alert_delivery": alert_delivery.snapshot(),
         "notification_telemetry": notification_telemetry_snapshot(),

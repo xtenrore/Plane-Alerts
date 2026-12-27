@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-route
 import { apiGet, pauseMs } from "@/lib/api";
 import { AuthProvider } from "@/lib/auth";
 import { Button, Empty, ToastProvider } from "@/ui/kit";
+import { Away } from "@/ui/Away";
 import { Wait } from "@/ui/Wait";
 import { LandingPage } from "@/pages/landing";
 
@@ -37,7 +38,7 @@ export function App() {
   return (
     <BrowserRouter>
       <AuthProvider><ToastProvider>
-        <ScrollTop />
+        <ScrollTop /><Away />
         <Stopped><Suspense fallback={<Wait />}>
           <Routes>
             <Route path="/" element={<LandingPage />} />

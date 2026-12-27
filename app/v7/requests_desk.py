@@ -255,10 +255,10 @@ def _answer_for(row: dict[str, Any]) -> tuple[str, str] | None:
     return None
 
 
-async def _send(user_id: str, address: str, title: str, words: str, *, label: str, path: str, tag: str, mailer: EmailManager, extra: str = "", rows: layout.Part = layout.Part("")) -> bool:
+async def _send(user_id: str, address: str, title: str, words: str, *, label: str, path: str, tag: str, mailer: EmailManager, why: str = "", extra: str = "", rows: layout.Part = layout.Part("")) -> bool:
     """One email and one push. True when at least one of them arrived, or when there is nowhere to send to."""
     home = configured_address()
-    why = "You get this because you sent a request to Plane Alerts." if path != "/admin-v7?tab=requests" else "You get this because you own this server."
+    why = why or "You get this because you sent a request to Plane Alerts." if path != "/admin-v7?tab=requests" else "You get this because you own this server."
     html = layout.letter(title, layout.text(words), *([layout.text(extra)] if extra else []), rows, *([layout.button(label, home + path)] if home else []), preview=words[:140], why=why)
     text = "\n\n".join(x for x in (title, words, extra, home + path if home else "") if x)
     push, mail = await asyncio.gather(
@@ -334,6 +334,13 @@ async def _tell_owner(db: V7Database, mailer: EmailManager, now: datetime) -> in
         else:
             await db.awrite(lambda books: write(books, False))
     return sent
+
+
+async def tell_owners(title: str, words: str, path: str, *, db: V7Database = v7_db, mailer: EmailManager = email_manager) -> bool:
+    """Something the owner should know at once, by email and push."""
+    owners = await db.afetch_all("SELECT id, email FROM users WHERE role = 'owner' AND is_suspended = 0")
+    answers = [await _send(owner["id"], owner["email"], title, words, label="Have a look", path=path, tag="pa-owner", mailer=mailer, why="You get this because you own this server.") for owner in owners]
+    return any(answers)
 
 
 async def tell_everybody(*, db: V7Database = v7_db, mailer: EmailManager = email_manager, now: datetime | None = None) -> int:
