@@ -63,6 +63,7 @@ from app.logging_security import configure_secure_logging
 from app.photography.telegram import register_photography_handlers
 from app.prediction_lab_files_v55 import append_evidence
 from app.prediction_lab_recorder import recorder as evidence_recorder
+from app.intelligence import next60_audit
 from app.recovery import caretaker
 from app.sentinel_network import EUROPE_SENTINELS, run_sentinel_network
 from app.storage_metrics_v48 import error_text, storage_metrics
@@ -272,6 +273,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         ("v7-own-keys", own_keys_loop),
         ("aircraft-types", lambda: type_register.keep_fresh(v7_db.path.parent / "aircraft-types.bin")),
         ("spare-memory", give_back_now_and_then),
+        ("next60-audit", next60_audit.run),
         ("blackbox", lambda: blackbox.run(_report_outage)),
     ):
         caretaker.run(name, loop)
