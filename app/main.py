@@ -40,6 +40,7 @@ from app.v7.relay_client import community_relay_client
 from app.v7.requests_desk import requests_loop, tell_owners
 from app.v7.router import router as v7_router
 from app.v7.verification_dispatcher import register_email_sender
+from app.v7.videos import PART as VIDEOS_PART, videos_loop
 from app.aircraft.api_keys import opensky_key_manager
 from app.aircraft.providers import close_http_client
 from app.aircraft.type_register import type_register
@@ -273,6 +274,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         ("blackbox", lambda: blackbox.run(_report_outage)),
     ):
         caretaker.run(name, loop)
+    caretaker.run(VIDEOS_PART, videos_loop, silent_s=900.0)  # one piece of an upload can take minutes on a bad line
     blackbox.readings = _readings
     await _look_back()
     care_task = asyncio.create_task(caretaker.watch(), name="caretaker")
