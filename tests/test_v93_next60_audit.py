@@ -115,3 +115,25 @@ def test_somebody_who_moved_starts_again():
     assert sim.audit.watches["u1"] is not sim.watch
     sim.audit.choose([], T0 + 120.0)
     assert not sim.audit.watches
+
+
+async def test_a_late_answer_of_the_archive_does_not_empty_the_list(monkeypatch):
+    """On 2026-12-27 both lists were empty for a minute, because the archive had not answered in time."""
+    from datetime import datetime, timedelta, timezone
+    from unittest.mock import AsyncMock
+
+    from app.intelligence import next60_engine_v61 as engine
+    from app.route_oracle.models import Next60CorridorCadence
+
+    now = datetime(2026, 6, 17, 12, 0, tzinfo=timezone.utc)
+    usual = [Next60CorridorCadence("BAW117", "EGLL", "KJFK", 2.0, 1500.0, 3.0, 9, "30d", "x"), Next60CorridorCadence("BAW1", "EGLL", "KJFK", 2.0, 60.0, 3.0, 9, "30d", "x")]
+    answer = AsyncMock(return_value=([], usual))
+    monkeypatch.setattr(engine.route_oracle_client, "project_next60", answer)
+    ask = lambda seconds, place=engine.Place(51.5, 0.0, 15.0): engine._ask_archive(place, [], now + timedelta(seconds=seconds), usual_too=True)  # noqa: E731
+    assert len((await ask(0))[1]) == 2
+    for failure in ({"return_value": ([], [])}, {"side_effect": ConnectionError("away")}):
+        answer.configure_mock(**failure)
+        _, kept = await ask(100)
+        assert [(c.callsign, c.expected_eta_s) for c in kept] == [("BAW117", 1400.0)], "same moment as before, and what has passed is gone"
+    assert await ask(100, engine.Place(40.0, 0.0, 15.0)) == ([], []), "another place has nothing to fall back to"
+    assert await ask(200) == ([], []), "after three minutes it is no longer true"

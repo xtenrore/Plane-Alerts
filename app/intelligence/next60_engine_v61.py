@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 import logging
 import math
@@ -86,6 +86,7 @@ _ABOUT_NOW_S = -5.1 * HOUR_S, 3.5 * HOUR_S  # the rest of the day says nothing a
 _ARCHIVE_AIRCRAFT = 60
 _NEW_ROUTES = 6
 _ROUTE_WAIT_S = 1.2
+_SAID_BEFORE_S, _SAID_BEFORE_PLACES = 180.0, 500  # how long an earlier answer of the archive stands in for a missing one
 _ANSWER_WAIT_S = 2.5
 EVERYTHING = {"selected_categories": ["All Aircraft"]}
 
@@ -94,6 +95,7 @@ _members = Desk("next60", at_once=2, in_line=40, fresh_s=55.0, usable_s=180.0)
 _places = Desk("next60-places", at_once=2, in_line=60, fresh_s=300.0, usable_s=900.0)
 _share = SmallShare()
 _route_lookups: dict[str, asyncio.Task[Any]] = {}
+_said_before: dict[Place, tuple[float, list[Any], list[Any]]] = {}  # the archive's last answer for a place, and when
 _ways_on: dict[str, tuple[float, float, list[Continuation]]] = {}  # by aircraft: when, its heading, and how earlier flights went on from there
 
 
@@ -711,14 +713,33 @@ def _archive_input(ac: Any) -> Next60AircraftInput:
 
 
 async def _ask_archive(place: Place, unclear: list[Any], now: datetime, *, usual_too: bool) -> tuple[list[Any], list[Any]]:
+    """What the archive says. When it gives no answer in time, what it said just before still holds.
+
+    No answer is not the same as "nothing is coming": without this the whole list was empty for a minute and then back.
+    """
     if not unclear and not usual_too:
         return [], []
-    return await _within(
+    answer = await _within(
         route_oracle_client.project_next60(
             user_lat=place.latitude, user_lon=place.longitude, alert_radius_km=place.radius_km, now_utc=now.timestamp(),
             aircraft_list=[_archive_input(ac) for ac in unclear[:_ARCHIVE_AIRCRAFT]], include_corridor_cadence=usual_too, timeout_s=_ANSWER_WAIT_S,
         ),
-        _ANSWER_WAIT_S + 0.3, ([], []),
+        _ANSWER_WAIT_S + 0.3, None,
+    )
+    if answer is not None and (answer[0] or answer[1]):
+        _said_before.pop(place, None)
+        while len(_said_before) >= _SAID_BEFORE_PLACES:
+            _said_before.pop(next(iter(_said_before)))
+        _said_before[place] = (now.timestamp(), answer[0], answer[1])
+        return answer
+    before = _said_before.get(place)
+    age_s = now.timestamp() - before[0] if before is not None else math.inf
+    if before is None or not 0.0 <= age_s <= _SAID_BEFORE_S:
+        return answer or ([], [])
+    there = {_flight(ac) for ac in unclear}
+    return (
+        [replace(p, projected_eta_s=p.projected_eta_s - age_s) for p in before[1] if p.callsign in there],
+        [replace(c, expected_eta_s=c.expected_eta_s - age_s) for c in before[2] if c.expected_eta_s > age_s] if usual_too else [],
     )
 
 
