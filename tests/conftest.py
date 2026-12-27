@@ -51,3 +51,4 @@ def _no_picture_of_the_world_from_another_test():
     engine = sys.modules.get("app.intelligence.next60_engine_v61")
     if engine is not None:
         engine._said_before.clear()
+        engine._listed.clear()

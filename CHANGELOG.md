@@ -2,6 +2,13 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v9.5.0 — A calmer Next 60
+
+- **Next 60, calmer times:** The expected time of a flight that is still far away no longer goes back and forth from minute to minute. Every new estimate is joined with the ones before. Close by, the newest position still counts at once.
+- **Next 60, no more gaps:** A flight that is turning, or that nobody receives for a moment, stays on the list until it is known to go elsewhere.
+- **Checked on recorded traffic:** In three replays of 25 minutes, jumps of more than two minutes fell from 6.1 to 2.9 % of all steps, and rows that vanished and came back from 58 to 19. As many flights came true as before, and the times are about as exact.
+- **Videos:** Two loops that start at the same moment no longer send the same upload together.
+
 ## v9.4.0 — Videos for the Channel
 
 - **Videos:** The owner's admin page has a new tab. Connect a YouTube channel with one button, watch and approve videos, and they are published by themselves, one a day. Nothing is uploaded without an approval, and never twice. The tab is off on home servers unless `V7_VIDEOS=on` is set.
