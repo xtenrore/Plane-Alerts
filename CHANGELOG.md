@@ -2,6 +2,13 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v9.2.0 — The Website at Cloudflare, and Pages That Know at Once
+
+- **Website on Cloudflare:** The official site can be served by Cloudflare Pages while the server at home only answers questions. Pages arrive from a place near the visitor. Home servers keep one address and need nothing.
+- **Live page:** An open page is told at once when something changed, instead of asking every 30 seconds. Without that line it asks as before.
+- **Captcha:** Sign-in, sign-up and "forgot password" can be protected with Cloudflare Turnstile. It is off unless both keys are set.
+- **Personal answers** are marked so that no cache may keep them, and only the site's own address can use a sign-in.
+
 ## v9.1.0 — One Picture of the World, Your Own Keys, and Requests
 
 - **Requests:** What users ask for reaches the owner on one page, with approve, decline, reminders and an archive. The user gets one email and one notification.
