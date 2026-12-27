@@ -231,3 +231,28 @@ def test_the_uptime_page_shows_what_the_watcher_saw_from_outside(tmp_path):
     box.ask_watcher(f"http://127.0.0.1:{server.server_port}/")
     server.shutdown()
     assert [row["seconds"] for row in box.report(7)["outside"]] == [600]
+
+
+async def test_the_leaderboard_counts_only_the_hours_the_server_was_on(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from app.v7 import node_routes
+    from app.v7.db import V7Database
+
+    books, box = V7Database(tmp_path / "v7.db"), BlackBox(lambda: tmp_path)
+    books.initialize()
+    first = datetime.now(timezone.utc) - timedelta(hours=50)
+    monkeypatch.setattr(node_routes, "v7_db", books)
+    monkeypatch.setattr(node_routes, "blackbox", box)
+    real = books.afetch_one
+
+    async def one(sql, *a):
+        return {"server_aircraft_tracked": 3, "server_passes_detected": 4, "server_rare_passes": 1, "first_spotted_at": first.isoformat()} if "first_spotted_at" in sql else await real(sql, *a)
+
+    monkeypatch.setattr(books, "afetch_one", one)
+    began = first.timestamp() + 3600
+    box.add_outage(began, began + 10 * 3600, "power")
+    box.add_outage(began + 5 * 3600, began + 12 * 3600, "crash")  # overlaps, counted once
+    box.add_outage(began + 20 * 3600, began + 30 * 3600, "internet")  # it was running
+    row = (await node_routes._make_board("score"))["leaders"][0]
+    assert (row["uptime_hours"], row["current_streak_days"], row["total_passes_detected"]) == (38.0, 3, 4)

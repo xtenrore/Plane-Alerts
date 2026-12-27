@@ -112,6 +112,15 @@ class BlackBox:
         books.close()
         return row
 
+    def away_s(self, since: float) -> float:
+        """How long the server was off since then, as far as it was written down."""
+        books = self._open()
+        try:
+            rows = books.execute("SELECT began, ended FROM outages WHERE ended > ? AND cause != 'internet'", (since,)).fetchall()
+        finally:
+            books.close()
+        return _covered([(max(since, began), ended) for began, ended in rows])
+
     # ---- seen from outside -------------------------------------------------------------------------
     def ask_watcher(self, url: str) -> None:
         """What the watcher at Cloudflare saw. A home without internet cannot know how long nobody could reach it."""
