@@ -69,7 +69,8 @@ function Connect({ y, run, busy }: { y: Account; run: Run; busy: string }) {
 /** From us until it is published, then from YouTube. */
 function Player({ v }: { v: Video }) {
   const [on, setOn] = useState(false), cover = v.has_cover ? `${API}${BASE}/${v.id}/cover?v=${v.rev}` : undefined;
-  if (v.youtube_id && v.status === "published" && v.privacy !== "gone") return (
+  // A private video does not play in the embed, so as long as our copy is here it is shown instead.
+  if (v.youtube_id && v.status === "published" && v.privacy !== "gone" && (v.privacy !== "private" || !v.has_file)) return (
     <div className="vd-play">{on || !cover ? <iframe src={`https://www.youtube-nocookie.com/embed/${v.youtube_id}?playsinline=1&rel=0${on ? "&autoplay=1" : ""}`} title={v.title} loading="lazy" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowFullScreen referrerPolicy="strict-origin-when-cross-origin" /> : <button type="button" onClick={() => setOn(true)} aria-label={`Play ${v.title}`}><img src={cover} alt="" /><span>Play</span></button>}</div>
   );
   return <div className="vd-play">{v.has_file ? <video key={v.rev} src={`${API}${BASE}/${v.id}/file?v=${v.rev}${cover ? "" : "#t=0.1"}`} poster={cover} controls playsInline preload="metadata" aria-label={v.title} /> : <p>{v.privacy === "gone" ? "No longer on YouTube" : "The file was deleted"}</p>}</div>;
@@ -140,7 +141,7 @@ export function Videos({ res }: { res: ReturnType<typeof useResource<AllVideos>>
   </div>;
   return (
     <>
-      <PageHead title={drafts ? `${plural(drafts, "video")} to watch.` : count("scheduled", "approved", "uploading") ? "All set." : "Videos"} actions={ready > 1 ? <Button variant="ink" onClick={() => setApprove("all")}>Approve all, one a day</Button> : undefined}>Nothing goes to YouTube before you approve it.</PageHead>
+      <PageHead title={y.trouble || y.locked ? "YouTube needs you." : count("failed") ? `${plural(count("failed"), "video")} not published.` : drafts ? `${plural(drafts, "video")} to watch.` : count("scheduled", "approved", "uploading") ? "All set." : "Videos"} actions={ready > 1 ? <Button variant="ink" onClick={() => setApprove("all")}>Approve all, one a day</Button> : undefined}>Nothing goes to YouTube before you approve it.</PageHead>
       {res.error ? <Note tone="warn">{res.error}</Note> : null}
       {said ? <Note tone="bad">{said}</Note> : null}
       {y.connected ? <div className="vd-on"><div><b>Connected: {y.channel}</b><span>{y.trouble || y.locked || y.paused_until ? "Waiting" : count("scheduled") ? `Next one ${when(d.videos.filter((v) => v.status === "scheduled")[0].publish_at, zone)}` : "Nothing planned"}</span></div>{y.trouble ? <Button variant="ink" busy={busy === "go"} onClick={() => void run("go", async () => { location.assign((await apiPost<{ url: string }>(`${BASE}/youtube/connect`)).url); return "Opening Google"; })}>Connect again</Button> : null}<Confirm size="md" ask="Really disconnect?" busy={busy === "off"} onYes={() => void run("off", async () => { await apiPost(`${BASE}/youtube/disconnect`); return "Disconnected"; })}>Disconnect</Confirm></div> : <Connect y={y} run={run} busy={busy} />}
