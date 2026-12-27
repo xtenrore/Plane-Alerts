@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 /** Is the server there? Every answer and every failed request of the page is reported here. */
 export interface Reach { away: number | null; last: number; next: number; offline: boolean }
 const LINE_MS = 10_000, PAGE_MS = 60_000, listeners = new Set<() => void>();
-let now: Reach = { away: null, last: Date.now(), next: 0, offline: false }, timer = 0, tries = 0;
+let now: Reach = { away: null, last: 0, next: 0, offline: false }, timer = 0, tries = 0;
 const set = (part: Partial<Reach>) => { now = { ...now, ...part }; listeners.forEach((f) => f()); };
 
 export function answered() {
