@@ -88,6 +88,10 @@ _NEW_ROUTES = 6
 _ROUTE_WAIT_S = 1.2
 _SAID_BEFORE_S, _SAID_BEFORE_PLACES = 180.0, 500  # how long an earlier answer of the archive stands in for a missing one
 _ANSWER_WAIT_S = 2.5
+_REMEMBERED_S, _REMEMBERED_PLACES = 200.0, 500  # how long the list before this one still counts
+_UNSURE_S, _TURNED_BACK_KM = 600.0, 15.0  # and how long when the aircraft is there but does something unusual
+_STILL_COMING = 0.35  # a flight that is already listed stays until fewer of its forerunners than this came here
+_SETTLES_IN = 0.13  # part of the time left within which a new estimate replaces the old one
 EVERYTHING = {"selected_categories": ["All Aircraft"]}
 
 _adsb_cache: dict[tuple[float, float], tuple[float, list[Any]]] = {}
@@ -96,6 +100,7 @@ _places = Desk("next60-places", at_once=2, in_line=60, fresh_s=300.0, usable_s=9
 _share = SmallShare()
 _route_lookups: dict[str, asyncio.Task[Any]] = {}
 _said_before: dict[Place, tuple[float, list[Any], list[Any]]] = {}  # the archive's last answer for a place, and when
+_listed: dict[tuple[Place, bool], tuple[float, dict[str, _Listed]]] = {}  # the list before this one, and when it was made
 _ways_on: dict[str, tuple[float, float, list[Continuation]]] = {}  # by aircraft: when, its heading, and how earlier flights went on from there
 
 
@@ -569,7 +574,9 @@ def _straight_ahead(place: Place, habits: Habits | None, now: datetime, ac: Any)
     )
 
 
-def _look(place: Place, habits: Habits | None, aircraft: list[Any], gone: dict[str, Pass], now: datetime) -> _Sight:
+def _look(
+    place: Place, habits: Habits | None, aircraft: list[Any], gone: dict[str, Pass], now: datetime, listed: Iterable[str] = (),
+) -> _Sight:
     """Go through the live picture, the first to arrive first. Runs in a worker thread."""
     sight, at, until = _Sight(), now.timestamp(), time.thread_time() + _FLOW_BUDGET_S
     airports = airport_repository.nearby_runway_airports(place.latitude, place.longitude, max_distance_km=95.0, limit=8) if habits is not None else ()
@@ -591,7 +598,7 @@ def _look(place: Place, habits: Habits | None, aircraft: list[Any], gone: dict[s
             if flow is not None and flow.probability <= MAX_TRAFFIC_MISS:
                 sight.staying_away.add(callsign)
                 continue
-            if flow is not None and flow.probability >= MIN_TRAFFIC_PROBABILITY:
+            if flow is not None and flow.probability >= (_STILL_COMING if callsign and callsign in listed else MIN_TRAFFIC_PROBABILITY):
                 eta_s = flow.eta_s - max(0.0, float(getattr(ac, "position_age_s", 0.0) or 0.0))
                 if _SOON_S <= eta_s <= HOUR_S:
                     margin_s = max(120.0, 0.2 * eta_s)
@@ -792,6 +799,66 @@ def _where_it_is_now(place: Place, doc: dict[str, Any], ac: Any, now: datetime) 
     return {**_moved(doc, now, eta_s, max(180.0, 0.12 * eta_s)), "aircraft": ac, "source_detail": detail}
 
 
+@dataclass(frozen=True, slots=True)
+class _Listed:
+    """A row of the list before this one."""
+
+    doc: dict[str, Any]
+    known_at: float  # when this was last said by more than the list before
+    away_km: float = 0.0  # how far away the aircraft was then
+
+    @property
+    def passes_at(self) -> float:
+        return self.doc["predicted_cpa_at"].timestamp()
+
+    @property
+    def from_where(self) -> int:
+        """0: the usual time. 1: the aircraft is in the air. 2: its present way leads here."""
+        return 0 if self.doc.get("aircraft") is None else 2 if self.doc.get("stage") == "inbound" else 1
+
+
+def _listed_before(place: Place, public: bool, now: datetime) -> dict[str, _Listed]:
+    at, rows = _listed.get((place, public), (-math.inf, {}))
+    return rows if 0.0 <= now.timestamp() - at <= _REMEMBERED_S else {}
+
+
+def _steadied(
+    place: Place, public: bool, rows: dict[str, dict[str, Any]], now: datetime, *, here: dict[str, Any], not_coming: set[str],
+) -> dict[str, dict[str, Any]]:
+    """Join this forecast with the one before.
+
+    Earlier flights went on from here on a short and on a long way in. Which of them the middle one took changes with
+    every few kilometres, so the time went back and forth by ten minutes although nothing had happened. Every estimate
+    is one more measurement of the same moment: far away it counts little, and close by it counts at once.
+
+    In a turn an aircraft is where hardly any other flight was, and sometimes nobody receives it for a minute. Neither
+    means that it is not coming any more, so what was known holds until something else is known.
+    """
+    at = now.timestamp()
+    made_at, _ = _listed.get((place, public), (at, {}))
+    before, kept = _listed_before(place, public, now), {}
+    for name, doc in rows.items():
+        ac = doc.get("aircraft")
+        was, new = before.get(name), _Listed(doc, at, place.distance_km(ac) if ac is not None else 0.0)
+        if was is not None and was.passes_at > at and new.from_where == was.from_where:
+            share = 1.0 - math.exp(-(at - made_at) / max(1.0, _SETTLES_IN * float(doc["prediction_horizon_s"])))
+            new = replace(new, doc=_moved(doc, now, was.passes_at - at + share * (float(doc["prediction_horizon_s"]) - (was.passes_at - at))))
+        kept[name] = new
+    for name, was in before.items():
+        if was.from_where == 0 or was.passes_at <= at + _SOON_S or name in not_coming or (name in kept and kept[name].from_where >= was.from_where):
+            continue
+        ac = here.get(name)
+        holds_s = _REMEMBERED_S if ac is None else _UNSURE_S
+        if at - was.known_at <= holds_s and (ac is None or place.distance_km(ac) <= was.away_km + _TURNED_BACK_KM):
+            doc = _moved(was.doc, now, was.passes_at - at)
+            kept[name] = _Listed(doc if ac is None else {**doc, "aircraft": ac}, was.known_at, was.away_km)
+    _listed.pop((place, public), None)
+    while len(_listed) >= _REMEMBERED_PLACES:
+        _listed.pop(next(iter(_listed)))
+    _listed[place, public] = at, kept
+    return {name: row.doc for name, row in kept.items()}
+
+
 # ---- the forecast -----------------------------------------------------------------------------
 
 
@@ -806,7 +873,7 @@ async def _forecast(place: Place, now: datetime, *, public: bool) -> list[dict[s
             _regional_live_aircraft(place.latitude, place.longitude, place.radius_km), _habits_of(place, now)
         )
         gone = await asyncio.to_thread(_passed_lately, place, habits, now)
-    sight = await asyncio.to_thread(_look, place, habits, aircraft or [], gone, now)
+    sight = await asyncio.to_thread(_look, place, habits, aircraft or [], gone, now, _listed_before(place, public, now))
     # A flight that has passed is not expected a second time on the same part of the day.
     usual = {doc["callsign"]: doc for doc in habits.usual if doc["callsign"] not in gone} if habits is not None else {}
     (projections, cadences), departing = await asyncio.gather(
@@ -839,6 +906,7 @@ async def _forecast(place: Place, now: datetime, *, public: bool) -> list[dict[s
     rows.update((doc["callsign"], doc) for doc in sight.coming)  # what an aircraft does now says more than what it usually does
     if aircraft is None and not rows:
         raise NotNow("There is no live flight data right now.", 20.0)
+    rows = _steadied(place, public, rows, now, here=here, not_coming=sight.staying_away | gone.keys())
     return sorted((_with_aircraft(doc) for doc in rows.values()), key=lambda doc: doc["predicted_cpa_at"])
 
 
