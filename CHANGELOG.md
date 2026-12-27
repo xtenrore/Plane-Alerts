@@ -2,6 +2,10 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v9.4.0 — Videos for the Channel
+
+- **Videos:** The owner's admin page has a new tab. Connect a YouTube channel with one button, watch and approve videos, and they are published by themselves, one a day. Nothing is uploaded without an approval, and never twice. The tab is off on home servers unless `V7_VIDEOS=on` is set.
+
 ## v9.3.0 — It Gets Up Again by Itself
 
 - **Recovery:** A part of the server that stops or hangs is started again by itself, without restarting the rest. After five failures in half an hour it stops trying and the owner is told. A server that is completely frozen is restarted by the system.
