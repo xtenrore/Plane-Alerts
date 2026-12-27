@@ -18,7 +18,6 @@ from typing import Any, AsyncGenerator
 
 from fastapi import FastAPI, Request, Response, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from telegram import BotCommand, Update
 from telegram.error import Forbidden, InvalidToken, RetryAfter
@@ -34,6 +33,7 @@ from app.v7.db import v7_db
 from app.v7.email.manager import email_manager
 from app.v7.frontend_routes import frontend_router, has_built_frontend, serve_spa_index
 from app.v7.housekeeping import accounts_housekeeping_loop
+from app.v7.live_pages import live_pages
 from app.v7.own_keys import own_keys_loop
 from app.v7.public_api_v1 import router as public_api_v1_router
 from app.v7.relay_client import community_relay_client
@@ -63,6 +63,7 @@ from app.photography.telegram import register_photography_handlers
 from app.prediction_lab_recorder import recorder as evidence_recorder
 from app.sentinel_network import EUROPE_SENTINELS, run_sentinel_network
 from app.storage_metrics_v48 import error_text, storage_metrics
+from app.site_origins import NeverKept, SiteOrigins
 from app.spare_memory import give_back_now_and_then
 from app.storage_pressure import gauge as pressure_gauge
 from app.storage_protocol_v61 import storage_maintenance_loop
@@ -225,6 +226,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     storage_task = asyncio.create_task(_until_it_works(open_storage, tried[1]), name="storage-connect")
     await asyncio.wait({asyncio.create_task(event.wait()) for event in tried}, timeout=10.0)
 
+    storage_runtime.on_saved = live_pages.note
     key_count = opensky_key_manager.load_keys()
     logger.info("OpenSky key manager: %d key(s) available.", key_count)
     await init_services()
@@ -333,13 +335,8 @@ async def _not_understood(_request: Request, exc: RequestValidationError) -> JSO
     return JSONResponse({"detail": wrong}, status_code=422)
 
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app.add_middleware(NeverKept)
+app.add_middleware(SiteOrigins)
 app.add_middleware(DelegatedAdminMiddleware)
 app.add_middleware(FrontDoor)  # added last, so it comes first
 app.include_router(admin_router, prefix="/admin", tags=["admin"])

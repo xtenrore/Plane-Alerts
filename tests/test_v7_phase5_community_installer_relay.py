@@ -90,7 +90,7 @@ def test_setup_info_and_exposure_api(tmp_path, monkeypatch):
 
 
 def test_relay_client_url_conversion_and_command_handlers():
-    assert cloud_http_to_relay_ws_url("https://planealerts.xtenrore.com") == "wss://planealerts.xtenrore.com/api/v7/relay/connect"
+    assert cloud_http_to_relay_ws_url("https://planealerts.xtenrore.com") == "wss://planealerts-api.xtenrore.com/api/v7/relay/connect"
     assert cloud_http_to_relay_ws_url("http://192.168.1.145:8098/") == "ws://192.168.1.145:8098/api/v7/relay/connect"
     assert detect_lan_ip()
 

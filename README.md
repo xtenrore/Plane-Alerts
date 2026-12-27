@@ -4,11 +4,19 @@ Plane Alerts is an aircraft spotting alert platform you can use via **either the
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v9.1.0**
+**Current code version: Plane Alerts v9.2.0**
 
 **Current prediction version: `v8.8`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Telegram Bot: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v9.2.0 — The Website at Cloudflare, and Pages That Know at Once
+
+- **Website on Cloudflare:** The official site can be served by Cloudflare Pages while the server at home only answers questions. Pages arrive from a place near the visitor. Home servers keep one address and need nothing.
+- **Live page:** An open page is told at once when something changed, instead of asking every 30 seconds. Without that line it asks as before.
+- **Captcha:** Sign-in, sign-up and "forgot password" can be protected with Cloudflare Turnstile. It is off unless both keys are set.
+- **Personal answers** are marked so that no cache may keep them, and only the site's own address can use a sign-in.
+- See [release notes](docs/releases/v9.2.0.md).
 
 ## v9.1.0 — One Picture of the World, Your Own Keys, and Requests
 

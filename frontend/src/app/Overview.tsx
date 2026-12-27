@@ -7,6 +7,7 @@ import { HourChart } from "@/ui/HourChart";
 import { PageHead } from "@/ui/Shell";
 import type { HourRes, HourRow, PassRow, PlaneSeed } from "./types";
 import { OwnSky } from "./OwnKeys";
+import { useLive } from "./useLive";
 import { useResource, useTick } from "./useResource";
 
 const atOf = (r: HourRow) => { const t = Date.parse(r.predicted_cpa_at); return Number.isNaN(t) ? Date.now() + r.eta_seconds * 1000 : t; };
@@ -20,6 +21,7 @@ type Part = keyof typeof PARTS;
 export function Overview({ onOpen, goProfiles, notReady }: { onOpen: (p: PlaneSeed) => void; goProfiles: () => void; notReady?: React.ReactNode }) {
   const [win, setWin] = useState<Part>("all"), [full, setFull] = useState(false), [spin, setSpin] = useState(false), now = useTick(5000);
   const hour = useResource<HourRes>("/api/v7/me/next60", 30_000);
+  useLive(Boolean(hour.data?.profile), () => { void hour.reload(); void passes.reload(); });
   const passes = useResource<{ items: PassRow[] }>(full ? "/api/v7/me/passes?limit=40" : "/api/v7/me/passes?limit=25&max_age_minutes=20", 30_000);
   const rows = useMemo(() => (hour.data?.rows ?? []).map((r) => ({ r, at: atOf(r) })).filter((x) => x.at > now).sort((a, b) => a.at - b.at), [hour.data, now]);
   const within = (p: Part) => rows.filter((x) => { const m = (x.at - now) / 60_000; return m > PARTS[p][0] && m <= PARTS[p][1]; });

@@ -17,7 +17,10 @@ from app.config import settings
 from app.v7.db import OneConnection, utc_now_iso, v7_db
 from app.v7.first_owner import check_may_create_owner, owner_exists, setup_finished
 from app.v7.password_desk import password_desk
+from app.site_origins import is_our_site
+from app.v7.captcha import captcha, site_key
 from app.v7.security import (
+    CSRF_COOKIE_NAME,
     AuthContext,
     NewSession,
     auth_rate_limiter,
@@ -323,8 +326,9 @@ def _no_code(reason: str, retry_at: str | None) -> HTTPException:
 
 
 @router.get("/config")
-async def auth_public_config(request: Request) -> dict[str, Any]:
+async def auth_public_config(request: Request, response: Response) -> dict[str, Any]:
     """Non-sensitive auth & signup capabilities consumed by the login/register GUI."""
+    response.headers["Cache-Control"] = "no-store"
     sys_cfg, has_owner, code_at, current = await asyncio.gather(
         v7_db.aget_all_settings(), owner_exists(), next_code_at(), get_optional_auth(request)
     )
@@ -340,7 +344,10 @@ async def auth_public_config(request: Request) -> dict[str, Any]:
         "read_only_lockdown": bool(sys_cfg.get("read_only_lockdown", False)),
         "exposure_mode": str(sys_cfg.get("exposure_mode") or settings.v7_exposure_mode or "lan_only"),
         "email_codes": {"available": code_at is None, "retry_at": code_at or None},
+        "captcha_site_key": site_key(),
         "authenticated": current is not None,
+        # A site at another address cannot read our cookie. Pages that are not ours never get to see this answer with a sign-in in it.
+        "csrf_token": request.cookies.get(CSRF_COOKIE_NAME) or None if current is not None and is_our_site(request.scope) else None,
     }
 
 
@@ -474,6 +481,7 @@ async def register_user(
     payload: RegisterRequest,
     request: Request,
     response: Response,
+    _: None = Depends(captcha),
 ) -> dict[str, Any]:
     """Open user registration with admin-configurable toggles, invite codes & 6-digit verification.
 
@@ -665,6 +673,7 @@ async def login_user(
     payload: LoginRequest,
     request: Request,
     response: Response,
+    _: None = Depends(captcha),
 ) -> dict[str, Any]:
     ident = payload.identifier.strip()
     user = await v7_db.afetch_one(
@@ -803,6 +812,7 @@ async def forgot_password(
     payload: ForgotPasswordRequest,
     request: Request,
     background: BackgroundTasks,
+    _: None = Depends(captcha),
 ) -> dict[str, Any]:
     limit_network(request, "forgot", limit=30, window_seconds=300)
     email = _checked_email(payload.email)
