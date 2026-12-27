@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Activity, Bell, Copy, Mail, MessageCircle, Search, SlidersHorizontal, Users } from "lucide-react";
+import { Activity, Bell, Copy, Inbox, Mail, MessageCircle, Search, SlidersHorizontal, Users } from "lucide-react";
 import { apiDelete, apiPatch, apiPost, copyToClipboard } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { ago, errText, int, stamp } from "@/lib/format";
@@ -9,9 +9,10 @@ import { Confirm, Group, type NavItem, PageHead, SaveBar, Shell } from "@/ui/She
 import { EmailProviderForm } from "@/ui/EmailProviderForm";
 import { Wait } from "@/ui/Wait";
 import { useResource } from "@/app/useResource";
+import { type AllRequests, Requests } from "./Requests";
 
-type Tab = "settings" | "users" | "telegram" | "push" | "email" | "ops";
-const TABS: NavItem<Tab>[] = [{ id: "settings", label: "Server", icon: SlidersHorizontal }, { id: "users", label: "Users", icon: Users }, { id: "telegram", label: "Telegram", icon: MessageCircle }, { id: "push", label: "Push", icon: Bell }, { id: "email", label: "Email", icon: Mail }, { id: "ops", label: "Operations", icon: Activity }];
+type Tab = "settings" | "requests" | "users" | "telegram" | "push" | "email" | "ops";
+const TABS: NavItem<Tab>[] = [{ id: "settings", label: "Server", icon: SlidersHorizontal }, { id: "requests", label: "Requests", icon: Inbox }, { id: "users", label: "Users", icon: Users }, { id: "telegram", label: "Telegram", icon: MessageCircle }, { id: "push", label: "Push", icon: Bell }, { id: "email", label: "Email", icon: Mail }, { id: "ops", label: "Operations", icon: Activity }];
 type Rec = Record<string, unknown>;
 type Items<T> = { items: T[]; total?: number };
 interface AUser { id: string; email: string; username: string; display_name: string; role: string; is_verified: boolean; is_suspended: boolean; active_push_devices: number; profiles_count: number; created_at: string }
@@ -133,11 +134,12 @@ export function AdminPage() {
   const notify = useNotify(), { user, loading, logout } = useAuth(), nav = useNavigate(), [q] = useSearchParams(), raw = q.get("tab") as Tab, tab: Tab = TABS.some((t) => t.id === raw) ? raw : "settings", [uid, setUid] = useState(""), [find, setFind] = useState(false);
   useEffect(() => { if (loading) return; if (!user) nav("/auth?next=/admin-v7", { replace: true }); else if (user.role === "user") nav("/app", { replace: true }); }, [loading, user, nav]);
   useEffect(() => { document.title = `${TABS.find((t) => t.id === tab)!.label} · Admin · Plane Alerts`; }, [tab]);
+  const reqs = useResource<AllRequests>(user && user.role !== "user" ? "/api/v7/admin/requests" : null, 60_000), items = TABS.map((t) => (t.id === "requests" ? { ...t, count: reqs.data?.open.length } : t));
   if (!user || user.role === "user") return <Wait />;
   const go = (t: Tab) => nav(`/admin-v7?tab=${t}`);
   return (
-    <Shell items={TABS} active={tab} onPick={go} who={user.display_name || user.username} onLogout={() => void logout().then(() => nav("/")).catch((e) => notify("error", errText(e, "You could not be signed out.")))} extra={<><Button size="sm" onClick={() => setFind(true)}><Search aria-hidden />Search</Button><Link className="btn bare sm" to="/app">Back to the app</Link></>}>
-      {tab === "settings" ? <Server /> : tab === "users" ? <UsersTab open={setUid} /> : tab === "telegram" ? <Telegram /> : tab === "push" ? <PushTab /> : tab === "email" ? <EmailTab /> : <Ops />}
+    <Shell items={items} active={tab} onPick={go} who={user.display_name || user.username} onLogout={() => void logout().then(() => nav("/")).catch((e) => notify("error", errText(e, "You could not be signed out.")))} extra={<><Button size="sm" onClick={() => setFind(true)}><Search aria-hidden />Search</Button><Link className="btn bare sm" to="/app">Back to the app</Link></>}>
+      {tab === "settings" ? <Server /> : tab === "requests" ? <Requests res={reqs} /> : tab === "users" ? <UsersTab open={setUid} /> : tab === "telegram" ? <Telegram /> : tab === "push" ? <PushTab /> : tab === "email" ? <EmailTab /> : <Ops />}
       {uid ? <UserSheet key={uid} id={uid} onClose={() => setUid("")} onChange={async () => { dispatchEvent(new Event("pa-users")); }} /> : null}
       {find ? <Finder onUser={setUid} onTab={go} onClose={() => setFind(false)} /> : null}
     </Shell>

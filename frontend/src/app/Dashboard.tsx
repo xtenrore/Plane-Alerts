@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { Bell, CircleUser, Mail, MapPin, Plane, Radio, Shield, Sparkles } from "lucide-react";
+import { Bell, CircleUser, MapPin, Plane, Radio, Shield, SlidersHorizontal, Sparkles } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { Button, Note, useNotify } from "@/ui/kit";
 import { type NavItem, Shell } from "@/ui/Shell";
@@ -23,13 +23,13 @@ import { PlaneInfo } from "./PlaneInfo";
 type Tab = "overview" | "profiles" | "push" | "summary" | "nodes" | "email" | "account";
 const TABS: NavItem<Tab>[] = [
   { id: "overview", label: "Overview", icon: Plane }, { id: "profiles", label: "Profiles", icon: MapPin }, { id: "push", label: "Alerts", icon: Bell }, { id: "summary", label: "Rarity", icon: Sparkles },
-  { id: "nodes", label: "Stations", icon: Radio }, { id: "email", label: "Email", icon: Mail }, { id: "account", label: "Account", icon: CircleUser },
+  { id: "nodes", label: "Stations", icon: Radio }, { id: "email", label: "Advanced", icon: SlidersHorizontal }, { id: "account", label: "Account", icon: CircleUser },
 ];
 function tabOf(path: string, q: string | null): Tab {
   if (TABS.some((t) => t.id === q)) return q as Tab;
   if (path.startsWith("/summaries")) return "summary";
   const s = path.replace("/settings/", "");
-  return ({ rarity: "summary", summary: "summary", profiles: "profiles", location: "profiles", push: "push", telegram: "push", nodes: "nodes", email: "email", smtp: "email", account: "account" } as Record<string, Tab>)[s] ?? "overview";
+  return ({ rarity: "summary", summary: "summary", profiles: "profiles", location: "profiles", push: "push", telegram: "push", nodes: "nodes", email: "email", smtp: "email", advanced: "email", api: "email", account: "account" } as Record<string, Tab>)[s] ?? "overview";
 }
 const n = (v: string | null) => (v === null || v === "" || Number.isNaN(Number(v)) ? null : Number(v));
 

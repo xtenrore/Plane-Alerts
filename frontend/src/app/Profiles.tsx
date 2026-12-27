@@ -86,6 +86,7 @@ function Editor({ data, profile, onSaved, onGone, onDirty }: { data: ProfilesRes
       <Group title="Limits" text="Leave empty for no limit.">
         <div className="cols"><Input label="Lowest height" unit="ft" value={d.minAlt} onChange={set("minAlt")} inputMode="numeric" /><Input label="Highest height" unit="ft" value={d.maxAlt} onChange={set("maxAlt")} inputMode="numeric" /><Input label="Lowest angle above horizon" unit="°" value={d.minElev} onChange={set("minElev")} inputMode="decimal" /></div>
         <Select label="In cloud or darkness" value={d.poor} onChange={(v) => set("poor")(v as Draft["poor"])} options={[["alert_with_warning", "Alert me and say it may be hard to see"], ["suppress", "Do not alert me"]]} />
+        {data.receiver ? <Switch checked={d.receiver} onChange={set("receiver")} label="Use my receiver" hint={!d.receiver ? "Your receiver is not used. Positions come from the public sources." : data.receiver.heard ? "Aircraft your own receiver hears come first. The public sources fill in the rest." : "Your receiver has been silent for a minute, so the public sources are used until it is back."} /> : null}
         <Switch checked={d.notify} onChange={set("notify")} label="Send alerts for this profile" hint="Off keeps the list on Overview but stops the notifications." />
         {profile?.rules?.custom_summary?.length ? <Note>Written rules also apply: {profile.rules.custom_summary.join(". ")}.</Note> : null}
       </Group>

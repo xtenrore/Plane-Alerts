@@ -60,14 +60,14 @@ def carried(latitude: float, longitude: float, course_deg: float, km: float) -> 
     return ahead, (longitude + east + 180.0) % 360.0 - 180.0
 
 
-def moved_forward(aircraft: Any, now: float) -> Any:
+def moved_forward(aircraft: Any, now: float, most_s: float = MAX_CARRY_S) -> Any:
     """The aircraft where it should be by now. Under load a report can be half a minute old."""
     if aircraft.timestamp is None:
         return aircraft
     age = max(0.0, now - float(aircraft.timestamp))
     update: dict[str, Any] = {"position_age_s": age}
     if aircraft.velocity is not None and aircraft.heading is not None and aircraft.on_ground is not True and age >= 0.5:
-        seconds = min(age, MAX_CARRY_S)
+        seconds = min(age, most_s)
         course = aircraft.heading + 0.5 * (aircraft.turn_rate or 0.0) * min(seconds, MAX_TURN_S)
         update["latitude"], update["longitude"] = carried(aircraft.latitude, aircraft.longitude, course, aircraft.velocity * seconds / 1000.0)
         if aircraft.altitude is not None and aircraft.vertical_rate_mps is not None:

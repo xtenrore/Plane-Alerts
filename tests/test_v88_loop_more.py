@@ -183,7 +183,7 @@ class _Sources:
             self.others.append(request.url.host)
             return httpx.Response(403)
         now, path = time.monotonic(), request.url.path.split("/")
-        self.asked.append((now, "flights" if "callsign" in path else "area"))
+        self.asked.append((now, "flights" if "icao" in path else "area"))
         if self.down:
             raise httpx.ConnectError("network is unreachable", request=request)
         if len(self.asked) > 1 and now - self.asked[-2][0] < 1.0:
@@ -191,9 +191,9 @@ class _Sources:
             return httpx.Response(429)
         await asyncio.sleep(0.3)
         rows = [self._row(plane) for plane in self.planes]
-        if "callsign" in path:
+        if "icao" in path:
             wanted = set(path[-1].split(",")) if self.knows_flights else set()
-            rows = [row for row in rows if row["flight"] in wanted]
+            rows = [row for row in rows if row["hex"] in wanted]
         else:
             latitude, longitude, radius = (float(path[path.index(name) + 1]) for name in ("lat", "lon", "dist"))
             rows = [row for row in rows if haversine(latitude, longitude, row["lat"], row["lon"]) <= radius * 1.852]
@@ -236,7 +236,7 @@ def test_every_area_gets_its_share_however_many_there_are(monkeypatch):
     sources, looks = run_virtually(scenario())
     assert sources.refused == 0
     per_minute = len(sources.asked) / 15.0
-    assert 52.0 <= per_minute <= 55.0, f"{per_minute:.0f} questions a minute of the 60 that are allowed"
+    assert 48.0 <= per_minute <= 51.0, f"{per_minute:.0f} questions a minute of the 60 that are allowed"
     longest = max(b - a for times in looks.values() for a, b in zip(times, times[1:]))
     assert longest < 135.0, f"an area waited {longest:.0f} s for its next picture"
     assert max(times[0] for times in looks.values()) - 1000.0 < 125.0, "somebody waited too long for the very first picture"
@@ -381,7 +381,7 @@ def test_our_own_receiver_serves_all_areas_without_using_up_questions(monkeypatc
 
 
 @pytest.mark.parametrize("account", [False, True])
-def test_an_opensky_account_spares_quiet_areas(monkeypatch, account):
+def test_an_opensky_account_spares_calm_areas_when_turns_are_scarce(monkeypatch, account):
     """One worldwide look every 90 s. Without an account nothing is asked and nothing changes."""
 
     async def scenario():
@@ -400,21 +400,21 @@ def test_an_opensky_account_spares_quiet_areas(monkeypatch, account):
             keys._keys = [api_keys.OpenSkyKey("id", "x", "slot", access_token="token", token_expires_at=time.monotonic() + 9000.0)]
             keys._keys[0].last_reset_day = datetime.now(timezone.utc).timetuple().tm_yday
         monkeypatch.setattr(providers, "opensky_key_manager", keys)
-        lookout = await _watching(_spread_out(10))
+        lookout = await _watching(_spread_out(20))
         for key in list(lookout.watched) * 20:
             lookout.set_need(key, close=False, aircraft=0)
         await asyncio.sleep(1200.0)
         busy = lookout.area_of(1)
-        return len(sources.asked) / 20.0, len(worldwide), keys._keys[0].requests_made if account else 0, [k for k, s in lookout.watched.items() if not s.quiet_until], busy
+        return len(sources.asked) / 20.0, len(worldwide), keys._keys[0].requests_made if account else 0, [k for k, s in lookout.watched.items() if s.scouted], busy
 
     per_minute, worldwide, credits, awake, busy = run_virtually(scenario())
     if account:
         assert 12 <= worldwide <= 14 and credits == 4 * worldwide, "4,000 credits a day allow one worldwide look every 87 s"
         assert awake == [busy], "only the area with an aircraft nearby needs a close look"
-        assert per_minute < 8.0
+        assert per_minute < 24.0, "twenty calm areas, each every sixty seconds, and one flight followed"
     else:
         assert worldwide == 0
-        assert per_minute == pytest.approx(20.0, abs=1.5), "ten quiet areas, each every thirty seconds"
+        assert per_minute == pytest.approx(40.0, abs=2.5), "twenty quiet areas, each every thirty seconds"
 
 
 async def test_a_round_that_fails_is_counted_as_failed(monkeypatch):

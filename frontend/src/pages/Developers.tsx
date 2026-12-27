@@ -11,13 +11,13 @@ interface Param { k: string; label: string; def: string; hint?: string; path?: b
 interface Endpoint { id: string; path: string; title: string; text: string; params: Param[] }
 const LAT: Param = { k: "lat", label: "Latitude", def: "0", hint: "-90 to 90" }, LON: Param = { k: "lon", label: "Longitude", def: "0", hint: "-180 to 180" };
 const ENDPOINTS: Endpoint[] = [
-  { id: "overhead", path: "/api/v1/overhead", title: "Overhead now", text: "Aircraft around a point, nearest first, for any place on earth. When the server is busy with alerts it answers 503 and says when to come back.", params: [LAT, LON, { k: "radius_km", label: "Radius, km", def: "50", hint: "1 to 150" }] },
+  { id: "overhead", path: "/api/v1/overhead", title: "Overhead now", text: "Aircraft around a point, nearest first, for any place on earth. Places are worked out from the last report, and position_age_s says how old that is.", params: [LAT, LON, { k: "radius_km", label: "Radius, km", def: "50", hint: "1 to 150" }] },
   { id: "next60", path: "/api/v1/next60", title: "The next hour", text: "Aircraft expected to pass a point within 60 minutes, each with a time, a closest distance and a confidence.", params: [LAT, LON, { k: "radius_km", label: "Radius, km", def: "20", hint: "2 to 100" }] },
   { id: "visibility", path: "/api/v1/visibility", title: "Can you see it?", text: "Sun height and darkness at a point, with a plain verdict for spotting.", params: [LAT, LON] },
   { id: "aircraft", path: "/api/v1/aircraft/{icao_hex}", title: "One airframe", text: "Registration, type, operator and build year for a 24-bit ICAO address.", params: [{ k: "icao_hex", label: "ICAO hex", def: "4BA92F", hint: "Six hex characters", path: true }] },
   { id: "routes", path: "/api/v1/routes/{callsign}", title: "Where it is going", text: "The route a callsign is known to fly, when the route history has it.", params: [{ k: "callsign", label: "Callsign", def: "THY1", path: true }] },
   { id: "stats", path: "/api/v1/stats", title: "Totals", text: "Passes, aircraft and rare sightings recorded across public stations.", params: [] },
-  { id: "limits", path: "/api/v1/limits", title: "Your quota", text: "What your address has left this minute and today.", params: [] },
+  { id: "limits", path: "/api/v1/limits", title: "Your quota", text: "What your address, or your key, has left this minute and today.", params: [] },
   { id: "health", path: "/api/v1/health", title: "Health", text: "Version and rate policy. Useful as a first call.", params: [] },
 ];
 interface Reply { status: number; ms: number; body: unknown; left: string | null; day: string | null; url: string }
@@ -74,7 +74,7 @@ export function Developers() {
       <a className="skip" href="#console">Skip to the console</a>
       <header className="dev-head"><Link to="/" className="brand"><Brand /></Link><Button variant="bare" onClick={() => nav("/#api")}>Back to the site</Button></header>
       <main>
-        <div className="dev-intro"><h1>Ask the sky a question.</h1><p>Eight endpoints, plain JSON, no key. Everything on this page is a live call you can copy.</p></div>
+        <div className="dev-intro"><h1>Ask the sky a question.</h1><p>Eight endpoints, plain JSON, no key needed. Everything on this page is a live call you can copy.</p></div>
         <div className="dev-grid" id="console">
           <nav aria-label="Endpoints" className="dev-eps">{ENDPOINTS.map((e) => <button key={e.id} type="button" aria-current={ep.id === e.id ? "true" : undefined} onClick={() => pick(e)}><b>{e.title}</b><code>{e.path.replace("/api/v1", "")}</code></button>)}</nav>
           <section className="dev-main" aria-label={ep.title}>
@@ -89,7 +89,7 @@ export function Developers() {
             <div className="dev-code"><div className="dev-code-h"><Segmented label="Language" value={lang} onChange={setLang} options={[{ id: "curl", label: "curl" }, { id: "js", label: "JavaScript" }, { id: "python", label: "Python" }]} /><Button size="sm" onClick={async () => { setCopied(await copyToClipboard(code)); setTimeout(() => setCopied(false), 1600); }}>{copied ? <Check aria-hidden /> : <Copy aria-hidden />}{copied ? "Copied" : "Copy"}</Button></div><pre tabIndex={0}><code>{code}</code></pre></div>
           </section>
         </div>
-        <section className="dev-rules"><h2>House rules</h2><dl><div><dt>Limits</dt><dd>120 requests a minute and 5,000 a day for each address. Ask <code>/api/v1/limits</code> what you have left.</dd></div><div><dt>Not now</dt><dd>Over the limit you get a 429, and a 503 when the server is busy. Both carry <code>Retry-After</code> in seconds. Wait that long and carry on.</dd></div><div><dt>Units</dt><dd>Kilometres, feet, knots and UTC timestamps, named in the field.</dd></div><div><dt>Care</dt><dd>Predictions are estimates for spotting. Do not use them to fly, steer or stay safe.</dd></div></dl></section>
+        <section className="dev-rules"><h2>House rules</h2><dl><div><dt>Limits</dt><dd>120 requests a minute and 5,000 a day for each address. Ask <code>/api/v1/limits</code> what you have left.</dd></div><div><dt>Keys</dt><dd>Only for more than that. Create one under <Link to="/app?tab=email">Advanced settings</Link>, send it as <code>Authorization: Bearer pa_live_…</code> and ask there for a higher limit. Never put a key in an address or on a public page.</dd></div><div><dt>Not now</dt><dd>Over the limit you get a 429, and a 503 when the server is busy. Both carry <code>Retry-After</code> in seconds. Wait that long and carry on.</dd></div><div><dt>Units</dt><dd>Kilometres, feet, knots and UTC timestamps, named in the field.</dd></div><div><dt>Care</dt><dd>Predictions are estimates for spotting. Do not use them to fly, steer or stay safe.</dd></div></dl></section>
         <Sources />
       </main>
     </div>

@@ -37,3 +37,13 @@ def no_flight_lookups(monkeypatch):
     from app.intelligence.flight_positions import flight_positions
 
     monkeypatch.setattr(flight_positions, "_transport", httpx.MockTransport(lambda _request: httpx.Response(200, json={"ac": []})))
+
+
+@pytest.fixture(autouse=True)
+def _no_picture_of_the_world_from_another_test():
+    """OpenSky's picture is one for the whole server, so a test that takes one would answer the next test's questions."""
+    yield
+    from app.worker.world import World, world
+
+    for name, value in vars(World()).items():
+        setattr(world, name, value)

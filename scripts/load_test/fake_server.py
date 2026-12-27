@@ -12,6 +12,7 @@ import json
 import math
 import random
 import time
+import zlib
 from collections import Counter, defaultdict, deque
 from urllib.parse import parse_qs
 
@@ -148,9 +149,9 @@ class FakeInternet:
                 return 429, {"error": "daily quota"}
         await asyncio.sleep(min(1.5, self.rng.lognormvariate(-1.4, 0.45)))
         parts, t = path.strip("/").split("/"), time.time() - self.t0
-        if "callsign" in parts:
-            want = set(parts[-1].split(","))
-            rows = [(f, p, a) for area in self.world.areas for f, p, a in self.world.snapshot(area.index, t) if f.callsign in want]
+        if "callsign" in parts or "icao" in parts:
+            want, field = set(parts[-1].split(",")), "callsign" if "callsign" in parts else "hex"
+            rows = [(f, p, a) for area in self.world.areas for f, p, a in self.world.snapshot(area.index, t) if getattr(f, field) in want]
         else:
             if "lat" in parts:
                 lat, lon, nm = float(parts[parts.index("lat") + 1]), float(parts[parts.index("lon") + 1]), float(parts[parts.index("dist") + 1])
@@ -174,8 +175,12 @@ class FakeInternet:
         t, states = time.time() - self.t0, []
         for area in self.world.areas:
             for f, p, a in self.world.snapshot(area.index, t):
+                # As recorded on 2026-12-26: one in seven positions is minutes old, and low aircraft are often not heard at all.
+                if zlib.crc32(f.hex.encode()) % 100 < (25 if p["alt"] < 1000 else 3):
+                    continue
+                late = 300 if zlib.crc32(f"{f.hex}{int(t // 90)}".encode()) % 100 < 14 else 5
                 if box is None or (box[0] <= p["lat"] <= box[2] and box[1] <= p["lon"] <= box[3]):
-                    seen = int(time.time() - a - 5)
+                    seen = int(time.time() - a - late)
                     states.append([f.hex, f.callsign, "", seen, seen, p["lon"], p["lat"], p["alt"], False, p["gs"], p["track"], p["vr"], None, p["alt"], None, False, 0])
         return 200, {"time": int(time.time()), "states": states}
 

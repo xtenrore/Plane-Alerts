@@ -2,6 +2,15 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v9.1.0 — One Picture of the World, Your Own Keys, and Requests
+
+- **Requests:** What users ask for reaches the owner on one page, with approve, decline, reminders and an archive. The user gets one email and one notification.
+- **API keys:** Up to three keys for each account, with their use today and a way to ask for higher limits. The public API still works without a key.
+- **Your own keys:** Keys for OpenSky, adsb.lol, Gemini, OpenRouter, Groq and Mistral under "Advanced settings", with your own interval. They are stored encrypted and used only for you.
+- **One picture of the world:** With an OpenSky account the server takes one picture for everybody every 90 seconds. It answers the public API and shows early which aircraft could come to whom; exact positions still come from adsb.fi.
+- **Use my receiver:** A home server with an ADS-B receiver shows this choice on each profile.
+- **Front page:** The buttons above the station list are gone, they only sorted.
+
 ## v9.0.0 — A First Sign-in That Works on Every Phone, and One Look for Every Email
 
 - **Home Screen First (`frontend/src/app/Onboarding.tsx`, `homescreen.ts`, `HomeScreen.tsx`):** Setup starts with drawn steps for the detected phone and browser. On an iPhone or iPad, going on without the Home Screen takes a second yes, because no alerts arrive there. Android can install with one button where the browser offers it. A computer shows a QR code.

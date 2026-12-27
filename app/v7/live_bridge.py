@@ -283,6 +283,7 @@ def _monitor_user_from_row(row: dict[str, Any]) -> tuple[dict[str, Any], dict[st
                 "min_alt_ft": row.get("min_alt_ft"),
                 "max_alt_ft": row.get("max_alt_ft"),
                 "min_elevation_deg": row.get("min_elevation_deg"),
+                "use_receiver": raw_rules.get("use_receiver", True),
                 "config_revision": rev,
             },
             "admin_control": {},

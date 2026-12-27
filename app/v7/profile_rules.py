@@ -85,6 +85,8 @@ def coerce_profile_rules(raw: Any) -> dict[str, Any]:
         ],
         "poor_conditions_mode": mode if mode in POOR_CONDITION_MODES else "alert_with_warning",
     }
+    if source.get("use_receiver") is False:
+        out["use_receiver"] = False
     if cloud is not None:
         out["poor_cloud_threshold_pct"] = max(0.0, min(100.0, cloud))
     return out
@@ -111,6 +113,8 @@ def validate_profile_rules(raw: Any) -> dict[str, Any]:
     mode = raw.get("poor_conditions_mode")
     if mode not in (None, "") and not (isinstance(mode, str) and mode in POOR_CONDITION_MODES):
         raise ValueError("poor_conditions_mode must be suppress or alert_with_warning.")
+    if not isinstance(raw.get("use_receiver", True), bool):
+        raise ValueError("use_receiver must be true or false.")
     cloud = raw.get("poor_cloud_threshold_pct")
     if cloud is not None and (_finite(cloud) is None or not 0 <= float(cloud) <= 100):
         raise ValueError("poor_cloud_threshold_pct must be a number from 0 to 100.")

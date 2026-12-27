@@ -5,7 +5,7 @@ import { useAuth } from "@/lib/auth";
 import { openDoors } from "@/lib/doors";
 import { int } from "@/lib/format";
 import { useResource } from "@/app/useResource";
-import { Brand, Button, Empty, Segmented, Skeleton } from "@/ui/kit";
+import { Brand, Button, Empty, Skeleton } from "@/ui/kit";
 import { Sources } from "@/ui/Sources";
 import { Api } from "./Api";
 import { Decide } from "./Decide";
@@ -14,7 +14,6 @@ import { Seen } from "./Seen";
 import type { Board } from "./data";
 import "./landing.css";
 
-type Sort = "score" | "rare_passes" | "passes" | "uptime";
 const RELEASES = "https://github.com/xtenrore/plane-alerts/releases/latest";
 
 function Header() {
@@ -35,7 +34,7 @@ function Header() {
 
 export function LandingPage() {
   const { user, config } = useAuth(), { hash } = useLocation(), nav = useNavigate(), inn = Boolean(user);
-  const [sort, setSort] = useState<Sort>("score"), { data: board, error: err, reload } = useResource<Board>(`/api/v7/leaderboard?sort=${sort}&limit=60`, 60_000);
+  const { data: board, error: err, reload } = useResource<Board>(`/api/v7/leaderboard?limit=60`, 60_000);
   useEffect(() => { if (hash) document.getElementById(hash.slice(1))?.scrollIntoView(); }, [hash]);
   useEffect(() => { document.title = "Plane Alerts: know what is about to fly over you"; }, []);
   return (
@@ -50,7 +49,6 @@ export function LandingPage() {
         <section className="homes" id="leaderboard">
           <div className="homes-head"><h2>Stations on the air.</h2><div><p>Run your own copy on a spare PC or a small board, pair it with a six-digit code, and list it here if you like company.</p>
             <div className="acts"><a className="btn ink" href={RELEASES} target="_blank" rel="noreferrer">Download the latest release<ArrowUpRight aria-hidden /></a><Link className="btn line" to={user ? "/app?tab=nodes" : "/auth?next=%2Fapp%3Ftab%3Dnodes"}>Pair a station</Link></div></div></div>
-          <Segmented label="Sort stations by" value={sort} onChange={setSort} options={[{ id: "score", label: "Score" }, { id: "rare_passes", label: "Rare passes" }, { id: "passes", label: "All passes" }, { id: "uptime", label: "Uptime" }]} />
           {err && !board ? <Empty title="The list is not reachable" action={<Button onClick={() => void reload()}>Try again</Button>}>{err}</Empty> : !board ? <Skeleton rows={2} /> : !board.leaders.length ? null : <div className="tbl-wrap"><table className="tbl"><thead><tr><th>Station</th><th>Region</th><th className="r">Aircraft</th><th className="r">Passes</th><th className="r">Rare</th><th className="r">Uptime</th><th className="r">Score</th></tr></thead>
             <tbody>{board.leaders.map((l) => <tr key={l.node_id}><td><span className="st-name"><i className={`lamp ${l.is_online ? "on" : "off"}`} /><b>{l.station_name || l.display_handle}</b><span className="st-sub">{l.display_handle}{l.is_online ? "" : ", offline"}</span></span></td><td>{l.region_label}</td><td className="r num">{int(l.total_aircraft_tracked)}</td><td className="r num">{int(l.total_passes_detected)}</td><td className="r num">{int(l.total_rare_passes)}</td><td className="r num">{int(l.uptime_hours)} h</td><td className="r num"><b>{int(l.score)}</b></td></tr>)}</tbody></table></div>}
           {board && board.leaders.length < 2 ? <p className="homes-hint">{board.leaders.length ? "One station so far. There is room for yours." : "No station is listed yet. Yours can be the first."}</p> : null}

@@ -22,6 +22,7 @@ from app.v7.email import layout
 from app.v7.email.manager import EmailManager, email_manager, extras_a_day
 from app.v7.email.providers import DEFAULT_SUMMARY_FROM, EmailMessagePayload
 from app.v7.frontend_routes import configured_address
+from app.v7.own_keys import write_with_own_key
 from app.v7.rarity import get_user_rarity_config
 
 logger = logging.getLogger(__name__)
@@ -68,6 +69,7 @@ async def generate_ai_summary_narrative(
     local_date: str,
     planes: list[dict[str, Any]],
     include_ai: bool = True,
+    user_id: str = "",
 ) -> tuple[str, str]:
     """Generate a concise AI spotting recap using available free AI keys with deterministic fallback."""
     fallback = _deterministic_narrative(username, local_date, planes)
@@ -88,6 +90,8 @@ async def generate_ai_summary_narrative(
         + "\n".join(compact_lines)
     )
 
+    if user_id and (own := await write_with_own_key(user_id, prompt)):
+        return own
     groq_pool, gemini_pool = build_groq_key_pool(), build_gemini_key_pool()
     if not groq_pool.candidates() and not gemini_pool.candidates():
         return fallback, "deterministic"
@@ -272,6 +276,7 @@ async def generate_and_deliver_summary_for_user(
         local_date=local_date,
         planes=planes,
         include_ai=include_ai,
+        user_id=user_id,
     )
     subject, text_body, html_body = render_daily_summary_email(
         username=str(user["username"]),

@@ -24,6 +24,8 @@ _OLD = (
     ("email_delivery_logs", "created_at < ?", 90),
     ("audit_logs", "action IN ('login_success', 'login_failed', 'logout') AND created_at < ?", 90),
     ("audit_logs", "created_at < ?", 365),
+    ("requests", "decided_at < ?", 14),
+    ("api_use", "day < ?", 7),
     ("linked_nodes", "user_id IS NULL AND created_at < ?", 1),
     ("users", "is_verified = 0 AND updated_at < ? AND last_login_at IS NULL AND is_suspended = 0 AND role = 'user'", 7),
 )
