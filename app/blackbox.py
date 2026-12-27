@@ -17,7 +17,10 @@ import socket
 import sqlite3
 import time
 from typing import Any
+import urllib.request
 from uuid import uuid4
+
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +71,7 @@ class BlackBox:
         self._net_away_since = 0.0
         self._cpu = (time.process_time(), time.monotonic())
         self.requests = 0
+        self.outside: dict[str, Any] | None = None
         self.readings: Callable[[], dict[str, float | None]] = dict  # round_ms, answer_ms, data_age_s
 
     @property
@@ -107,6 +111,15 @@ class BlackBox:
             books.execute("INSERT INTO outages VALUES (?, ?, ?, ?, ?, ?)", (row["id"], began, ended, cause, int(row["is_bug"]), json.dumps(row["detail"])))
         books.close()
         return row
+
+    # ---- seen from outside -------------------------------------------------------------------------
+    def ask_watcher(self, url: str) -> None:
+        """What the watcher at Cloudflare saw. A home without internet cannot know how long nobody could reach it."""
+        request = urllib.request.Request(url, headers={"User-Agent": "plane-alerts"})
+        with urllib.request.urlopen(request, timeout=8.0) as answer:
+            found = json.loads(answer.read(500_000))
+        rows = [{"began": float(row["began"]), "ended": float(row["ended"]), "why": str(row["why"])[:60]} for row in found["outages"][:500]]
+        self.outside = {"asked_at": time.time(), "outages": rows}
 
     # ---- while running ----------------------------------------------------------------------------
     def note_internet(self, works: bool, now: float | None = None) -> dict[str, Any] | None:
@@ -170,6 +183,9 @@ class BlackBox:
             "days": days, "known_since": datetime.fromtimestamp(first, timezone.utc).isoformat(), "uptime_pct": round(100.0 * (1.0 - gone / known), 3), "own_fault_s": round(own),
             "down_s": round(gone), "outages": outages, "restarts": sum(row["cause"] in ("planned", "crash", "power") for row in outages), "highs": total, "series": series, "step_s": step,
             "internet": self.internet,
+            "outside": None if self.outside is None else [
+                {**row, "seconds": round(row["ended"] - row["began"])} for row in self.outside["outages"] if row["ended"] > since
+            ],
         }
 
     async def run(self, report: Callable[[dict[str, Any]], Any]) -> None:
@@ -183,6 +199,11 @@ class BlackBox:
                     over = await asyncio.to_thread(self.note_internet, works)
                     if over:
                         await report(over)
+                if settings.outside_watcher_url and round_ % 60 == 2:
+                    try:
+                        await asyncio.to_thread(self.ask_watcher, settings.outside_watcher_url)
+                    except Exception as exc:
+                        logger.info("watcher_not_reachable error=%s", type(exc).__name__)
                 if round_ % 6 == 5:
                     await asyncio.to_thread(self.note_minute)
             except asyncio.CancelledError:

@@ -96,6 +96,7 @@ class Settings(BaseSettings):
     turnstile_secret_key: str = ""
     v7_site_origins: str = ""  # websites at another address that may sign people in here, separated by commas
     v7_exposure_mode: str = "lan_only"
+    outside_watcher_url: str = ""  # what somebody else's computer saw of this server, see cloudflare/watcher
     v7_cloud_url: str = "https://planealerts-api.xtenrore.com"
     v7_node_token: str = ""
     v7_dev_return_verification_code: bool = False

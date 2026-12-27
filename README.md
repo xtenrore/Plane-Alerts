@@ -4,11 +4,19 @@ Plane Alerts is an aircraft spotting alert platform you can use via **either the
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v9.2.0**
+**Current code version: Plane Alerts v9.3.0**
 
 **Current prediction version: `v8.8`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Telegram Bot: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v9.3.0 — It Gets Up Again by Itself
+
+- **Recovery:** A part of the server that stops or hangs is started again by itself, without restarting the rest. After five failures in half an hour it stops trying and the owner is told. A server that is completely frozen is restarted by the system.
+- **Uptime:** A new admin page shows how long the server was up, every outage with its cause, and memory, processor, answer times and more for up to 90 days.
+- **When the server is away:** The page says so instead of failing, shows the last known flights with their age, tells whether it is your own connection, and comes back by itself.
+- **Next 60 checks itself:** The server compares its lists with what really flew past and writes every mistake to the Prediction Lab.
+- See [release notes](docs/releases/v9.3.0.md).
 
 ## v9.2.0 — The Website at Cloudflare, and Pages That Know at Once
 

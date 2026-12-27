@@ -206,3 +206,28 @@ def test_the_report_stays_small_for_90_days(box):
     report = box.report(90, now)
     assert len(report["series"]) <= 245 and time.perf_counter() - began < 1.5
     assert os.path.getsize(box._folder() / "uptime.sqlite3") < 25_000_000
+
+
+def test_the_uptime_page_shows_what_the_watcher_saw_from_outside(tmp_path):
+    import http.server
+    import threading
+
+    now = time.time()
+    body = json.dumps({"away": None, "outages": [{"began": now - 900, "ended": now - 300, "why": "HTTP 530"}, {"began": now - 90 * 86400, "ended": now - 89 * 86400, "why": "x"}]}).encode()
+
+    class Answer(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_a):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Answer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    box = BlackBox(lambda: tmp_path)
+    assert box.report(7)["outside"] is None, "without a watcher the page does not mention one"
+    box.ask_watcher(f"http://127.0.0.1:{server.server_port}/")
+    server.shutdown()
+    assert [row["seconds"] for row in box.report(7)["outside"]] == [600]
