@@ -99,6 +99,8 @@ class Settings(BaseSettings):
     outside_watcher_url: str = ""  # what somebody else's computer saw of this server, see cloudflare/watcher
     v7_cloud_url: str = "https://planealerts-api.xtenrore.com"
     v7_node_token: str = ""
+    v7_videos: str = "auto"  # the "Videos" page for administrators: on, off, or auto (only on a server open to the internet)
+    v7_videos_inbox: str = ""  # folder with new videos; empty: videos/inbox beside the accounts database
     v7_dev_return_verification_code: bool = False
     host: str = "0.0.0.0"
     port: int = 8000
