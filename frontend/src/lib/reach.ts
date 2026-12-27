@@ -26,7 +26,7 @@ async function elsewhere(): Promise<boolean> {
 }
 export async function look() {
   clearTimeout(timer);
-  try { const r = await fetch("/api/v7/auth/config", { cache: "no-store", signal: AbortSignal.timeout(8000) }); if (r.ok) { answered(); return; } } catch { /* still away */ }
+  try { const r = await fetch(`${import.meta.env.VITE_API_BASE ?? ""}/api/v7/auth/config`, { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(8000) }); if (r.ok) { answered(); return; } } catch { /* still away */ }
   if (now.away === null) return;
   set({ offline: !(await elsewhere()) }); if (now.away !== null) plan();
 }

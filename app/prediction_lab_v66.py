@@ -66,6 +66,8 @@ PROTECTED_KINDS = frozenset({
     "trajectory_updated",
     "diagnostic_feedback_v6",
     "alert_lifecycle",
+    "next60_mistake",
+    "next60_audit",
     "error",
 })
 
