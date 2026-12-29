@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     opensky_4: str = ""
     opensky_5: str = ""
     opensky_credentials_json: str = ""
+    flight_record_dir: str = ""  # see app/worker/recorder.py
     api_keys_dir: str = "api"
 
     route_lookup_url: str = "https://api.adsb.lol/api/0/routeset"

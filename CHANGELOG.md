@@ -9,6 +9,7 @@ Plane Alerts uses separate production releases. Detailed notes live under `docs/
 - **Readable in dark mode:** Messages on the sign-in page no longer show white text on a light box.
 - **Deleted means deleted:** Deleting an account also removes the name and address from the mail log and the admin log.
 - **Rules for browsers:** Every answer of the server now says that file types must not be guessed and that its pages must not be shown inside other websites.
+- **Flight recorder:** A server can keep the flight data it receives anyway, for checking arrival times against real flights. It is off unless `FLIGHT_RECORD_DIR` is set, and asks no data source anything.
 
 ## v9.6.0 — The Right Plane
 

@@ -23,6 +23,7 @@ from app.config import settings
 from app.worker import monitor
 from app.worker.areas import Area, AreaMap
 from app.worker.passes import remember_passes
+from app.worker.recorder import recorder
 from app.worker.scale_v53 import SpatialIndex, build_user_spatial_index, partition_aircraft_by_user
 from app.worker.sky import Sky, flat_km, moved_forward
 from app.worker.world import OLDEST_POSITION_S, world
@@ -254,6 +255,7 @@ class Lookout:
         accepted = self.sky.take(rows, now, self.index)
         logger.debug("area_picture area=%s source=%s aircraft=%d new=%d", area.key, source.name, len(rows), len(accepted))
         await remember_passes(area, accepted, now)
+        await recorder.keep(rows, source.name, everywhere=True)
 
     async def _follow(self, flights: list[Wanted], source: AircraftDataProvider) -> None:
         now = self._followed_at = time.monotonic()
@@ -267,6 +269,7 @@ class Lookout:
         for flight in flights:
             missed = 0 if flight.icao24 in found else self._flights_asked.get(flight.icao24, (now, 0))[1] + 1
             self._flights_asked[flight.icao24] = now, missed
+        await recorder.keep(rows, source.name, everywhere=True)
         for icao24 in [icao24 for icao24, (at, _) in self._flights_asked.items() if now - at > 600.0]:
             del self._flights_asked[icao24]
 
@@ -319,6 +322,7 @@ class Lookout:
         if rows is not None:
             world.take(rows, time.time())
             await self._use_scouted(rows)
+            await recorder.keep(rows, source.name, everywhere=False)
         await asyncio.sleep(SCOUT_S if math.isfinite(manager.adsb_fi.time_until_ready_s()) else SCOUT_ALONE_S)
 
     async def _use_scouted(self, rows: list[Any]) -> None:
