@@ -1,0 +1,297 @@
+Plane Alerts Terms of Service
+
+Effective date: December 29, 2026
+Last updated: December 29, 2026
+
+1. Acceptance of Terms
+
+Welcome to Plane Alerts.
+
+These Terms of Service (“Terms”) govern your access to and use of Plane Alerts, including its website, applications, aircraft tracking functionality, notification systems and associated services.
+
+Plane Alerts is operated under the name xtenrore.
+
+By accessing or using Plane Alerts, you agree to these Terms. If you do not agree, you must discontinue using the Service.
+
+2. Description of the Service
+
+Plane Alerts is an aircraft tracking and flight monitoring platform designed to help users monitor aircraft activity and receive relevant notifications.
+
+Depending on available functionality, the Service may include:
+
+* Live aircraft tracking and map visualization.
+* Aircraft proximity alerts.
+* Custom monitoring distances and radius settings.
+* Aircraft type, airline and altitude filters.
+* Flight information and estimated arrival times (ETA).
+* Aircraft route information and historical route data.
+* Browser-based push notifications.
+* Email notifications.
+* Optional Telegram notifications.
+* User-configurable integrations.
+* Advanced monitoring and analytical features.
+* Other functionality introduced through future updates.
+
+Features, availability and functionality may change over time.
+
+3. Account Registration and Security
+
+Certain Plane Alerts features may require an account.
+
+When registering, you agree to:
+
+* Provide accurate account information.
+* Keep your authentication credentials secure.
+* Not impersonate another person or organization.
+* Not share or misuse another user’s account.
+* Notify us if you suspect unauthorized access to your account.
+
+You are responsible for activities conducted through your account, except where applicable law provides otherwise.
+
+We reserve the right to restrict access to accounts involved in abuse, unauthorized activity or violations of these Terms.
+
+4. Aircraft Data and Accuracy Disclaimer
+
+4.1 External Aviation Data
+
+Plane Alerts relies on external aviation data providers and available aircraft surveillance information.
+
+Aircraft information may originate from ADS-B receivers, public aviation data sources and other third-party providers.
+
+Plane Alerts does not independently control all underlying aircraft data sources.
+
+4.2 Data Accuracy and Availability
+
+Aircraft information may be:
+
+* Delayed.
+* Incomplete.
+* Inaccurate.
+* Temporarily unavailable.
+* Missing due to receiver coverage limitations.
+* Affected by external provider outages or technical problems.
+
+Aircraft positions and associated flight information should be treated as informational estimates rather than guaranteed real-time information.
+
+4.3 Flight Tracking and ETA
+
+Estimated arrival times, projected routes, aircraft positions and other calculated information are estimates based on available data.
+
+They are not guaranteed predictions of actual aircraft movements or arrival times.
+
+Actual flight conditions may differ significantly from information displayed by Plane Alerts.
+
+4.4 No Safety-Critical Use
+
+PLANE ALERTS IS NOT AN AVIATION SAFETY SYSTEM.
+
+The Service must not be used as a substitute for:
+
+* Official air traffic control systems.
+* Certified aviation equipment.
+* Pilot instruments or navigation systems.
+* Official flight information services.
+* Emergency communication systems.
+* Operational aviation decision-making tools.
+
+Plane Alerts is provided for informational, observational and personal monitoring purposes only.
+
+Users must not rely on Plane Alerts for decisions involving aircraft safety, flight operations, emergency response or air traffic management.
+
+5. Notifications and Delivery
+
+Plane Alerts may provide notifications through browser push, email, Telegram and other supported channels.
+
+Notification delivery depends on several factors, including:
+
+* Internet connectivity.
+* Device availability.
+* Browser permissions.
+* Operating system restrictions.
+* External notification services.
+* Email and messaging provider availability.
+* Aviation data availability.
+* Plane Alerts infrastructure and processing systems.
+
+We do not guarantee that every detected aircraft event will generate a notification or that every notification will be delivered immediately.
+
+Notifications may be delayed, duplicated, missed or delivered after the relevant aircraft event has changed.
+
+A device being offline, disconnected or restricted from receiving notifications may prevent successful delivery.
+
+Users are responsible for maintaining the device and notification permissions required for their chosen notification channels.
+
+6. User-Configured Integrations
+
+Plane Alerts may allow users to connect third-party services using their own credentials.
+
+Supported integrations may include:
+
+* Aviation data provider API keys.
+* SMTP server configurations.
+* Telegram bot tokens.
+* Other supported external services.
+
+You agree that:
+
+* You will only provide credentials that you are authorized to use.
+* You will comply with the terms of the connected provider.
+* You will not use integrations to conduct unlawful activities.
+* You are responsible for usage limits and charges imposed by third-party providers.
+* You will keep your credentials secure.
+
+Plane Alerts is not responsible for third-party account suspensions, API restrictions, provider outages or charges resulting from your use of external services, except where applicable law provides otherwise.
+
+7. Acceptable Use
+
+You agree not to:
+
+* Use Plane Alerts for unlawful purposes.
+* Attempt unauthorized access to the Service or its infrastructure.
+* Interfere with the operation, security or availability of the platform.
+* Introduce malicious software or harmful code.
+* Exploit vulnerabilities without authorization.
+* Abuse APIs, notification systems or external integrations.
+* Circumvent rate limits or technical restrictions.
+* Use automated systems to overload or disrupt the Service.
+* Access another user’s private information without authorization.
+* Reverse engineer or attempt to compromise protected systems, except where applicable law permits.
+* Resell or commercially redistribute the Service without appropriate authorization.
+
+We may investigate suspected violations and take appropriate action.
+
+8. Service Availability and Modifications
+
+We aim to maintain Plane Alerts as a reliable service.
+
+However, uninterrupted availability cannot be guaranteed.
+
+The Service may experience:
+
+* Scheduled maintenance.
+* Unplanned outages.
+* Infrastructure failures.
+* External provider disruptions.
+* Network connectivity problems.
+* Software defects.
+* Security-related restrictions.
+
+We reserve the right to modify, improve, suspend or discontinue individual features or parts of the Service.
+
+Where reasonably possible, significant changes may be communicated through the website or Service.
+
+Nothing in this section removes rights that users have under applicable law.
+
+9. Intellectual Property
+
+Plane Alerts branding, original software, interface designs, documentation, graphics and other original materials are protected by applicable intellectual property laws.
+
+Unless expressly authorized, users may not:
+
+* Copy or redistribute proprietary Plane Alerts software.
+* Reproduce protected branding or interface materials for commercial purposes.
+* Claim ownership of Plane Alerts intellectual property.
+* Distribute modified versions of proprietary components without permission.
+
+Third-party data, services and materials remain subject to their respective owners’ rights and licensing conditions.
+
+Nothing in these Terms transfers ownership of Plane Alerts intellectual property to users.
+
+10. Third-Party Services and External Links
+
+Plane Alerts may integrate with or link to external services, including aviation data providers, Google, Telegram, hosting providers and notification delivery services.
+
+These services operate independently and may have their own terms, policies, availability restrictions and privacy practices.
+
+We do not control the operation of independent third-party services.
+
+Your use of those services is subject to their applicable terms and policies.
+
+11. Account Suspension and Termination
+
+You may stop using Plane Alerts at any time.
+
+You may request account deletion through the available account functionality or by contacting us.
+
+We may suspend or terminate access where reasonably necessary due to:
+
+* Violations of these Terms.
+* Suspected fraud or abuse.
+* Security threats.
+* Unauthorized access attempts.
+* Legal obligations.
+* Activities that threaten the stability or availability of the Service.
+
+Where appropriate and legally permitted, we may provide notice or an opportunity to resolve the issue before taking action.
+
+Account termination does not remove obligations or rights that accrued before termination.
+
+12. Limitation of Liability
+
+To the maximum extent permitted by applicable law, Plane Alerts and its operator shall not be responsible for indirect or consequential losses arising from:
+
+* Temporary service interruptions.
+* Third-party aviation data inaccuracies.
+* Missing or delayed aircraft information.
+* Notification delivery failures.
+* External provider outages.
+* User-configured integration failures.
+* Decisions made solely on the basis of information displayed by Plane Alerts.
+
+Nothing in these Terms excludes or limits liability that cannot legally be excluded or limited under applicable law.
+
+In particular, these Terms do not remove any mandatory consumer rights or statutory protections.
+
+13. Indemnification
+
+To the extent permitted by applicable law, users are responsible for losses, claims or damages resulting from their unlawful use of Plane Alerts, violation of these Terms or infringement of third-party rights.
+
+Nothing in this section creates liability beyond what applicable law permits.
+
+14. Privacy and Personal Data
+
+Your use of Plane Alerts is also governed by our Privacy Policy.
+
+Our Privacy Policy explains how personal information is collected, processed, stored, shared and protected.
+
+You can access it here:
+
+https://xtenrore.com/privacy
+
+By using Plane Alerts, you acknowledge that you have been given access to the Privacy Policy.
+
+15. Changes to These Terms
+
+We may revise these Terms as Plane Alerts develops or when operational, technical or legal requirements change.
+
+The latest version will be published at:
+
+https://xtenrore.com/terms
+
+The updated date will be displayed at the beginning of the document.
+
+Where required by applicable law, material changes will be communicated to users and appropriate consent will be obtained.
+
+Continued use of the Service following an update constitutes acceptance only to the extent legally permitted.
+
+16. Governing Law and Disputes
+
+These Terms are governed by the applicable laws of the Republic of Türkiye, without prejudice to mandatory legal protections applicable in other jurisdictions.
+
+Disputes will be handled by the competent courts and authorities determined under applicable law.
+
+Nothing in these Terms prevents consumers from exercising mandatory rights available under applicable consumer protection legislation.
+
+17. Contact Information
+
+For questions, support requests or concerns regarding these Terms, contact:
+
+Service: Plane Alerts
+Operator: xtenrore
+Website: https://xtenrore.com
+Country: Türkiye
+Contact Email: xtenrore@gmail.com
+
+⸻
+
+End of Terms of Service
