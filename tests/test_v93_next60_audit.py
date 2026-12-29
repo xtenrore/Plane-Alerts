@@ -64,6 +64,15 @@ def test_a_promise_that_flew_elsewhere_and_one_that_nobody_saw():
     assert set(Sim().run({}, _right("4b0002", 900.0))) == {"not_seen"}
 
 
+def test_an_aircraft_that_lands_inside_the_circle_did_come():
+    """It goes down 8 km away and is not heard again: the promise was kept, and without one nothing was missing."""
+    for lists, kept in ((_right("4b0001", 900.0), 2), (lambda t: [], 0)):
+        sim = Sim()
+        look = sim.audit.look
+        sim.audit.look = lambda known, t, look=look: look(known if t <= T0 + 900.0 - 24.0 else {}, t)
+        assert sim.run({"4b0001": (900.0, 5.0)}, lists) == [] and sim.watch.count["kept"] == kept
+
+
 def test_a_pass_that_was_not_on_the_list():
     sim = Sim()
     assert sim.run({"4b0001": (1200.0, 5.0)}, lambda t: []) == ["missing"]

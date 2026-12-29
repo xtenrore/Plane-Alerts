@@ -102,6 +102,13 @@ async def pwa_icons(filename: str) -> FileResponse:
     return FileResponse(path, headers={"Cache-Control": "public, max-age=86400"})
 
 
+@frontend_router.get("/icon")
+@frontend_router.get("/favicon.ico")
+async def site_icon() -> FileResponse:
+    """The icon under one short address, and where browsers look for it by themselves."""
+    return FileResponse(_safe_child("icons", "icon-512.png"), media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+
 def _site_address(request: Request) -> str:
     """The public address of this server: the one that was set up, or else the one it was asked under."""
     return configured_address() or str(request.base_url).rstrip("/")

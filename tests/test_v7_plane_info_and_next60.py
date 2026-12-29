@@ -208,6 +208,16 @@ def test_v7_next60_and_plane_info_endpoints(tmp_path: Path):
         assert plane["links"]["adsb_fi"] == "https://globe.adsb.fi/?icao=4bb0e6"
         assert plane["links"]["adsb_lol"] == "https://globe.adsb.lol/?icao=4bb0e6"
 
+        # A day later the same flight is another aircraft, and the same aircraft is another flight.
+        v7_db_mod.v7_db.execute("UPDATE spotted_passes SET spotted_at_utc = ? WHERE id = ?", ("2026-01-01T10:00:00+00:00", pass_id))
+        flight = client.get("/api/v7/me/plane-info?callsign=THY354").json()["plane"]
+        assert flight["icao_hex"] == "" and flight["registration"] == ""
+        assert "4bb0e6" not in flight["links"]["adsb_fi"] and "THY354" in flight["links"]["adsb_fi"]
+        aircraft = client.get("/api/v7/me/plane-info?icao_hex=4BB0E6&callsign=THY9XY").json()["plane"]
+        assert aircraft["callsign"] == "THY9XY" and aircraft["registration"] == "TC-LGA"
+        assert aircraft["links"]["flightradar24"].endswith("/THY9XY") and aircraft["links"]["adsb_fi"].endswith("icao=4bb0e6")
+        assert client.get(f"/api/v7/me/plane-info?pass_id={pass_id}").json()["plane"]["icao_hex"] == "4BB0E6"
+
         # /me/plane-info requires at least one identifier
         bad_info = client.get("/api/v7/me/plane-info")
         assert bad_info.status_code == 400
