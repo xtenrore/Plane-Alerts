@@ -2,6 +2,14 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v9.6.0 — The Right Plane
+
+- **The right plane:** A flight whose aircraft is not known yet no longer opens the aircraft that flew it on an earlier day on adsb.fi and adsb.lol, and an aircraft no longer opens its earlier flight on Flightradar24.
+- **Captcha:** The check before signing in is always visible. Where it does not load, the page says so and offers to try again.
+- **Icon:** The icon has its own address, `/icon`, and shows in the tab of browsers that need a PNG.
+- **No AI Ops at night:** The server no longer starts the old AI triage by itself.
+- **Next 60 mistake log:** A plane that lands inside the circle counts as one that came.
+
 ## v9.5.0 — A calmer Next 60
 
 - **Next 60, calmer times:** The expected time of a flight that is still far away no longer goes back and forth from minute to minute. Every new estimate is joined with the ones before. Close by, the newest position still counts at once.

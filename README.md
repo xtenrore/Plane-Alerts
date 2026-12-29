@@ -4,11 +4,20 @@ Plane Alerts is an aircraft spotting alert platform you can use via **either the
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v9.5.0**
+**Current code version: Plane Alerts v9.6.0**
 
 **Current prediction version: `v8.8`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Telegram Bot: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v9.6.0 — The Right Plane
+
+- **The right plane:** A flight whose aircraft is not known yet no longer opens the aircraft that flew it on an earlier day on adsb.fi and adsb.lol, and an aircraft no longer opens its earlier flight on Flightradar24.
+- **Captcha:** The check before signing in is always visible. Where it does not load, the page says so and offers to try again.
+- **Icon:** The icon has its own address, `/icon`, and shows in the tab of browsers that need a PNG.
+- **No AI Ops at night:** The server no longer starts the old AI triage by itself.
+- **Next 60 mistake log:** A plane that lands inside the circle counts as one that came.
+- See [release notes](docs/releases/v9.6.0.md).
 
 ## v9.5.0 — A calmer Next 60
 

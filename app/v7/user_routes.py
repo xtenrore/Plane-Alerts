@@ -713,6 +713,16 @@ async def _live_aircraft_near_me(user_id: str, *, icao_hex: str, callsign: str) 
     )
 
 
+def _passed_just_now(spotted: dict[str, Any]) -> bool:
+    """Whether a pass is so fresh that it is still the same aircraft on the same flight."""
+    try:
+        at = datetime.fromisoformat(str(spotted.get("spotted_at_utc") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+    return abs(datetime.now(timezone.utc) - at) < timedelta(hours=1)
+
+
 @router.get("/plane-info")
 async def get_my_plane_info(
     pass_id: str = Query(default="", max_length=64),
@@ -744,8 +754,14 @@ async def get_my_plane_info(
             (ctx.user_id, clean_cs),
         )
 
-    resolved_hex = str((spotted or {}).get("icao_hex") or clean_hex or "").strip().upper()
-    resolved_cs = str((spotted or {}).get("callsign") or clean_cs or "").strip().upper()
+    # A pass is one aircraft on one flight. Otherwise what was asked for counts: tomorrow the same flight is flown by another
+    # aircraft and the same aircraft flies another flight, so an earlier pass must not say which one this is.
+    this_pass = spotted is not None and (str(spotted.get("id") or "") == clean_pass_id or _passed_just_now(spotted))
+    if spotted is not None and not this_pass and not clean_hex:
+        spotted = None
+    seen_as = spotted if this_pass else None
+    resolved_hex = str((seen_as or {}).get("icao_hex") or clean_hex or "").strip().upper()
+    resolved_cs = str((seen_as or {}).get("callsign") or clean_cs or "").strip().upper()
 
     # Check live approach_states for this user's synthetic ID
     live_state: dict[str, Any] | None = None

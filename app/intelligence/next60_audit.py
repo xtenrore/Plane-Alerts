@@ -38,6 +38,7 @@ CAME_WITHIN_S = 600.0  # a promise counts as kept when the aircraft passes this 
 KNOWN_BEFORE_S = 180.0
 WATCHED_KM = 90.0
 LEFT_KM = 5.0  # farther than its closest point by this much: the pass is over
+LANDED_AFTER_S = 300.0  # not heard for this long inside the circle: it landed there or went too low to be received
 FORGET_S = 2 * 3600.0
 MOST_MISTAKES_AN_HOUR = 400
 FULL_LIST = 60  # next60_engine_v61.ROWS
@@ -152,6 +153,12 @@ class Audit:
                     old.over = True
                     watch.passes.append((icao24, old.callsign, old.closest_at, old.closest_km))
                     old.closest_km = km  # a second pass counts by itself
+            for icao24, old in watch.visitors.items():
+                if not old.over and now - old.at > LANDED_AFTER_S and old.closest_km <= watch.radius_km and old.closest_at > watch.since:
+                    # It came and never flew away again. That keeps a promise, but it is no pass the list had to know.
+                    old.over = True
+                    watch.passes.append((icao24, old.callsign, old.closest_at, old.closest_km))
+                    watch.judged.add((icao24, old.closest_at))
             for icao24 in [key for key, visitor in watch.visitors.items() if now - visitor.at > FORGET_S]:
                 del watch.visitors[icao24]
 

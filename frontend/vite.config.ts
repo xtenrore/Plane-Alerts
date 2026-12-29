@@ -17,7 +17,7 @@ function apart(): Plugin {
       if (!sw.includes('const API = "";')) throw new Error("sw.js has no place for the address of the server");
       writeFileSync(file("sw.js"), sw.replace('const API = "";', `const API = ${JSON.stringify(api)};`));
       // Old links and programs still work. 308 keeps the method.
-      writeFileSync(file("_redirects"), [`/api/* ${api}/api/:splat 308`, `/next60-ui ${api}/next60-ui 302`, `/admin /admin-v7 302`, `/health ${api}/health 302`, `/ready ${api}/ready 302`].join("\n") + "\n");
+      writeFileSync(file("_redirects"), [`/api/* ${api}/api/:splat 308`, `/next60-ui ${api}/next60-ui 302`, `/admin /admin-v7 302`, "/icon /icons/icon-512.png 200", "/favicon.ico /icons/icon-192.png 200", `/health ${api}/health 302`, `/ready ${api}/ready 302`].join("\n") + "\n");
       const common = ["X-Content-Type-Options: nosniff", "Referrer-Policy: strict-origin-when-cross-origin", "X-Frame-Options: DENY"];
       writeFileSync(file("_headers"), [["/*", ...common], ["/assets/*", "Cache-Control: public, max-age=31536000, immutable"], ["/sw.js", "Cache-Control: no-cache"], ["/manifest.webmanifest", "Cache-Control: no-cache"]].map(([at, ...rules]) => [at, ...rules.map((r) => `  ${r}`)].join("\n")).join("\n") + "\n");
       writeFileSync(file("robots.txt"), `User-agent: *\nAllow: /\nDisallow: /app\nDisallow: /admin-v7\nDisallow: /settings\nDisallow: /summaries\nSitemap: ${site}/sitemap.xml\n`);

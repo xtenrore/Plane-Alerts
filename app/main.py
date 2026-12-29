@@ -26,7 +26,7 @@ from telegram.ext import Application
 from app.admin.auth import DelegatedAdminMiddleware
 from app.admin.routes import router as admin_router
 from app.admin.v36_routes import router as admin_v36_router
-from app.admin.ai_ops_routes_v63 import ai_ops_scheduler_loop, router as ai_ops_router
+from app.admin.ai_ops_routes_v63 import router as ai_ops_router
 from app.v7.api_access import api_access
 from app.v7.daily_summary import daily_summary_scheduler_loop
 from app.v7.db import v7_db
@@ -265,7 +265,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.warning("TELEGRAM_BOT_TOKEN is not configured; Telegram runtime disabled.")
 
     for name, loop in (
-        ("ai-ops", ai_ops_scheduler_loop),
         ("community-telemetry-heartbeat", telemetry_heartbeat_loop),
         ("v7-daily-summary-scheduler", daily_summary_scheduler_loop),
         ("v7-community-relay-client", community_relay_client.run_forever),
