@@ -1,0 +1,283 @@
+Plane Alerts Privacy Policy
+
+Effective date: December 29, 2026
+Last updated: December 29, 2026
+
+1. Introduction
+
+Welcome to Plane Alerts.
+
+Plane Alerts (“we”, “our”, “us”, or the “Service”) is an aircraft tracking, flight monitoring, and notification platform operated by xtenrore.
+
+We respect your privacy and are committed to protecting the personal information you provide when using Plane Alerts.
+
+This Privacy Policy explains what information we collect, how we use it, how it is stored, when it may be shared, and what rights you have regarding your information.
+
+By using Plane Alerts, you acknowledge that you have read this Privacy Policy.
+
+2. Information We Collect
+
+Depending on which features you use, Plane Alerts may collect or process the following categories of information.
+
+2.1 Account Information
+
+When you create an account or authenticate through a supported provider, we may collect:
+
+* Email address.
+* Username or display name.
+* Account identifier.
+* Authentication provider and authentication-related information.
+* Account preferences and settings.
+
+If you use Google Sign-In, we may receive basic profile information made available through the permissions you authorize, such as your email address and name.
+
+We do not request access to unrelated Google account information for ordinary authentication.
+
+2.2 Aircraft Monitoring Information
+
+To provide aircraft monitoring and alert functionality, we may process:
+
+* Aircraft registrations and ICAO identifiers.
+* Aircraft monitoring preferences.
+* Selected airlines, aircraft types and altitude filters.
+* Alert radius and notification configurations.
+* Flight tracking and alert history associated with your account.
+
+Aircraft tracking information is obtained from external aviation data providers and other available data sources.
+
+This information is used to operate the aircraft monitoring service and deliver relevant notifications.
+
+2.3 Notification Information
+
+If you enable notifications, we may process:
+
+* Browser or device push subscription information.
+* Push notification identifiers and endpoints.
+* Notification preferences.
+* Notification delivery status and relevant technical logs.
+* Email addresses used for email notifications.
+* Telegram identifiers and configuration details when Telegram notifications are enabled.
+
+Notifications are only configured through the channels and features you choose to use.
+
+2.4 User-Provided Credentials and Integrations
+
+Some advanced features may allow you to configure external services using your own credentials.
+
+These may include:
+
+* Aviation data provider API keys.
+* SMTP server credentials.
+* Telegram bot tokens.
+* Other supported third-party integration credentials.
+
+These credentials are used solely to provide the integrations and functionality you configure.
+
+You are responsible for ensuring that you have permission to use credentials and external services you connect to Plane Alerts.
+
+2.5 Technical Information
+
+When you access Plane Alerts, certain technical information may be processed automatically, including:
+
+* IP address.
+* Browser type and version.
+* Operating system and device information.
+* Connection and server logs.
+* Error reports and diagnostic information.
+* Session and security-related information.
+
+This information helps maintain service reliability, troubleshoot problems, prevent abuse and protect user accounts.
+
+3. How We Use Your Information
+
+We use collected information for the following purposes:
+
+* Creating and managing user accounts.
+* Authenticating users.
+* Monitoring aircraft and processing flight information.
+* Applying user-defined monitoring preferences.
+* Generating and delivering aircraft alerts.
+* Sending optional email, browser push and Telegram notifications.
+* Providing user-configured integrations.
+* Maintaining service availability and performance.
+* Diagnosing errors and investigating technical issues.
+* Preventing unauthorized access, fraud and abuse.
+* Complying with applicable legal obligations.
+
+We do not use personal information to make automated decisions about users’ eligibility for financial, employment, insurance or similar services.
+
+4. Google Account and Google API Data
+
+Plane Alerts may offer Google authentication and, where separately enabled, integrations with Google services.
+
+When you authorize Google access, we only request the permissions necessary for the functionality you choose to use.
+
+4.1 Google Sign-In
+
+If you use Google Sign-In, we may receive basic account information such as:
+
+* Your Google account email address.
+* Your name.
+* Your Google account identifier.
+* Your profile picture, if provided through the authorized authentication flow.
+
+We use this information for authentication, account identification and account management.
+
+4.2 Other Google Integrations
+
+If you separately authorize a Google integration, such as a YouTube integration, we may access the specific information permitted by the OAuth scopes you approve.
+
+Such information is used only to provide the corresponding feature you requested.
+
+4.3 Google Data Protection
+
+Plane Alerts:
+
+* Does not sell Google user data.
+* Does not use Google user data for advertising.
+* Does not use Google user data to develop or train generalized AI or machine-learning models.
+* Does not transfer Google user data to third parties except where necessary to provide the authorized functionality, comply with applicable law, or as otherwise permitted by Google’s policies.
+* Does not use Google user data for purposes unrelated to the functionality disclosed to you.
+
+Google user data is accessed, processed, stored and shared only as necessary to provide the features you authorize and in accordance with the Google API Services User Data Policy, including its Limited Use requirements.
+
+You may revoke Google’s access to Plane Alerts through your Google Account security settings.
+
+5. Notifications and Third-Party Services
+
+Plane Alerts supports optional notification channels.
+
+Browser Push Notifications
+
+If you enable browser push notifications, your browser may provide a push subscription endpoint and associated cryptographic subscription information.
+
+This information is used to deliver notifications to your registered browser or device.
+
+You can disable notifications through your browser or device settings.
+
+Email Notifications
+
+If you enable email notifications, your email address and relevant notification information may be processed by the email delivery service configured for Plane Alerts.
+
+Telegram Notifications
+
+If you connect Telegram, the information required to deliver notifications may be processed through Telegram and its associated services.
+
+Telegram is an independent third-party service and is governed by its own privacy policy.
+
+You can disconnect Telegram notifications through the available Plane Alerts settings, where supported.
+
+6. Third-Party Service Providers
+
+Plane Alerts may rely on external providers to operate certain features.
+
+These may include:
+
+* Aviation data providers for aircraft and flight information.
+* Google for authentication and separately authorized integrations.
+* Telegram for optional messaging functionality.
+* Email delivery providers.
+* Hosting and infrastructure providers.
+* Security and network infrastructure providers.
+
+These providers may process information necessary to perform their respective services.
+
+Their processing of information is subject to their applicable terms and privacy policies.
+
+Plane Alerts does not sell your personal information to third parties.
+
+7. Data Storage and Retention
+
+We retain personal information only for as long as reasonably necessary to provide the Service, fulfill the purposes described in this policy, resolve disputes, maintain security and comply with applicable legal obligations.
+
+Different categories of information may have different retention periods.
+
+Aircraft route history, notification records, technical logs and account information may be retained for different periods depending on their purpose.
+
+Where information is no longer necessary and there is no applicable legal reason to retain it, it may be deleted or anonymized.
+
+8. Data Security
+
+We take reasonable technical and organizational measures intended to protect personal information against unauthorized access, loss, misuse, alteration and disclosure.
+
+Access to user information is intended to be restricted to authorized systems and personnel where necessary.
+
+However, no internet-based service or electronic storage system can be guaranteed to be completely secure.
+
+9. International Data Transfers
+
+Plane Alerts may use hosting providers, aviation data providers and other infrastructure services located outside Türkiye.
+
+Consequently, certain information may be processed or transferred internationally.
+
+Where applicable, international transfers are handled in accordance with the requirements of applicable data protection legislation, including Türkiye’s Personal Data Protection Law No. 6698 (KVKK).
+
+10. Cookies and Similar Technologies
+
+Plane Alerts may use cookies, session identifiers and similar technologies to:
+
+* Maintain authenticated sessions.
+* Remember user preferences.
+* Protect account security.
+* Support essential website functionality.
+* Improve service reliability.
+
+You may manage or restrict cookies through your browser settings. Restricting essential cookies may affect certain features.
+
+11. Your Privacy Rights
+
+Depending on applicable law, including KVKK, you may have the right to:
+
+* Learn whether your personal information is being processed.
+* Request information about the processing of your personal information.
+* Learn the purposes for which your information is processed.
+* Learn which third parties receive your information.
+* Request correction of inaccurate or incomplete information.
+* Request deletion or destruction of information where legally applicable.
+* Request notification of relevant corrections or deletions to third parties.
+* Object to certain automated processing outcomes where applicable.
+* Request compensation for damages resulting from unlawful processing, where applicable.
+
+To exercise these rights, contact us using the contact information provided below.
+
+12. Account Deletion and Data Removal
+
+You may request the deletion of your Plane Alerts account and associated personal information by contacting us.
+
+Upon receiving a valid request, we will review and process it in accordance with applicable laws.
+
+Certain information may need to be retained where required by law or necessary for the establishment, exercise or defense of legal claims.
+
+Information that no longer needs to be retained will be deleted or anonymized as applicable.
+
+Revoking a third-party authorization, such as Google access, is separate from deleting your Plane Alerts account.
+
+13. Children’s Privacy
+
+Plane Alerts is not intentionally designed to collect personal information from children in violation of applicable laws.
+
+If you believe a child has provided personal information without appropriate authorization, please contact us so that we can investigate.
+
+14. Changes to This Privacy Policy
+
+We may update this Privacy Policy when our services, integrations, technical infrastructure or legal obligations change.
+
+The latest version will always be published at:
+
+https://xtenrore.com/privacy
+
+Material changes may also be communicated through the Service where appropriate.
+
+15. Contact Information
+
+For privacy-related questions, data access requests, correction requests or account deletion requests, contact:
+
+Service: Plane Alerts
+Website: https://xtenrore.com
+Data Controller: xtenrore
+Country: Türkiye
+Privacy Contact Email: xtenrore@gmail.com
+
+⸻
+
+End of Privacy Policy
