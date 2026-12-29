@@ -20,6 +20,7 @@ async function startOver(e: unknown): Promise<never> {
 const part = <T,>(load: () => Promise<T>) => load().catch(startOver);
 const AuthPage = lazy(() => part(() => import("@/pages/AuthPage")).then((m) => ({ default: m.AuthPage })));
 const Developers = lazy(() => part(() => import("@/pages/Developers")).then((m) => ({ default: m.Developers })));
+const Legal = lazy(() => part(() => import("@/pages/Legal")).then((m) => ({ default: m.Legal })));
 const Dashboard = lazy(() => part(() => import("@/app/Dashboard")).then((m) => ({ default: m.Dashboard })));
 const AdminPage = lazy(() => part(() => import("@/admin/AdminPage")).then((m) => ({ default: m.AdminPage })));
 
@@ -43,6 +44,7 @@ export function App() {
           <Routes>
             <Route path="/" element={<LandingPage />} />
             <Route path="/developers" element={<Developers />} />
+            {["/privacy", "/terms", "/kvkk", "/cookies", "/data-deletion", "/contact"].map((p) => <Route key={p} path={p} element={<Legal />} />)}
             <Route path="/auth" element={<AuthPage />} />
             <Route path="/setup" element={<AuthPage />} />
             <Route path="/app" element={<Dashboard />} />

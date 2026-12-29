@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     opensky_4: str = ""
     opensky_5: str = ""
     opensky_credentials_json: str = ""
+    flight_record_dir: str = ""  # see app/worker/recorder.py
     api_keys_dir: str = "api"
 
     route_lookup_url: str = "https://api.adsb.lol/api/0/routeset"
@@ -94,6 +95,8 @@ class Settings(BaseSettings):
     v7_public_base_url: str = ""
     turnstile_site_key: str = ""  # both together switch the captcha on
     turnstile_secret_key: str = ""
+    recaptcha_site_key: str = ""  # Google's checkbox, for devices where the other check does not work
+    recaptcha_secret_key: str = ""
     v7_site_origins: str = ""  # websites at another address that may sign people in here, separated by commas
     v7_exposure_mode: str = "lan_only"
     outside_watcher_url: str = ""  # what somebody else's computer saw of this server, see cloudflare/watcher

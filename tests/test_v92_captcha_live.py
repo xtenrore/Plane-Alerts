@@ -138,3 +138,23 @@ async def test_a_page_that_is_closed_leaves_nothing_behind():
 
 def test_the_line_needs_a_sign_in(env):  # noqa: F811
     assert _client(env).get("/api/v7/me/live").status_code == 401
+
+
+def test_the_second_check_goes_to_its_own_service_and_never_stands_alone(turnstile, monkeypatch):
+    client, said, asked = turnstile
+    assert client.get("/api/v7/auth/config").json()["captcha_second_site_key"] is None
+    _sign_in(client, **{"x-captcha": "recaptcha:good"})
+    assert asked[-1]["secret"] == "secret-key", "without its keys the prefix means nothing"
+    monkeypatch.setattr(settings, "recaptcha_site_key", "second")
+    monkeypatch.setattr(settings, "recaptcha_secret_key", "second-secret")
+    config = client.get("/api/v7/auth/config")
+    assert config.json()["captcha_second_site_key"] == "second" and "second-secret" not in config.text
+    assert _sign_in(client, **{"x-captcha": "recaptcha:" + "g" * 3000}).status_code == 200
+    assert asked[-1]["secret"] == "second-secret" and asked[-1]["response"] == "g" * 3000
+    assert _sign_in(client, **{"x-captcha": "good"}).status_code == 200 and asked[-1]["secret"] == "secret-key"
+    before = len(asked)
+    assert _sign_in(client, **{"x-captcha": "recaptcha:"}).status_code == 403 and len(asked) == before
+    said["answer"] = {"success": False, "error-codes": ["invalid-input-response"]}
+    assert _sign_in(client, **{"x-captcha": "recaptcha:bad"}).status_code == 403
+    monkeypatch.setattr(settings, "turnstile_secret_key", "")
+    assert client.get("/api/v7/auth/config").json()["captcha_second_site_key"] is None

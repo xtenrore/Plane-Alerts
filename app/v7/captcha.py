@@ -1,4 +1,4 @@
-"""Cloudflare Turnstile before sign-in, sign-up and "forgot password". Most people never see it.
+"""Cloudflare Turnstile before sign-in, sign-up and "forgot password". Google reCAPTCHA stands in where it does not work.
 
 It is off unless both keys are set, so servers that people run themselves work without it. When Cloudflare itself does not
 answer, people still get in: the limits for wrong passwords and codes hold back guessing with or without it.
@@ -17,10 +17,19 @@ from app.v7.security import client_ip
 logger = logging.getLogger(__name__)
 
 VERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+VERIFY_SECOND = "https://www.google.com/recaptcha/api/siteverify"
+SECOND = "recaptcha:"  # what a proof of the second check starts with
 
 
 def site_key() -> str | None:
     return settings.turnstile_site_key.strip() or None if settings.turnstile_secret_key.strip() else None
+
+
+def second_site_key() -> str | None:
+    """Only next to the first check, never alone."""
+    if site_key() is None or not settings.recaptcha_secret_key.strip():
+        return None
+    return settings.recaptcha_site_key.strip() or None
 
 
 def _again(why: str) -> HTTPException:
@@ -32,11 +41,14 @@ async def captcha(request: Request) -> None:
     if site_key() is None:
         return
     token = request.headers.get("x-captcha", "").strip()
-    if not token or len(token) > 2048:
+    url, secret = VERIFY, settings.turnstile_secret_key
+    if token.startswith(SECOND) and second_site_key() is not None:
+        token, url, secret = token[len(SECOND):], VERIFY_SECOND, settings.recaptcha_secret_key
+    if not token or len(token) > 4096:
         raise _again("The check that you are a person has not finished. Wait a moment and try again.")
     try:
         answer = await (await get_http_client()).post(
-            VERIFY, data={"secret": settings.turnstile_secret_key.strip(), "response": token, "remoteip": client_ip(request)}, timeout=httpx.Timeout(5.0)
+            url, data={"secret": secret.strip(), "response": token, "remoteip": client_ip(request)}, timeout=httpx.Timeout(5.0)
         )
         answer.raise_for_status()
         said = answer.json()

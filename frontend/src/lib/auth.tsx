@@ -31,6 +31,8 @@ export interface AuthConfig {
   authenticated: boolean;
   /** Set when sign-in is protected by Cloudflare Turnstile. */
   captcha_site_key?: string | null;
+  /** Google's check, for devices where the first one does not work. */
+  captcha_second_site_key?: string | null;
 }
 
 interface AuthContextValue {

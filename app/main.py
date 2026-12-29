@@ -68,7 +68,7 @@ from app.intelligence import next60_audit
 from app.recovery import caretaker
 from app.sentinel_network import EUROPE_SENTINELS, run_sentinel_network
 from app.storage_metrics_v48 import error_text, storage_metrics
-from app.site_origins import NeverKept, SiteOrigins
+from app.site_origins import Guarded, NeverKept, SiteOrigins
 from app.spare_memory import give_back_now_and_then
 from app.storage_pressure import gauge as pressure_gauge
 from app.storage_protocol_v61 import storage_maintenance_loop
@@ -386,6 +386,7 @@ async def _not_understood(_request: Request, exc: RequestValidationError) -> JSO
 
 app.add_middleware(NeverKept)
 app.add_middleware(SiteOrigins)
+app.add_middleware(Guarded)
 app.add_middleware(DelegatedAdminMiddleware)
 app.add_middleware(FrontDoor)  # added last, so it comes first
 app.include_router(admin_router, prefix="/admin", tags=["admin"])

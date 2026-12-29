@@ -842,6 +842,10 @@ async def admin_delete_user(
     def remove(books: OneConnection) -> list[str]:
         """Returns the stations to disconnect."""
         stations = _switch_stations_off(books, user_id)
+        # The logs outlive the account. What happened stays, who it was does not.
+        books.execute("DELETE FROM email_delivery_logs WHERE user_id = ? OR lower(recipient_email) = lower(?)", (user_id, target["email"]))
+        books.execute("UPDATE audit_logs SET actor_label = 'deleted account', ip_address = '', details_json = '{}' WHERE actor_user_id = ?", (user_id,))
+        books.execute("UPDATE audit_logs SET details_json = '{}' WHERE target_id = ?", (user_id,))
         books.execute("DELETE FROM users WHERE id = ?", (user_id,))
         if target["role"] == "owner":
             _keep_an_owner(books, "Cannot delete the last remaining owner.")
@@ -857,8 +861,7 @@ async def admin_delete_user(
         actor_label=ctx.actor_label,
         target_type="user",
         target_id=user_id,
-        ip_address=client_ip(request),
-        details={"username": target["username"], "email": target["email"]},
+        ip_address=client_ip(request),  # no name or address: the person asked for them to be gone
     )
     return {"ok": True, "deleted_user_id": user_id}
 

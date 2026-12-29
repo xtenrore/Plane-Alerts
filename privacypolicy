@@ -47,6 +47,13 @@ Aircraft tracking information is obtained from external aviation data providers 
 
 This information is used to operate the aircraft monitoring service and deliver relevant notifications.
 
+Places and location
+
+* The places you save in your profiles, with their radius.
+* Your current position, only while you use a live location mode and allow it in your browser.
+
+To find aircraft, our server asks aviation data providers about areas around saved places. These requests do not contain your name, email address or account.
+
 2.3 Notification Information
 
 If you enable notifications, we may process:
@@ -67,9 +74,12 @@ Some advanced features may allow you to configure external services using your o
 These may include:
 
 * Aviation data provider API keys.
+* AI provider API keys.
 * SMTP server credentials.
 * Telegram bot tokens.
 * Other supported third-party integration credentials.
+
+These credentials are stored encrypted and are never shown again after you save them.
 
 These credentials are used solely to provide the integrations and functionality you configure.
 
@@ -173,12 +183,14 @@ Plane Alerts may rely on external providers to operate certain features.
 
 These may include:
 
-* Aviation data providers for aircraft and flight information.
+* Aviation data providers for aircraft and flight information, such as adsb.fi and OpenSky Network.
+* Map providers, which receive your IP address when your browser loads a map.
 * Google for authentication and separately authorized integrations.
 * Telegram for optional messaging functionality.
-* Email delivery providers.
-* Hosting and infrastructure providers.
-* Security and network infrastructure providers.
+* Email delivery providers, such as Resend.
+* Cloudflare, which delivers the website and checks at sign-in that you are a person (Turnstile).
+* Google reCAPTCHA, which is loaded at sign-in only when the Cloudflare check does not work on your device. Google's own privacy policy applies to it: https://policies.google.com/privacy
+* AI providers, when you use an AI feature. They receive the text you enter or the flights being summarized, not your password or email address.
 
 These providers may process information necessary to perform their respective services.
 
@@ -193,6 +205,8 @@ We retain personal information only for as long as reasonably necessary to provi
 Different categories of information may have different retention periods.
 
 Aircraft route history, notification records, technical logs and account information may be retained for different periods depending on their purpose.
+
+A sign-in ends after 30 days, or when you sign out. Your profiles and saved places are kept until you delete them or your account. Recorded passes are kept until your account is deleted.
 
 Where information is no longer necessary and there is no applicable legal reason to retain it, it may be deleted or anonymized.
 
@@ -222,6 +236,8 @@ Plane Alerts may use cookies, session identifiers and similar technologies to:
 * Support essential website functionality.
 * Improve service reliability.
 
+The full list is on our cookie page: https://planealerts.xtenrore.com/cookies
+
 You may manage or restrict cookies through your browser settings. Restricting essential cookies may affect certain features.
 
 11. Your Privacy Rights
@@ -238,11 +254,13 @@ Depending on applicable law, including KVKK, you may have the right to:
 * Object to certain automated processing outcomes where applicable.
 * Request compensation for damages resulting from unlawful processing, where applicable.
 
+The Turkish information notice under KVKK is here: https://planealerts.xtenrore.com/kvkk
+
 To exercise these rights, contact us using the contact information provided below.
 
 12. Account Deletion and Data Removal
 
-You may request the deletion of your Plane Alerts account and associated personal information by contacting us.
+You may request the deletion of your Plane Alerts account and associated personal information by contacting us. The steps are described here: https://planealerts.xtenrore.com/data-deletion
 
 Upon receiving a valid request, we will review and process it in accordance with applicable laws.
 
@@ -264,7 +282,7 @@ We may update this Privacy Policy when our services, integrations, technical inf
 
 The latest version will always be published at:
 
-https://xtenrore.com/privacy
+https://planealerts.xtenrore.com/privacy
 
 Material changes may also be communicated through the Service where appropriate.
 
@@ -273,7 +291,7 @@ Material changes may also be communicated through the Service where appropriate.
 For privacy-related questions, data access requests, correction requests or account deletion requests, contact:
 
 Service: Plane Alerts
-Website: https://xtenrore.com
+Website: https://planealerts.xtenrore.com
 Data Controller: xtenrore
 Country: Türkiye
 Privacy Contact Email: xtenrore@gmail.com

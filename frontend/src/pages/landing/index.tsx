@@ -6,6 +6,7 @@ import { openDoors } from "@/lib/doors";
 import { int } from "@/lib/format";
 import { useResource } from "@/app/useResource";
 import { Brand, Button, Empty, Skeleton } from "@/ui/kit";
+import { LegalLinks } from "@/ui/LegalLinks";
 import { Sources } from "@/ui/Sources";
 import { Api } from "./Api";
 import { Decide } from "./Decide";
@@ -58,6 +59,7 @@ export function LandingPage() {
         <h2>Be outside in time.</h2>
         <div className="acts"><Link className="btn ink lg" to={user ? "/app" : "/auth?mode=register"}>{user ? "Open the app" : "Get alerts"}</Link><button type="button" className="btn line lg" onClick={(e) => void openDoors(e.currentTarget, () => nav("/developers"))}>Use the API</button></div>
         <div className="foot-row"><span className="brand"><Brand /></span><nav aria-label="Footer"><Link to="/developers">API</Link><a href="https://t.me/PlaneSpotterXYZBot" target="_blank" rel="noreferrer">Telegram bot</a><a href="https://github.com/xtenrore/plane-alerts" target="_blank" rel="noreferrer">GitHub</a>{user ? null : <Link to="/auth">Sign in</Link>}</nav><span>{config ? `Version ${config.version}` : ""}</span></div>
+        <LegalLinks />
         <Sources />
       </footer>
     </div>

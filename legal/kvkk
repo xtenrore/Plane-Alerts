@@ -1,0 +1,73 @@
+KVKK Aydınlatma Metni
+
+Son güncelleme: 29 Aralık 2026
+
+Bu metin, 6698 sayılı Kişisel Verilerin Korunması Kanunu'nun (KVKK) 10. maddesi kapsamında, Plane Alerts kullanıcılarını bilgilendirmek için hazırlanmıştır.
+
+1. Veri sorumlusu
+
+Hizmet: Plane Alerts
+Veri sorumlusu: xtenrore
+Ülke: Türkiye
+E-posta: xtenrore@gmail.com
+
+2. İşlenen kişisel veriler
+
+* Hesap bilgileri: e-posta adresi, kullanıcı adı, görünen ad, şifrenin geri çevrilemeyen özeti.
+* Konum bilgileri: profillerinize kaydettiğiniz yerler ve yalnızca canlı konumu açtığınızda o anki konumunuz.
+* Bildirim bilgileri: cihaz aboneliği, bağladıysanız Telegram kimliği.
+* Kullanım bilgileri: profil ayarları, kaydedilen uçak geçişleri, özetler.
+* Teknik ve güvenlik bilgileri: IP adresi, tarayıcı bilgisi, oturum ve hata kayıtları.
+* Kendi eklediğiniz servis anahtarları. Bunlar şifrelenmiş olarak saklanır.
+
+3. İşleme amaçları
+
+* Hesabınızı oluşturmak ve oturumunuzu yönetmek.
+* Yakınınızdan geçecek uçakları hesaplamak ve size haber vermek.
+* Seçtiğiniz bildirimleri ve özetleri göndermek.
+* Hizmetin güvenliğini sağlamak, hataları bulmak ve kötüye kullanımı önlemek.
+* Yasal yükümlülükleri yerine getirmek.
+
+4. Toplama yöntemi ve hukuki sebep
+
+Veriler, web sitesi, uygulama ve bağladığınız bildirim kanalları üzerinden elektronik ortamda toplanır.
+
+* Hesap, profil ve bildirim verileri: sözleşmenin kurulması veya ifası için gerekli olması (KVKK m. 5/2-c).
+* Güvenlik ve hata kayıtları: temel haklarınıza zarar vermemek kaydıyla meşru menfaat (KVKK m. 5/2-f).
+* Yasal talepler: hukuki yükümlülük (KVKK m. 5/2-ç).
+* Canlı konum ve cihaz bildirimleri: yalnızca siz tarayıcınızda izin verirseniz. İzni istediğiniz zaman geri alabilirsiniz.
+
+5. Verilerin aktarılması
+
+Veriler satılmaz. Hizmetin çalışması için gerekli olduğu ölçüde şu hizmet sağlayıcılarla paylaşılabilir. Bunların bir kısmı yurt dışındadır.
+
+* Cloudflare: web sitesinin sunulması ve girişteki güvenlik kontrolü.
+* Google reCAPTCHA: yalnızca Cloudflare kontrolü cihazınızda çalışmazsa.
+* E-posta sağlayıcıları, örneğin Resend.
+* Tarayıcı bildirim servisleri ve bağladıysanız Telegram.
+* Harita sağlayıcıları: harita açıldığında IP adresiniz.
+* Yapay zekâ sağlayıcıları: yalnızca bu özellikleri kullanırsanız.
+
+Uçak verisi sağlayıcılarına yalnızca bölge bilgisi gönderilir. Adınız, e-posta adresiniz veya hesabınız gönderilmez.
+
+6. Saklama süresi
+
+Hesap verileri, hesabınız açık olduğu sürece saklanır. Oturumlar 30 gün sonra sona erer. Hesap silindiğinde veriler silinir; yedeklerdeki kopyalar, yedekler yenilendikçe ortadan kalkar.
+
+7. Haklarınız
+
+KVKK'nın 11. maddesine göre şu haklara sahipsiniz:
+
+* Kişisel verilerinizin işlenip işlenmediğini öğrenmek.
+* İşlenmişse buna ilişkin bilgi istemek.
+* İşlenme amacını ve amacına uygun kullanılıp kullanılmadığını öğrenmek.
+* Yurt içinde veya yurt dışında aktarıldığı üçüncü kişileri bilmek.
+* Eksik veya yanlış işlenmişse düzeltilmesini istemek.
+* Kanundaki şartlar çerçevesinde silinmesini veya yok edilmesini istemek.
+* Düzeltme ve silme işlemlerinin, aktarılan üçüncü kişilere bildirilmesini istemek.
+* Yalnızca otomatik sistemlerle yapılan analiz sonucunda aleyhinize bir sonuç çıkmasına itiraz etmek.
+* Kanuna aykırı işleme nedeniyle zarara uğrarsanız zararın giderilmesini istemek.
+
+8. Başvuru
+
+Başvurunuzu, hesabınızda kayıtlı e-posta adresinden xtenrore@gmail.com adresine gönderebilirsiniz. Başvurular en geç 30 gün içinde ücretsiz olarak sonuçlandırılır. Yanıtı yeterli bulmazsanız Kişisel Verileri Koruma Kurulu'na şikâyette bulunabilirsiniz: https://www.kvkk.gov.tr

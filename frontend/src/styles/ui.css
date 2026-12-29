@@ -53,6 +53,7 @@ select.in { appearance: none; padding-right: 38px; background-image: linear-grad
 .suggest { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13.5px; color: var(--ink-3); } .suggest button { font-family: var(--mono); font-size: 13px; color: var(--edge); padding: 6px 7px; border-radius: 5px; } .suggest button:hover { background: var(--edge-soft); }
 
 .note { display: flex; gap: 11px; padding: 13px 15px; border-radius: var(--r); font-size: 14.5px; line-height: 1.45; background: var(--sunk); color: var(--ink-2); } .note svg { width: 18px; height: 18px; flex: none; margin-top: 1px; }
+.captcha .note b { display: block; color: var(--ink); } .captcha .note p { margin: 3px 0 0; } .captcha .note .btn { margin-top: 12px; background: var(--paper); border-color: var(--line-2); color: var(--ink); }
 .note.bad { background: var(--stop-soft); color: var(--stop); } .note.go { background: var(--go-soft); color: var(--go); } .note.warn { background: var(--warn-soft); color: var(--warn); box-shadow: inset 0 0 0 1px var(--line-2); }
 .empty { padding: 40px 20px; text-align: center; color: var(--ink-3); display: grid; justify-items: center; gap: 12px; } .empty b { color: var(--ink); font-size: 18px; font-weight: 620; } .empty p { max-width: 44ch; }
 .skel { background: linear-gradient(90deg, var(--sunk) 25%, var(--line) 45%, var(--sunk) 65%); background-size: 300% 100%; animation: skel 1.5s infinite linear; border-radius: 6px; } @keyframes skel { from { background-position: 100% 0; } to { background-position: -50% 0; } }
@@ -88,3 +89,10 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 14.5px; } .tbl th
 .ep-facts { margin-top: 16px; } .ep-basis { margin-top: 12px; color: var(--ink-3); font-size: 14.5px; line-height: 1.45; }
 .sources { color: var(--ink-3); font-size: 14px; line-height: 1.6; } .sources a { text-underline-offset: 3px; } .sources a:hover { color: var(--ink); }
 .shell .sources { max-width: 1280px; padding: 0 clamp(18px, 3.6vw, 60px) 120px; } .ld-foot .sources { margin-top: 18px; } .dev .sources { margin-top: 48px; }
+.legal-links { display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: 15px; } .legal-links a { color: var(--ink-3); text-decoration: none; padding: 4px 0; } .legal-links a:hover { color: var(--ink); text-decoration: underline; }
+.ld-foot .legal-links { margin-top: 18px; } .auth-legal { margin: 0; font-size: 14px; color: var(--ink-3); } .auth-legal a { color: var(--ink); }
+.legal { min-height: 100dvh; padding: 26px var(--gut) 40px; } .legal > * { max-width: 720px; margin-inline: auto; } .legal > header { padding-bottom: 40px; }
+.ld.legal h1 { font-size: clamp(38px, 7vw, 64px); line-height: 1; letter-spacing: -.04em; margin: 0 0 28px; } .ld.legal h2 { font-size: 24px; line-height: 1.2; letter-spacing: -.02em; margin: 44px 0 10px; } .ld.legal li { margin: 6px 0; } .ld.legal h3 { font-size: 17px; margin: 26px 0 6px; }
+.ld.legal p, .ld.legal li, .ld.legal dd { color: var(--ink-2); line-height: 1.6; overflow-wrap: anywhere; } .ld.legal p { margin: 0 0 14px; } .ld.legal ul { margin: 0 0 16px; padding-left: 20px; list-style: disc; } .legal main a { color: var(--edge); }
+.ld.legal dl { margin: 0 0 16px; border-top: 1px solid var(--line); } .ld.legal dl div { display: grid; grid-template-columns: minmax(90px, 30%) 1fr; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); } .ld.legal dt { color: var(--ink-3); } .ld.legal dd { margin: 0; }
+.legal .note { margin-bottom: 26px; } .legal > footer { margin-top: 64px; padding-top: 22px; border-top: 1px solid var(--line); }

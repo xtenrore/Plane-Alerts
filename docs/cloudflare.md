@@ -22,6 +22,7 @@ cd frontend && npm ci && VITE_API_BASE=https://planealerts-api.xtenrore.com SITE
 | `V7_SITE_ORIGINS` | `https://planealerts.xtenrore.com` | The only pages that may use a sign-in. Exact addresses, separated by commas. A star is ignored |
 | `V7_PUBLIC_BASE_URL` | `https://planealerts.xtenrore.com` | Links in emails and messages |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | from Cloudflare Turnstile | Both together switch the captcha on |
+| `RECAPTCHA_SITE_KEY`, `RECAPTCHA_SECRET_KEY` | from Google reCAPTCHA, v2 with the checkbox | Optional. Shown only where Turnstile does not load or does not pass |
 
 ## Sign-in
 
