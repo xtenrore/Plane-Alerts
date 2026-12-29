@@ -4,11 +4,20 @@ Plane Alerts is an aircraft spotting alert platform you can use via **either the
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v9.6.0**
+**Current code version: Plane Alerts v9.7.0**
 
 **Current prediction version: `v8.8`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Telegram Bot: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v9.7.0 — Clear Terms
+
+- **Legal and contact pages:** Privacy, terms, cookies, KVKK, deleting your data and contact have pages of their own, linked at the bottom of the front page and when signing up.
+- **A second check at sign-in:** Where Cloudflare's captcha does not load or does not pass, Google reCAPTCHA takes over by itself, if its keys are set.
+- **Readable in dark mode:** Messages on the sign-in page no longer show white text on a light box.
+- **Deleted means deleted:** Deleting an account also removes the name and address from the mail log and the admin log.
+- **Rules for browsers:** Every answer of the server now says that file types must not be guessed and that its pages must not be shown inside other websites.
+- See [release notes](docs/releases/v9.7.0.md).
 
 ## v9.6.0 — The Right Plane
 

@@ -1,0 +1,25 @@
+Plane Alerts Cookie Policy
+
+Last updated: December 29, 2026
+
+Plane Alerts uses only what it needs to work. There are no advertising cookies and no tracking across other websites.
+
+1. Cookies we set
+
+* pa_v7_session: keeps you signed in. It is deleted when you sign out, and it ends after 30 days.
+* pa_v7_csrf: stops other websites from acting in your name. It ends together with your sign-in.
+
+2. What we remember in your browser
+
+* pa-theme: light or dark appearance, if you choose one.
+* The number of this device for notifications, if you switch them on.
+* The time of the last automatic reload, until you close the page.
+
+3. Services that check that you are a person
+
+* Cloudflare delivers the website and runs a check at sign-in. It may set its own security cookies, for example cf_clearance or __cf_bm.
+* Google reCAPTCHA is loaded only when the Cloudflare check does not work on your device. It may then set the cookie _grecaptcha and other Google cookies. Google's privacy policy: https://policies.google.com/privacy
+
+4. How to remove them
+
+Sign out, or delete the data of this website in your browser settings. Without the first two cookies you cannot sign in. The public pages work without them.

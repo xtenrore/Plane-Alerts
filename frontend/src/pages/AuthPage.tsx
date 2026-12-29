@@ -98,6 +98,7 @@ export function AuthPage() {
       else { target.current = "/admin-v7"; await apiPost("/api/v7/auth/bootstrap-owner", { email: f.email, username: f.username, password: f.password, display_name: f.display || f.username, timezone: tz, setup_code: f.setup.trim() }); await refresh(); }
     } catch (err) {
       const t = trouble(err);
+      if (t.code === "captcha") check.current?.refused();
       if (t.code === "busy") { waiting.current = true; setLine(t.retry_after_s || 10); }
       else { if (t.code === "setup_code_needed") setAskSetup(true); setError(explain(err, "That did not work. Try again.")); }
     } finally { setBusy(false); }
@@ -129,8 +130,9 @@ export function AuthPage() {
             {mode === "register" && config?.invite_only_mode ? <Input label="Invite code" value={f.invite} onChange={(v) => set("invite")(v.toUpperCase())} code placeholder="PA-XXXX-XXXX-XXXX" required /> : null}
             {mode === "bootstrap" && (askSetup || config?.setup_code_needed) ? <Input label="Setup code" value={f.setup} onChange={(v) => set("setup")(v.toUpperCase())} code autoComplete="off" hint="You are not in the server's home network. The code is in the file setup-code.txt in its data folder." required /> : null}</> : null}
           {mode === "forgot" ? email : null}{mode === "verify" ? <>{email}{code}</> : null}{mode === "reset" ? <>{email}{code}<Input label="New password" type="password" value={f.next} onChange={set("next")} autoComplete="new-password" minLength={8} required /></> : null}
-          {guarded ? <Captcha ref={check} siteKey={config!.captcha_site_key!} /> : null}
+          {guarded ? <Captcha ref={check} siteKey={config!.captcha_site_key!} secondKey={config!.captcha_second_site_key} /> : null}
           <Button type="submit" variant="sign" size="lg" wide busy={busy || line > 0} disabled={Boolean(closed)}>{line ? "Waiting for a free place" : copy.go}{busy || line ? null : <ArrowRight aria-hidden />}</Button>
+          {mode === "register" ? <p className="auth-legal">By creating an account you accept the <Link to="/terms">terms</Link>. The <Link to="/privacy">privacy policy</Link> says what we store.</p> : null}
           <div className="auth-links">
             {mode === "login" ? <><button type="button" onClick={() => go("register")}>Create an account</button><button type="button" onClick={() => go("forgot")}>Forgot password</button></> : null}
             {mode === "verify" ? <button type="button" onClick={() => void resend()} disabled={busy || !f.email || cool > 0}>{cool ? `Send a new code in ${cool} s` : "Send a new code"}</button> : null}

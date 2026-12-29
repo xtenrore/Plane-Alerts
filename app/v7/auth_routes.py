@@ -18,7 +18,7 @@ from app.v7.db import OneConnection, utc_now_iso, v7_db
 from app.v7.first_owner import check_may_create_owner, owner_exists, setup_finished
 from app.v7.password_desk import password_desk
 from app.site_origins import is_our_site
-from app.v7.captcha import captcha, site_key
+from app.v7.captcha import captcha, second_site_key, site_key
 from app.v7.security import (
     CSRF_COOKIE_NAME,
     AuthContext,
@@ -345,6 +345,7 @@ async def auth_public_config(request: Request, response: Response) -> dict[str, 
         "exposure_mode": str(sys_cfg.get("exposure_mode") or settings.v7_exposure_mode or "lan_only"),
         "email_codes": {"available": code_at is None, "retry_at": code_at or None},
         "captcha_site_key": site_key(),
+        "captcha_second_site_key": second_site_key(),
         "authenticated": current is not None,
         # A site at another address cannot read our cookie. Pages that are not ours never get to see this answer with a sign-in in it.
         "csrf_token": request.cookies.get(CSRF_COOKIE_NAME) or None if current is not None and is_our_site(request.scope) else None,

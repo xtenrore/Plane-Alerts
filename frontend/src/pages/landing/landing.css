@@ -1,5 +1,5 @@
 /* White page, black ink, one cobalt taxiway blue. Starboard green and port red only ever mean yes and no. */
-.ld, .ld .btn, .ld .tbl { --paper: #fff; --surface: #fff; --sunk: #f1f3f5; --ink: #0b0d10; --ink-2: #434a52; --ink-3: #656d76; --line: #e3e6ea; --line-2: #c3c9d0; --edge: #143ee8; --raise: #fff; --go: #00794a; --go-soft: #ddf1e7; --stop: #c8102e; --stop-soft: #fbe4e7; --warn-soft: #f1f3f5; --fin: #e0202f; --sign: #0b0d10; --on-sign: #fff; --sign-press: #143ee8; }
+.ld, .ld .btn, .ld .tbl { --paper: #fff; --surface: #fff; --sunk: #f1f3f5; --ink: #0b0d10; --ink-2: #434a52; --ink-3: #656d76; --line: #e3e6ea; --line-2: #c3c9d0; --edge: #143ee8; --raise: #fff; --go: #00794a; --go-soft: #ddf1e7; --stop: #c8102e; --stop-soft: #fbe4e7; --warn: #0b0d10; --warn-soft: #f1f3f5; --fin: #e0202f; --sign: #0b0d10; --on-sign: #fff; --sign-press: #143ee8; }
 .ld { --blue: #143ee8; background: #fff; color: var(--ink); color-scheme: light; overflow-x: clip; }
 .ld ::selection { background: var(--blue); color: #fff; }
 .ld .skip { background: var(--ink); color: #fff; }

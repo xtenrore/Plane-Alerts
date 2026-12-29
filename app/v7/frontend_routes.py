@@ -114,10 +114,13 @@ def _site_address(request: Request) -> str:
     return configured_address() or str(request.base_url).rstrip("/")
 
 
+LEGAL = ("/privacy", "/terms", "/kvkk", "/cookies", "/data-deletion", "/contact")
+
+
 @frontend_router.get("/sitemap.xml")
 async def sitemap(request: Request) -> Response:
     base = escape(_site_address(request))
-    pages = "".join(f"  <url><loc>{base}{path}</loc></url>\n" for path in ("/", "/developers", "/auth"))
+    pages = "".join(f"  <url><loc>{base}{path}</loc></url>\n" for path in ("/", "/developers", "/auth", *LEGAL))
     return Response(
         f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{pages}</urlset>\n',
         media_type="application/xml",
@@ -142,6 +145,12 @@ if re.fullmatch(r"google[0-9a-z]+\.html", _GOOGLE_PROOF):
         return PlainTextResponse(f"google-site-verification: {_GOOGLE_PROOF}\n")
 
 
+@frontend_router.get("/privacy")
+@frontend_router.get("/terms")
+@frontend_router.get("/kvkk")
+@frontend_router.get("/cookies")
+@frontend_router.get("/data-deletion")
+@frontend_router.get("/contact")
 @frontend_router.get("/developers")
 @frontend_router.get("/auth")
 @frontend_router.get("/setup")

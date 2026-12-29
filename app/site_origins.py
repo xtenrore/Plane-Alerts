@@ -69,6 +69,39 @@ class SiteOrigins:
         await self._app(scope, receive, with_headers)
 
 
+class Guarded:
+    """Rules for browsers: no guessing of file types, no page of ours inside somebody else's page.
+
+    Telegram shows its Next 60 page inside a frame, so that one may be framed by Telegram's own addresses.
+    """
+
+    _COMMON = ((b"x-content-type-options", b"nosniff"), (b"referrer-policy", b"strict-origin-when-cross-origin"))
+    _RULES = "object-src 'none'; base-uri 'self'; frame-ancestors "
+
+    def __init__(self, app: Callable[..., Awaitable[None]]) -> None:
+        self._app = app
+
+    async def __call__(self, scope: Scope, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+
+        async def guarded(message: MutableMapping[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", ()))
+                there = {name.lower() for name, _ in headers}
+                extra = list(self._COMMON)
+                if any(name.lower() == b"content-type" and value.startswith(b"text/html") for name, value in headers):
+                    telegram = scope["path"].startswith("/next60")
+                    extra.append((b"content-security-policy", (self._RULES + ("'self' https://web.telegram.org https://*.telegram.org" if telegram else "'none'")).encode()))
+                    if not telegram:
+                        extra.append((b"x-frame-options", b"DENY"))
+                message = {**message, "headers": headers + [pair for pair in extra if pair[0] not in there]}
+            await send(message)
+
+        await self._app(scope, receive, guarded)
+
+
 class NeverKept:
     """What belongs to one person must not stay in any cache on the way. Answers that say something else keep it."""
 

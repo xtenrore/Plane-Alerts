@@ -18,10 +18,10 @@ function apart(): Plugin {
       writeFileSync(file("sw.js"), sw.replace('const API = "";', `const API = ${JSON.stringify(api)};`));
       // Old links and programs still work. 308 keeps the method.
       writeFileSync(file("_redirects"), [`/api/* ${api}/api/:splat 308`, `/next60-ui ${api}/next60-ui 302`, `/admin /admin-v7 302`, "/icon /icons/icon-512.png 200", "/favicon.ico /icons/icon-192.png 200", `/health ${api}/health 302`, `/ready ${api}/ready 302`].join("\n") + "\n");
-      const common = ["X-Content-Type-Options: nosniff", "Referrer-Policy: strict-origin-when-cross-origin", "X-Frame-Options: DENY"];
+      const common = ["X-Content-Type-Options: nosniff", "Referrer-Policy: strict-origin-when-cross-origin", "X-Frame-Options: DENY", "Content-Security-Policy: object-src 'none'; base-uri 'self'; frame-ancestors 'none'"];
       writeFileSync(file("_headers"), [["/*", ...common], ["/assets/*", "Cache-Control: public, max-age=31536000, immutable"], ["/sw.js", "Cache-Control: no-cache"], ["/manifest.webmanifest", "Cache-Control: no-cache"]].map(([at, ...rules]) => [at, ...rules.map((r) => `  ${r}`)].join("\n")).join("\n") + "\n");
       writeFileSync(file("robots.txt"), `User-agent: *\nAllow: /\nDisallow: /app\nDisallow: /admin-v7\nDisallow: /settings\nDisallow: /summaries\nSitemap: ${site}/sitemap.xml\n`);
-      writeFileSync(file("sitemap.xml"), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${["/", "/developers", "/auth"].map((p) => `  <url><loc>${site}${p}</loc></url>\n`).join("")}</urlset>\n`);
+      writeFileSync(file("sitemap.xml"), `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${["/", "/developers", "/auth", "/privacy", "/terms", "/kvkk", "/cookies", "/data-deletion", "/contact"].map((p) => `  <url><loc>${site}${p}</loc></url>\n`).join("")}</urlset>\n`);
     },
   };
 }
