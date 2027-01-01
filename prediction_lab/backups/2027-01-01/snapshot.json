@@ -1,5 +1,5 @@
 {
-  "backup_date": "2026-12-01",
+  "backup_date": "2027-01-01",
   "candidates": [
     {
       "assigned_model": "@cf/qwen/qwq-32b",
@@ -12,7 +12,7 @@
       "occurrences": 14004,
       "priority": "high",
       "repo_path": "prediction_lab/to_be_reviewed/high/PL-e0838aa49312.json",
-      "resume_after_utc": "2026-12-01T07:13:53+00:00",
+      "resume_after_utc": "2027-01-01T09:38:18+00:00",
       "root_cause_hypothesis": "",
       "sample_record": {
         "aircraft_type": "B789",
@@ -33,7 +33,7 @@
       "status": "paused_rate_limit",
       "suspected_files": [],
       "title": "Trajectory shift (ETA/CPA drift): THY170",
-      "updated_at": "2026-12-01T09:42:29+00:00"
+      "updated_at": "2027-01-01T09:37:18+00:00"
     },
     {
       "created_at": "2026-12-01T09:42:29+00:00",
@@ -64,38 +64,6 @@
       "status": "waiting",
       "suspected_files": [],
       "title": "Trajectory shift (ETA/CPA drift): PGT6ZT",
-      "updated_at": "2026-12-01T09:42:29+00:00"
-    },
-    {
-      "created_at": "2026-12-01T09:42:29+00:00",
-      "false_unhelpful_check": null,
-      "fingerprint": "6471cdef363e",
-      "id": "PL-6471cdef363e",
-      "kind": "trajectory_changed",
-      "occurrences": 1751,
-      "priority": "high",
-      "repo_path": "prediction_lab/to_be_reviewed/high/PL-6471cdef363e.json",
-      "root_cause_hypothesis": "",
-      "sample_record": {
-        "callsign": "THY7SB",
-        "case_id": "case-06eff19844d8eb8ace0ac6b2",
-        "event_id": "evt-f693dea19d3f8b3a7c591e7e44bc316f"
-      },
-      "source_files": [
-        "raw/2026-11-30/bundle-5bb54aad8d9cae2b0a105d21-01812.ndjson",
-        "raw/2026-11-30/bundle-85da7cdf01f5e09fb5a3e854-01747.ndjson",
-        "raw/2026-11-30/bundle-93205782aa4c16e17637fa71-01651.ndjson",
-        "raw/2026-11-30/bundle-a35834e7b15f522c9e503185-01797.ndjson",
-        "raw/2026-11-30/bundle-a3e3fed77c1e49b3038a575f-01768.ndjson",
-        "raw/2026-11-30/bundle-acafdb035bfdb1031456367b-01685.ndjson",
-        "raw/2026-11-30/bundle-df6b1aafc14e6bec9461899a-01711.ndjson",
-        "raw/2026-11-30/evt-0532923c8be714abb36a8de956e0897f.json",
-        "raw/2026-11-30/evt-05fbafb0585aa9f1c9784c16d7a10600.json",
-        "raw/2026-11-30/evt-0634786aab116cd0b79ebc6ce4ffc56f.json"
-      ],
-      "status": "waiting",
-      "suspected_files": [],
-      "title": "Trajectory shift (ETA/CPA drift): THY7SB",
       "updated_at": "2026-12-01T09:42:29+00:00"
     },
     {
@@ -1216,6 +1184,38 @@
       "suspected_files": [],
       "title": "Trajectory shift (ETA/CPA drift): TRK4",
       "updated_at": "2026-11-29T16:30:35+00:00"
+    },
+    {
+      "created_at": "2026-12-16T09:24:43+00:00",
+      "false_unhelpful_check": null,
+      "fingerprint": "6471cdef363e",
+      "id": "PL-6471cdef363e",
+      "kind": "trajectory_changed",
+      "occurrences": 213,
+      "priority": "high",
+      "repo_path": "prediction_lab/to_be_reviewed/high/PL-6471cdef363e.json",
+      "root_cause_hypothesis": "",
+      "sample_record": {
+        "case_id": "case-f4604bb9236ddda84f7d1283",
+        "eta_error_s": 146.9172489429779,
+        "event_id": "evt-012cb4c488e9175f7659131dcc646c07"
+      },
+      "source_files": [
+        "raw/2026-12-15/evt-012cb4c488e9175f7659131dcc646c07.json",
+        "raw/2026-12-15/evt-0185bfa2d3941f4dafa7953356b8a886.json",
+        "raw/2026-12-15/evt-01c7da27d95bc56046a0a9bcc026201e.json",
+        "raw/2026-12-15/evt-0339b3aa560910d34cae750ba8bc1713.json",
+        "raw/2026-12-15/evt-0600b77d5647a9241f82b6b7b821c998.json",
+        "raw/2026-12-15/evt-083c1041aa2f0f54ad00098f7f7f2375.json",
+        "raw/2026-12-15/evt-0b39a1a5e0d2fbca78687595fe37714f.json",
+        "raw/2026-12-15/evt-0bc52897ae6db7ce3dca013b15198ab4.json",
+        "raw/2026-12-15/evt-0ce34e9d0b6f68316c6e54238e75170e.json",
+        "raw/2026-12-15/evt-11e2f1e4a03b2c5cdef4f7766dc44865.json"
+      ],
+      "status": "waiting",
+      "suspected_files": [],
+      "title": "Trajectory shift (ETA/CPA drift): Aircraft",
+      "updated_at": "2026-12-16T09:24:43+00:00"
     },
     {
       "created_at": "2026-11-29T16:30:35+00:00",
@@ -3931,7 +3931,7 @@
       "updated_at": "2026-11-29T16:31:13+00:00"
     }
   ],
-  "created_at": "2026-12-01T20:41:51+00:00",
+  "created_at": "2027-01-01T10:49:55+00:00",
   "portable_transfer_note": "All Prediction Lab triage queues, fixed proofs, and task checkpoints live on the GitHub `prediction-lab-data` branch. To transfer to a new Railway account, connect this repository with your GitHub Secrets (`ALL_KEYS`, `ADMIN_PASSWORD`, `TELEGRAM_BOT_TOKEN`, `RAILWAY_API_TOKEN`).",
   "provider_pool_summary": {
     "auto_free_route": [
@@ -4288,7 +4288,7 @@
       "status": "paused_rate_limit",
       "step": "legit_issue_review",
       "task_id": "PL-e0838aa49312",
-      "updated_at": "2026-12-01T07:12:54+00:00"
+      "updated_at": "2027-01-01T09:37:18+00:00"
     }
   ],
   "version": "6.3.0"
