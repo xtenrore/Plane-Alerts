@@ -8,8 +8,9 @@ const w = window as unknown as { turnstile?: Service; grecaptcha?: Service };
 const service = (k: Kind) => (k === "first" ? w.turnstile : w.grecaptcha);
 const SRC: Record<Kind, string> = { first: "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit", second: "https://www.google.com/recaptcha/api.js?render=explicit" };
 const loading: Partial<Record<Kind, Promise<void>>> = {};
+// Google's script has to be waited for. Cloudflare's is complete once it has loaded, and its ready() throws when the script was added by code.
 const load = (k: Kind) => (loading[k] ??= new Promise<void>((done, fail) => {
-  const ready = () => { const s = service(k); if (!s) { delete loading[k]; fail(new Error("empty")); } else if (s.ready) s.ready(done); else done(); };
+  const ready = () => { const s = service(k); if (!s) { delete loading[k]; fail(new Error("empty")); } else if (k === "second" && s.ready) s.ready(done); else done(); };
   if (service(k)) { ready(); return; }
   const s = document.createElement("script"); s.src = SRC[k]; s.async = true; s.onload = ready;
   s.onerror = () => { delete loading[k]; s.remove(); fail(new Error("blocked")); }; document.head.append(s);

@@ -2,6 +2,10 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v9.8.1 — The Check Shows Up
+
+- **The captcha shows up at once:** Cloudflare's check at sign-in did not appear in the browser, and only after 15 seconds Google's check took its place. It now appears right away.
+
 ## v9.8.0 — Take It Back
 
 - **Take a video back:** The Videos tab has an Unpublish button. The video becomes private on YouTube, and one press makes it public again. YouTube has to be connected once more for this.
