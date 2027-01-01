@@ -1,4 +1,4 @@
-import{d as u,r as m,j as e,L as d,e as h,N as p,p as y}from"./index-BfNYpHU1.js";const f=`Plane Alerts Privacy Policy
+import{d as u,r as m,j as e,L as d,e as h,N as p,p as y}from"./index-8W1GCRI5.js";const f=`Plane Alerts Privacy Policy
 
 Effective date: December 29, 2026
 Last updated: December 29, 2026
