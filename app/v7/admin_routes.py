@@ -11,6 +11,7 @@ import shutil
 import time
 from typing import Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
@@ -65,9 +66,9 @@ class AdminSettingsPatch(BaseModel):
     allowed_email_domains: list[str] | None = None
     blocked_email_domains: list[str] | None = None
     max_users_cap: int | None = Field(default=None, ge=0, le=1_000_000)
-    max_profiles_per_user: int | None = Field(default=None, ge=1, le=100)
-    max_push_devices_per_user: int | None = Field(default=None, ge=1, le=100)
-    max_nodes_per_user: int | None = Field(default=None, ge=0, le=100)
+    max_profiles_per_user: int | None = Field(default=None, ge=0, le=1_000_000)
+    max_push_devices_per_user: int | None = Field(default=None, ge=0, le=1_000_000)
+    max_nodes_per_user: int | None = Field(default=None, ge=0, le=1_000_000)
     maintenance_mode: bool | None = None
     maintenance_message: str | None = Field(default=None, max_length=300)
     read_only_lockdown: bool | None = None
@@ -87,9 +88,9 @@ class AdminUserPatch(BaseModel):
     suspended_reason: str | None = Field(default=None, max_length=240)
     display_name: str | None = Field(default=None, max_length=64)
     timezone: str | None = Field(default=None, max_length=64)
-    max_profiles_override: int | None = Field(default=None, ge=1, le=200)
-    max_push_devices_override: int | None = Field(default=None, ge=1, le=200)
-    max_nodes_override: int | None = Field(default=None, ge=0, le=200)
+    max_profiles_override: int | None = Field(default=None, ge=0, le=1_000_000)
+    max_push_devices_override: int | None = Field(default=None, ge=0, le=1_000_000)
+    max_nodes_override: int | None = Field(default=None, ge=0, le=1_000_000)
 
 
 class CreateInviteRequest(BaseModel):
@@ -199,9 +200,19 @@ def _safe_provider_row(row: dict[str, Any]) -> dict[str, Any]:
 # ── A. Unified Overview & KPIs ───────────────────────────────────────────────
 
 
+def _midnight(zone: Any) -> str:
+    """When today began for the person who looks."""
+    try:
+        here = ZoneInfo(str(zone or "UTC"))
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        here = ZoneInfo("UTC")
+    return datetime.now(here).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
+
+
 @router.get("/overview")
 async def admin_unified_overview(ctx: AuthContext = Depends(require_admin)) -> dict[str, Any]:
     await relay_hub.mark_silent_offline()
+    midnight = _midnight(ctx.user.get("timezone"))
     cutoff_24h = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
 
     def _query_v7_metrics(conn: OneConnection) -> dict[str, Any]:
@@ -210,8 +221,8 @@ async def admin_unified_overview(ctx: AuthContext = Depends(require_admin)) -> d
         u_suspended = int(conn.execute("SELECT COUNT(*) FROM users WHERE is_suspended = 1").fetchone()[0])
         u_owners = int(conn.execute("SELECT COUNT(*) FROM users WHERE role = 'owner'").fetchone()[0])
         u_admins = int(conn.execute("SELECT COUNT(*) FROM users WHERE role IN ('owner', 'admin')").fetchone()[0])
-        u_active_24h = int(
-            conn.execute("SELECT COUNT(*) FROM users WHERE last_login_at >= ?", (cutoff_24h,)).fetchone()[0]
+        u_active_today = int(
+            conn.execute("SELECT COUNT(*) FROM users WHERE last_seen_at >= ?", (midnight,)).fetchone()[0]
         )
 
         p_total = int(conn.execute("SELECT COUNT(*) FROM push_subscriptions").fetchone()[0])
@@ -278,7 +289,7 @@ async def admin_unified_overview(ctx: AuthContext = Depends(require_admin)) -> d
                 "suspended": u_suspended,
                 "owners": u_owners,
                 "admins": u_admins,
-                "active_24h": u_active_24h,
+                "active_today": u_active_today,
                 "active_sessions": active_sessions,
             },
             "push_devices": {

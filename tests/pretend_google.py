@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 
 CLIENT_ID, SECRET = "1234567890-abcdef.apps.googleusercontent.com", "GOCSPX-very-secret-value"
-RIGHTS = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/yt-analytics.readonly"
+RIGHTS = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/yt-analytics.readonly https://www.googleapis.com/auth/youtube.force-ssl"
 
 
 def client_file(*addresses: str) -> str:
@@ -34,6 +34,8 @@ class PretendGoogle:
         self.take_at_most: int | None = None
         self.asked: list[tuple[str, str]] = []
         self.watched: float | None = 61.4
+        self.followers: dict = {"subscriberCount": "12", "hiddenSubscriberCount": False}
+        self.before_answer = None  # called while a question about videos is on its way
         self._n = 0
 
     def _new(self, kind: str) -> str:
@@ -79,12 +81,25 @@ class PretendGoogle:
         if path == "/youtube/v3/channels":
             if self.channel is None:
                 return httpx.Response(200, json={"items": []})
-            return httpx.Response(200, json={"items": [{"id": self.channel[0], "snippet": {"title": self.channel[1]}, "contentDetails": {"relatedPlaylists": {"uploads": "UU123"}}}]})
+            return httpx.Response(200, json={"items": [{"id": self.channel[0], "snippet": {"title": self.channel[1]}, "statistics": self.followers, "contentDetails": {"relatedPlaylists": {"uploads": "UU123"}}}]})
         if path == "/youtube/v3/playlistItems":
             return httpx.Response(200, json={"items": [{"snippet": {"title": v["snippet"]["title"], "publishedAt": v["at"], "resourceId": {"videoId": key}}} for key, v in self.videos.items()]})
+        if path == "/youtube/v3/videos" and request.method == "PUT":
+            if "youtube.force-ssl" not in self.rights:
+                return self.error(403, "insufficientPermissions")
+            sent = json.loads(request.content)
+            if sent["id"] not in self.videos:
+                return self.error(404, "videoNotFound")
+            old = self.videos[sent["id"]]["status"]
+            # Like YouTube: what is left out goes back to its standard.
+            self.videos[sent["id"]]["status"] = {"embeddable": True, "selfDeclaredMadeForKids": None, **sent["status"], "uploadStatus": old["uploadStatus"]}
+            return httpx.Response(200, json={"id": sent["id"], "status": self.videos[sent["id"]]["status"]})
         if path == "/youtube/v3/videos":
             assert "maxResults" not in q  # Google does not take it together with ids
-            return httpx.Response(200, json={"items": [{"id": key, "status": self.videos[key]["status"], "statistics": {"viewCount": "1204", "likeCount": "88"}} for key in q["id"].split(",") if key in self.videos]})
+            answer = httpx.Response(200, json={"items": [{"id": key, "status": self.videos[key]["status"], "statistics": {"viewCount": "1204", "likeCount": "88"}} for key in q["id"].split(",") if key in self.videos]})
+            if self.before_answer:
+                self.before_answer()
+            return answer
         raise AssertionError(f"unknown question {request.method} {request.url}")
 
     def _oauth(self, path: str, form: dict[str, str]) -> httpx.Response:

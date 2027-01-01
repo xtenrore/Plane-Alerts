@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from app.blackbox import blackbox
 from app.intelligence.next60_desk import Desk
 from app.v7.db import OneConnection, utc_now_iso, v7_db
+from app.v7.limits import limit_of
 from app.v7.relay import relay_hub
 from app.v7.security import (
     AuthContext,
@@ -130,11 +131,11 @@ async def pair_node_to_account(
     # A six-digit code lives for 15 minutes, so guessing has to be slow.
     auth_rate_limiter.enforce(f"node_pair:{ctx.user_id}", limit=10, window_seconds=900)
 
-    max_nodes = int(ctx.user.get("max_nodes_override") or await v7_db.aget_setting("max_nodes_per_user", 5) or 5)
+    max_nodes = limit_of(ctx.user.get("max_nodes_override"), await v7_db.aget_setting("max_nodes_per_user", 5), 5)
     current_nodes = int(
         await v7_db.afetch_scalar("SELECT COUNT(*) FROM linked_nodes WHERE user_id = ?", (ctx.user_id,), 0) or 0
     )
-    if current_nodes >= max_nodes:
+    if max_nodes is not None and current_nodes >= max_nodes:
         raise HTTPException(status_code=403, detail=f"Maximum paired nodes limit ({max_nodes}) reached.")
 
     code_hash = sha256_hex(payload.pairing_code.strip())

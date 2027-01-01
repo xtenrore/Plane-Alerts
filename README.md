@@ -4,11 +4,21 @@ Plane Alerts is an aircraft spotting alert platform you can use via **either the
 
 AI is not part of the live qualification path. It does not decide trajectory, CPA, ETA, confidence, destination/path qualification, pass/no-pass, cancellation or notification timing.
 
-**Current code version: Plane Alerts v9.7.0**
+**Current code version: Plane Alerts v9.8.0**
 
 **Current prediction version: `v8.8`**
 
 Web App: **[planealerts.xtenrore.com](https://planealerts.xtenrore.com)** · Telegram Bot: **[@PlaneSpotterXYZBot](https://t.me/PlaneSpotterXYZBot)**
+
+## v9.8.0 — Take It Back
+
+- **Take a video back:** The Videos tab has an Unpublish button. The video becomes private on YouTube, and one press makes it public again. YouTube has to be connected once more for this.
+- **Subscribers:** The Videos tab shows how many people follow the channel, refreshed every few minutes.
+- **Why a video was rejected:** Rejecting asks what should be better and keeps the answer.
+- **Here today:** The admin page counts everybody who used the site since midnight in the administrator's time zone. Before, it counted sign-ins of the last 24 hours and went down during the day.
+- **Limits accept 0:** 0 now means no limit for users, profiles, devices and stations, and numbers above 100 work. Before, the server turned a 0 into its own standard.
+- **Small messages stay small:** The short message after saving can no longer be stretched over the screen by some browsers.
+- See [release notes](docs/releases/v9.8.0.md).
 
 ## v9.7.0 — Clear Terms
 

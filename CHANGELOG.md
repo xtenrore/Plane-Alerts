@@ -2,6 +2,15 @@
 
 Plane Alerts uses separate production releases. Detailed notes live under `docs/releases/`.
 
+## v9.8.0 — Take It Back
+
+- **Take a video back:** The Videos tab has an Unpublish button. The video becomes private on YouTube, and one press makes it public again. YouTube has to be connected once more for this.
+- **Subscribers:** The Videos tab shows how many people follow the channel, refreshed every few minutes.
+- **Why a video was rejected:** Rejecting asks what should be better and keeps the answer.
+- **Here today:** The admin page counts everybody who used the site since midnight in the administrator's time zone. Before, it counted sign-ins of the last 24 hours and went down during the day.
+- **Limits accept 0:** 0 now means no limit for users, profiles, devices and stations, and numbers above 100 work. Before, the server turned a 0 into its own standard.
+- **Small messages stay small:** The short message after saving can no longer be stretched over the screen by some browsers.
+
 ## v9.7.0 — Clear Terms
 
 - **Legal and contact pages:** Privacy, terms, cookies, KVKK, deleting your data and contact have pages of their own, linked at the bottom of the front page and when signing up.

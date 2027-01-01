@@ -174,7 +174,7 @@ def test_only_administrators_and_only_with_the_csrf_header(world):
     put(), take()
     video = world.video()["id"]
     asks = [("GET", ""), ("POST", "/youtube/file"), ("DELETE", "/youtube/file"), ("POST", "/youtube/connect"), ("POST", "/youtube/disconnect"), ("POST", "/youtube/go-on"), ("POST", "/approve-all"), ("PATCH", f"/{video}"), ("DELETE", f"/{video}"),
-            ("GET", f"/{video}/file"), ("GET", f"/{video}/cover"), *(("POST", f"/{video}/{what}") for what in ("approve", "reject", "back", "retry"))]
+            ("GET", f"/{video}/file"), ("GET", f"/{video}/cover"), *(("POST", f"/{video}/{what}") for what in ("approve", "reject", "back", "retry", "unpublish", "republish"))]
     from tests.test_v88_accounts import _client
 
     stranger = _client(world.env, "203.0.113.99")
