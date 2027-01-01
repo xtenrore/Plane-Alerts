@@ -17,6 +17,7 @@ from app.v7.channels.webpush import (
     webpush_channel,
 )
 from app.v7.db import utc_now_iso, v7_db
+from app.v7.limits import limit_of
 from app.v7.live_bridge import invalidate_live_v7_monitor_cache
 from app.v7.security import (
     AuthContext,
@@ -176,11 +177,7 @@ async def subscribe_push_device(
             detail="This browser push endpoint is already bound to another account.",
         )
     if not is_mine:
-        max_devices = int(
-            ctx.user.get("max_push_devices_override")
-            or await v7_db.aget_setting("max_push_devices_per_user", 10)
-            or 10
-        )
+        max_devices = limit_of(ctx.user.get("max_push_devices_override"), await v7_db.aget_setting("max_push_devices_per_user", 10), 10)
         current_count = int(
             await v7_db.afetch_scalar(
                 "SELECT COUNT(*) FROM push_subscriptions WHERE user_id = ? AND is_active = 1",
@@ -189,7 +186,7 @@ async def subscribe_push_device(
             )
             or 0
         )
-        if current_count >= max_devices:
+        if max_devices is not None and current_count >= max_devices:
             raise HTTPException(
                 status_code=403,
                 detail=f"Maximum active push device limit ({max_devices}) reached. Remove an old device first.",

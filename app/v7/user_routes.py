@@ -21,6 +21,7 @@ from app.v7.db import OneConnection, utc_now_iso, v7_db
 from app.v7.email import layout as email_layout
 from app.v7.email.manager import email_manager
 from app.v7.email.providers import DEFAULT_SUMMARY_FROM, EmailMessagePayload
+from app.v7.limits import limit_of
 from app.v7.live_bridge import (
     invalidate_live_v7_monitor_cache,
     normalize_profile_filter,
@@ -219,9 +220,9 @@ async def list_my_profiles(ctx: AuthContext = Depends(require_auth)) -> dict[str
 
 def check_room_for_profile(books: OneConnection, ctx: AuthContext) -> int:
     """How many profiles the person has. Raises when there is no room for another one."""
-    limit = int(ctx.user.get("max_profiles_override") or books.get_setting("max_profiles_per_user", 10) or 10)
+    limit = limit_of(ctx.user.get("max_profiles_override"), books.get_setting("max_profiles_per_user", 10), 10)
     current = int(books.fetch_scalar("SELECT COUNT(*) FROM user_profiles WHERE user_id = ?", (ctx.user_id,), 0))
-    if current >= limit:
+    if limit is not None and current >= limit:
         raise HTTPException(status_code=403, detail=f"Maximum profile limit ({limit}) reached.")
     return current
 

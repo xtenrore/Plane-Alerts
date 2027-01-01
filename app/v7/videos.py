@@ -88,6 +88,10 @@ class Approval(BaseModel):
     at: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$")  # in the owner's time zone
 
 
+class Rejection(BaseModel):
+    reason: str = Field(default="", max_length=1000)
+
+
 class Seen(BaseModel):
     id: str = Field(..., max_length=64)
     rev: int
@@ -472,8 +476,8 @@ async def come_back(request: Request, state: str = "", code: str = "", error: st
 
     def write(books: OneConnection) -> int:
         done = books.execute("UPDATE youtube_account SET token_encrypted = ?, channel_id = ?, channel_title = ?, connected_at = ?, trouble = '', pause_until = NULL, pause_why = '', locked = 0, "
-                             "figures_note = ? WHERE id = 1 AND client_encrypted = ?",
-                             (sealed, channel_id, channel, utc_now_iso(), "" if youtube.FIGURES_RIGHT in rights else "Google did not get your permission for this figure.", account["client_encrypted"])).rowcount
+                             "figures_note = ?, can_manage = ?, subscribers = NULL, subscribers_at = NULL WHERE id = 1 AND client_encrypted = ?",
+                             (sealed, channel_id, channel, utc_now_iso(), "" if youtube.FIGURES_RIGHT in rights else "Google did not get your permission for this figure.", int(youtube.MANAGE_RIGHT in rights), account["client_encrypted"])).rowcount
         books.write_audit(actor_user_id=ctx.user_id, actor_label=ctx.actor_label, action="youtube_connected", target_type="youtube", target_id=channel_id)
         return done
 
@@ -486,7 +490,7 @@ async def disconnect(ctx: AuthContext = Depends(require_admin_csrf)) -> dict[str
 
     def write(books: OneConnection) -> str:
         sealed = str(books.fetch_scalar("SELECT token_encrypted FROM youtube_account WHERE id = 1", default=""))
-        books.execute("UPDATE youtube_account SET token_encrypted = '', channel_id = '', channel_title = '', connected_at = NULL, trouble = '', pause_until = NULL, pause_why = '', locked = 0, figures_note = '' WHERE id = 1")
+        books.execute("UPDATE youtube_account SET token_encrypted = '', channel_id = '', channel_title = '', connected_at = NULL, trouble = '', pause_until = NULL, pause_why = '', locked = 0, figures_note = '', can_manage = 0, subscribers = NULL, subscribers_at = NULL WHERE id = 1")
         books.write_audit(actor_user_id=ctx.user_id, actor_label=ctx.actor_label, action="youtube_disconnected", target_type="youtube")
         return sealed
 
@@ -530,14 +534,14 @@ async def all_videos(ctx: AuthContext = Depends(require_admin)) -> dict[str, Any
     account, rows, used = await v7_db.aread(lambda books: (
         books.fetch_one("SELECT * FROM youtube_account WHERE id = 1") or {},
         books.fetch_all("SELECT id, name, title, description, tags, size, rev, status, publish_at, note, tries, youtube_id, published_at, privacy, processed, views, likes, watched_pct, looked_at, created_at, "
-                        "all_sent, file != '' AS has_file, cover != '' AS has_cover FROM videos ORDER BY CASE status WHEN 'published' THEN 1 ELSE 0 END, published_at DESC, publish_at, place, created_at LIMIT 300"),
+                        "all_sent, hidden, reject_reason, file != '' AS has_file, cover != '' AS has_cover FROM videos ORDER BY CASE status WHEN 'published' THEN 1 ELSE 0 END, published_at DESC, publish_at, place, created_at LIMIT 300"),
         int(books.fetch_scalar("SELECT COALESCE(SUM(size), 0) FROM videos WHERE file != ''") or 0),
     ))
     zone, (redirect, wrong) = _zone(ctx), redirect_address()
     for row in rows:
         row["tags"] = json.loads(row["tags"])
         row["has_file"], row["has_cover"], row["processed"] = bool(row["has_file"]), bool(row["has_cover"]), bool(row["processed"])
-        row["fixed"] = bool(row.pop("all_sent"))
+        row["fixed"], row["hidden"] = bool(row.pop("all_sent")), bool(row["hidden"])
         row["problem"] = _problem(row["title"], row["description"], row["tags"]) if row["status"] == "draft" else ""
         row["sent_pct"] = _sent.get(row["id"]) if row["status"] == "uploading" else None
     listed, paused = json.loads(account.get("addresses") or "[]"), account.get("pause_until")
@@ -549,6 +553,7 @@ async def all_videos(ctx: AuthContext = Depends(require_admin)) -> dict[str, Any
             "address_missing": bool(account.get("client_encrypted")) and redirect not in listed,
             "connected": bool(account.get("token_encrypted")), "channel": account.get("channel_title") or "", "channel_id": account.get("channel_id") or "", "trouble": account.get("trouble") or "",
             "paused_until": paused if paused and paused > utc_now_iso() else None, "pause_why": account.get("pause_why") or "", "locked": _LOCKED if account.get("locked") else "", "figures_note": account.get("figures_note") or "",
+            "can_manage": bool(account.get("can_manage")), "subscribers": account.get("subscribers"), "subscribers_at": account.get("subscribers_at"),
         },
     }
 
@@ -657,13 +662,63 @@ async def approve_all(payload: ApproveAll, ctx: AuthContext = Depends(require_ad
 
 
 @router.post("/{video_id}/reject", dependencies=[Depends(_switched_on)])
-async def reject(video_id: str, ctx: AuthContext = Depends(require_admin_csrf)) -> dict[str, Any]:
+async def reject(video_id: str, payload: Rejection | None = None, ctx: AuthContext = Depends(require_admin_csrf)) -> dict[str, Any]:
+    """The reason is kept with the video, so that the next ones can be made better."""
+    reason = _clean(payload.reason) if payload else ""
+
     def change(books: OneConnection, row: dict[str, Any]) -> None:
         _only(row, "draft", "approved", "scheduled", "failed")
-        books.execute("UPDATE videos SET status = 'rejected', publish_at = NULL, next_try_at = NULL, note = '' WHERE id = ?", (video_id,))
+        books.execute("UPDATE videos SET status = 'rejected', publish_at = NULL, next_try_at = NULL, note = '', reject_reason = ? WHERE id = ?", (reason, video_id))
 
     await _change(ctx, video_id, "video_rejected", change)
     return {"ok": True}
+
+
+_MAY_NOT = "Google has not given Plane Alerts the right to change videos yet. Press Connect again and tick all boxes."
+
+
+async def _show(ctx: AuthContext, video_id: str, public: bool) -> dict[str, Any]:
+    account, row = await _account(), await v7_db.afetch_one("SELECT * FROM videos WHERE id = ?", (video_id,))
+    if row is None:
+        raise HTTPException(status_code=404, detail="This video is no longer here.")
+    if row["status"] != "published" or not row["youtube_id"] or row["privacy"] == "gone":
+        raise HTTPException(status_code=409, detail="This video is not on YouTube.")
+    channel = _connection(account) if not account.get("trouble") else None
+    if channel is None:
+        raise HTTPException(status_code=409, detail="Connect YouTube first.")
+    if not account["can_manage"]:
+        raise HTTPException(status_code=409, detail=_MAY_NOT)
+    now = utc_now_iso()
+    try:
+        there = await channel.show(row["youtube_id"], public)
+    except Trouble as trouble:
+        if trouble.reason in ("insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"):  # the uploads still work, so this stops nothing else
+            await v7_db.aexecute("UPDATE youtube_account SET can_manage = 0 WHERE id = 1")
+            raise HTTPException(status_code=409, detail=_MAY_NOT) from None
+        if trouble.kind in ("signin", "pause", "setup"):
+            await _note_trouble(account, trouble)
+        raise HTTPException(status_code=502, detail=trouble.words) from None
+
+    def write(books: OneConnection) -> None:
+        # The new time tells a look at YouTube that began before this that its answer is out of date.
+        books.execute("UPDATE videos SET privacy = ?, hidden = ?, looked_at = ? WHERE id = ? AND status = 'published'", ("gone" if not there else "public" if public else "private", int(there and not public), now, video_id))
+        books.write_audit(actor_user_id=ctx.user_id, actor_label=ctx.actor_label, action="video_made_public" if public else "video_unpublished", target_type="video", target_id=video_id)
+
+    await v7_db.awrite(write)
+    if not there:
+        raise HTTPException(status_code=409, detail="This video is no longer on YouTube.")
+    return {"ok": True}
+
+
+@router.post("/{video_id}/unpublish", dependencies=[Depends(_switched_on)])
+async def unpublish(video_id: str, ctx: AuthContext = Depends(require_admin_csrf)) -> dict[str, Any]:
+    """Private on YouTube: nobody else can see it, and its views and comments stay."""
+    return await _show(ctx, video_id, False)
+
+
+@router.post("/{video_id}/republish", dependencies=[Depends(_switched_on)])
+async def republish(video_id: str, ctx: AuthContext = Depends(require_admin_csrf)) -> dict[str, Any]:
+    return await _show(ctx, video_id, True)
 
 
 @router.post("/{video_id}/back", dependencies=[Depends(_switched_on)])
@@ -907,6 +962,8 @@ async def look_after(now: datetime | None = None) -> None:
     channel = _connection(account)
     if channel is None:
         return
+    if (account["subscribers_at"] or "") < ago(minutes=3):
+        await v7_db.aexecute("UPDATE youtube_account SET subscribers = ?, subscribers_at = ? WHERE id = 1 AND token_encrypted = ?", (await channel.subscribers(), now.isoformat(), account["token_encrypted"]))
     if rows:
         seen = await channel.look([row["youtube_id"] for row in rows])
         for row in rows:
@@ -958,7 +1015,9 @@ async def _note_state(row: dict[str, Any], item: dict[str, Any] | None, now: dat
         value = str(figures.get(name) or "")
         return int(value) if value.isdigit() else None
 
-    await v7_db.aexecute("UPDATE videos SET privacy = ?, processed = ?, views = ?, likes = ?, looked_at = ? WHERE id = ?", (privacy, int(uploaded == "processed"), count("viewCount"), count("likeCount"), now.isoformat(), row["id"]))
+    if not await v7_db.aexecute("UPDATE videos SET privacy = ?, processed = ?, views = ?, likes = ?, looked_at = ?, hidden = CASE WHEN ? = 'public' THEN 0 ELSE hidden END WHERE id = ? AND looked_at IS ?",
+                                (privacy, int(uploaded == "processed"), count("viewCount"), count("likeCount"), now.isoformat(), privacy, row["id"], row["looked_at"])):
+        return  # unpublished or made public here in the meantime
     if privacy == "private" and row["privacy"] in ("", "public") and now - datetime.fromisoformat(row["published_at"]) < timedelta(hours=2):
         await _lock()  # so soon after publishing that was YouTube, not the owner
 

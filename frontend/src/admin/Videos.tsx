@@ -8,8 +8,8 @@ import { Button, Dialog, Empty, Field, Input, Note, Segmented, Skeleton, useNoti
 import { Confirm, Group, PageHead } from "@/ui/Shell";
 
 type Status = "draft" | "approved" | "scheduled" | "uploading" | "published" | "failed" | "rejected";
-interface Video { id: string; name: string; title: string; description: string; tags: string[]; size: number; rev: number; status: Status; publish_at: string | null; note: string; tries: number; youtube_id: string; published_at: string | null; privacy: string; processed: boolean; views: number | null; likes: number | null; watched_pct: number | null; has_file: boolean; has_cover: boolean; fixed: boolean; problem: string; sent_pct: number | null }
-interface Account { redirect_address: string; address_problem: string; has_file: boolean; file_shown: string; address_missing: boolean; connected: boolean; channel: string; channel_id: string; trouble: string; paused_until: string | null; pause_why: string; locked: string; figures_note: string }
+interface Video { id: string; name: string; title: string; description: string; tags: string[]; size: number; rev: number; status: Status; publish_at: string | null; note: string; tries: number; youtube_id: string; published_at: string | null; privacy: string; processed: boolean; views: number | null; likes: number | null; watched_pct: number | null; has_file: boolean; has_cover: boolean; fixed: boolean; hidden: boolean; reject_reason: string; problem: string; sent_pct: number | null }
+interface Account { redirect_address: string; address_problem: string; has_file: boolean; file_shown: string; address_missing: boolean; connected: boolean; channel: string; channel_id: string; trouble: string; paused_until: string | null; pause_why: string; locked: string; figures_note: string; can_manage: boolean; subscribers: number | null }
 export interface AllVideos { enabled: boolean; timezone: string; next_day: string; videos: Video[]; waiting: { name: string; why: string }[]; folder: string; used_bytes: number; most_bytes: number; keep_days: number; youtube: Account }
 type Run = (key: string, what: () => Promise<string>) => Promise<boolean>;
 
@@ -76,7 +76,7 @@ function Player({ v }: { v: Video }) {
   return <div className="vd-play">{v.has_file ? <video key={v.rev} src={`${API}${BASE}/${v.id}/file?v=${v.rev}${cover ? "" : "#t=0.1"}`} poster={cover} controls playsInline preload="metadata" aria-label={v.title} /> : <p>{v.privacy === "gone" ? "No longer on YouTube" : "The file was deleted"}</p>}</div>;
 }
 function Tag({ v, zone }: { v: Video; zone: string }) {
-  if (v.status === "published") return v.privacy === "public" ? <span className="tag go">On YouTube</span> : v.privacy === "gone" ? <span className="tag">No longer on YouTube</span> : v.privacy ? <span className="tag bad">{v.privacy === "unlisted" ? "Unlisted" : "Private"} on YouTube</span> : <span className="tag">Uploaded</span>;
+  if (v.status === "published") return v.privacy === "public" ? <span className="tag go">On YouTube</span> : v.privacy === "gone" ? <span className="tag">No longer on YouTube</span> : v.hidden ? <span className="tag">Unpublished</span> : v.privacy ? <span className="tag bad">{v.privacy === "unlisted" ? "Unlisted" : "Private"} on YouTube</span> : <span className="tag">Uploaded</span>;
   const words: Record<string, [string, string]> = { draft: ["", "Draft"], approved: ["go", "Next in line"], scheduled: ["go", when(v.publish_at, zone)], uploading: ["", v.sent_pct !== null ? `Uploading, ${v.sent_pct}%` : "Uploading"], failed: ["bad", "Not published"], rejected: ["", "Rejected"] };
   return <span className={`tag num ${words[v.status][0]}`}>{words[v.status][1]}</span>;
 }
@@ -119,8 +119,23 @@ function Approve({ v, all, onClose, run, busy }: { v: Video | null; all: AllVide
   );
 }
 
+const WHY = ["The start is boring", "Looks wrong", "Voice or sound", "The text is not right"];
+function Reject({ v, onClose, run, busy }: { v: Video; onClose: () => void; run: Run; busy: string }) {
+  const [why, setWhy] = useState("");
+  const send = async () => { if (await run("reject", async () => { await apiPost(`${BASE}/${v.id}/reject`, { reason: why }); return "Rejected"; })) onClose(); };
+  return (
+    <Dialog open onClose={onClose} title="Reject this video" sub={v.title}>
+      <form style={{ display: "grid", gap: 18 }} onSubmit={(e) => { e.preventDefault(); void send(); }}>
+        <div className="row-act">{WHY.map((t) => <Button key={t} size="sm" onClick={() => setWhy((p) => (p.includes(t) ? p : p.trim() ? `${p.trim()}\n${t}` : t))}>{t}</Button>)}</div>
+        <Field label="What should be better?" hint="You can leave this empty. The next videos are made with it in mind.">{(id, d) => <textarea id={id} aria-describedby={d} className="in" rows={4} maxLength={1000} value={why} onChange={(e) => setWhy(e.target.value)} />}</Field>
+        <div className="row-act"><Button type="submit" variant="ink" busy={busy === "reject"}>Reject</Button><Button onClick={onClose}>Cancel</Button></div>
+      </form>
+    </Dialog>
+  );
+}
+
 export function Videos({ res }: { res: ReturnType<typeof useResource<AllVideos>> }) {
-  const notify = useNotify(), [q, setQ] = useSearchParams(), came = q.get("youtube"), [said, setSaid] = useState(""), [show, setShow] = useState<"all" | "draft" | "plan" | "done">("all"), [edit, setEdit] = useState<Video | null>(null), [approve, setApprove] = useState<Video | "all" | null>(null), [old, setOld] = useState(false), [busy, setBusy] = useState("");
+  const notify = useNotify(), [q, setQ] = useSearchParams(), came = q.get("youtube"), [said, setSaid] = useState(""), [show, setShow] = useState<"all" | "draft" | "plan" | "done">("all"), [reject, setReject] = useState<Video | null>(null), [edit, setEdit] = useState<Video | null>(null), [approve, setApprove] = useState<Video | "all" | null>(null), [old, setOld] = useState(false), [busy, setBusy] = useState("");
   const d = res.data, moving = d?.videos.some((v) => v.status === "uploading" || v.status === "approved"), { reload } = res;
   // Back from Google: say what happened once, and take it out of the address so that a reload does not say it again.
   useEffect(() => { if (!came) return; if (came === "connected") { notify("success", "YouTube is connected"); setSaid(""); } else setSaid(SAYS[came] ?? SAYS.failed); setQ({ tab: "videos" }, { replace: true }); void reload(); }, [came, notify, setQ, reload]);
@@ -136,7 +151,9 @@ export function Videos({ res }: { res: ReturnType<typeof useResource<AllVideos>>
     {v.status === "failed" ? <Button variant="ink" busy={busy === `retry${v.id}`} disabled={!v.has_file} onClick={() => post(v, "retry", "In line again")}>Try again</Button> : null}
     {["draft", "approved", "scheduled", "failed"].includes(v.status) && !v.fixed ? <Button onClick={() => setEdit(v)}>Change text</Button> : null}
     {v.status === "approved" || v.status === "scheduled" ? <Button busy={busy === `back${v.id}`} onClick={() => post(v, "back", "Back in the drafts")}>Take back</Button> : null}
-    {v.status === "draft" || v.status === "failed" ? <Button variant="bare" busy={busy === `reject${v.id}`} onClick={() => post(v, "reject", "Rejected")}>Reject</Button> : null}
+    {v.status === "draft" || v.status === "failed" ? <Button variant="bare" busy={busy === `reject${v.id}`} onClick={() => setReject(v)}>Reject</Button> : null}
+    {v.status === "published" && v.privacy === "public" && y.can_manage ? <Confirm size="md" ask="Really unpublish?" busy={busy === `unpublish${v.id}`} onYes={() => post(v, "unpublish", "Only you can see it now")}>Unpublish</Confirm> : null}
+    {v.status === "published" && v.hidden && y.can_manage ? <Button variant="ink" busy={busy === `republish${v.id}`} onClick={() => post(v, "republish", "Public again")}>Make public again</Button> : null}
     {v.status === "published" && v.privacy !== "gone" ? <a className="btn line md" href={v.privacy === "public" ? `https://www.youtube.com/watch?v=${v.youtube_id}` : `https://studio.youtube.com/video/${v.youtube_id}/edit`} target="_blank" rel="noreferrer">{v.privacy === "public" ? "Open on YouTube" : "Open YouTube Studio"}<ExternalLink aria-hidden /></a> : null}
   </div>;
   return (
@@ -144,8 +161,8 @@ export function Videos({ res }: { res: ReturnType<typeof useResource<AllVideos>>
       <PageHead title={y.trouble || y.locked ? "YouTube needs you." : count("failed") ? `${plural(count("failed"), "video")} not published.` : drafts ? `${plural(drafts, "video")} to watch.` : count("scheduled", "approved", "uploading") ? "All set." : "Videos"} actions={ready > 1 ? <Button variant="ink" onClick={() => setApprove("all")}>Approve all, one a day</Button> : undefined}>Nothing goes to YouTube before you approve it.</PageHead>
       {res.error ? <Note tone="warn">{res.error}</Note> : null}
       {said ? <Note tone="bad">{said}</Note> : null}
-      {y.connected ? <div className="vd-on"><div><b>Connected: {y.channel}</b><span>{y.trouble || y.locked || y.paused_until ? "Waiting" : count("scheduled") ? `Next one ${when(d.videos.filter((v) => v.status === "scheduled")[0].publish_at, zone)}` : "Nothing planned"}</span></div>{y.trouble ? <Button variant="ink" busy={busy === "go"} onClick={() => void run("go", async () => { location.assign((await apiPost<{ url: string }>(`${BASE}/youtube/connect`)).url); return "Opening Google"; })}>Connect again</Button> : null}<Confirm size="md" ask="Really disconnect?" busy={busy === "off"} onYes={() => void run("off", async () => { await apiPost(`${BASE}/youtube/disconnect`); return "Disconnected"; })}>Disconnect</Confirm></div> : <Connect y={y} run={run} busy={busy} />}
-      {y.trouble ? <Note tone="bad">{y.trouble} Approved videos wait until then.</Note> : null}
+      {y.connected ? <div className="vd-on"><div><b>Connected: {y.channel}</b><span>{y.subscribers === null ? "" : `${plural(y.subscribers, "subscriber")}. `}{y.trouble || y.locked || y.paused_until ? "Waiting" : count("scheduled") ? `Next one ${when(d.videos.filter((v) => v.status === "scheduled")[0].publish_at, zone)}` : "Nothing planned"}</span></div>{y.trouble || !y.can_manage ? <Button variant="ink" busy={busy === "go"} onClick={() => void run("go", async () => { location.assign((await apiPost<{ url: string }>(`${BASE}/youtube/connect`)).url); return "Opening Google"; })}>Connect again</Button> : null}<Confirm size="md" ask="Really disconnect?" busy={busy === "off"} onYes={() => void run("off", async () => { await apiPost(`${BASE}/youtube/disconnect`); return "Disconnected"; })}>Disconnect</Confirm></div> : <Connect y={y} run={run} busy={busy} />}
+      {y.trouble ? <Note tone="bad">{y.trouble} Approved videos wait until then.</Note> : y.connected && !y.can_manage ? <Note>To unpublish videos from here, press Connect again and tick all boxes. Planned videos stay planned.</Note> : null}
       {y.locked || y.paused_until ? <Note tone={y.locked ? "bad" : "warn"}>{y.locked || y.pause_why}{y.paused_until && !y.locked ? ` It goes on ${when(y.paused_until, zone)}.` : ""} <Button size="sm" busy={busy === "goon"} onClick={() => void run("goon", async () => { await apiPost(`${BASE}/youtube/go-on`); return "It goes on"; })}>Go on now</Button></Note> : null}
       {d.videos.length ? <div className="vd-seg"><Segmented label="Show" value={show} onChange={setShow} options={[{ id: "all", label: "All" }, { id: "draft", label: "Drafts", count: drafts }, { id: "plan", label: "Planned", count: count("approved", "scheduled", "uploading", "failed") }, { id: "done", label: "Published", count: count("published") }]} /></div> : null}
       {live.length ? <ul className="vd">{live.map((v) => <li key={v.id}><Player v={v} /><div className="vd-b">
@@ -154,7 +171,7 @@ export function Videos({ res }: { res: ReturnType<typeof useResource<AllVideos>>
         {v.problem ? <Note tone="warn">{v.problem} Press Change text.</Note> : v.note ? <Note tone={v.status === "failed" ? "bad" : "warn"}>{v.note}</Note> : null}
         {acts(v)}</div></li>)}</ul>
         : <Empty title={d.videos.length ? "None of this kind" : "No videos yet"}>{d.videos.length ? "" : "New ones show up here by themselves as soon as they are in the folder."}</Empty>}
-      {rejected.length ? <section className="rq-old"><button type="button" aria-expanded={old} onClick={() => setOld(!old)}><b>Rejected</b><span className="num">{rejected.length}</span><ChevronDown aria-hidden /></button>{old ? <ul className="rows">{rejected.map((v) => <li key={v.id}><div className="rw"><b>{v.title}</b><span>{gb(v.size)}</span></div><Button busy={busy === `back${v.id}`} onClick={() => post(v, "back", "Back in the drafts")}>Put back</Button>{remove(v)}</li>)}</ul> : null}</section> : null}
+      {rejected.length ? <section className="rq-old"><button type="button" aria-expanded={old} onClick={() => setOld(!old)}><b>Rejected</b><span className="num">{rejected.length}</span><ChevronDown aria-hidden /></button>{old ? <ul className="rows">{rejected.map((v) => <li key={v.id}><div className="rw"><b>{v.title}</b><span>{v.reject_reason || "No reason given"}</span></div><Button busy={busy === `back${v.id}`} onClick={() => post(v, "back", "Back in the drafts")}>Put back</Button>{remove(v)}</li>)}</ul> : null}</section> : null}
       <Group title="Storage" text={`${gb(d.used_bytes)} of ${gb(d.most_bytes)} in use. A published video is deleted here after ${d.keep_days} days, if it is public on YouTube.`}>
         <div className="vd-bar" role="img" aria-label={`${Math.round((100 * d.used_bytes) / d.most_bytes)}% in use`}><i style={{ width: `${Math.min(100, (100 * d.used_bytes) / d.most_bytes)}%` }} /></div>
         {d.used_bytes > 0.9 * d.most_bytes ? <Note tone="warn">Almost full. New videos wait until you delete some, for example rejected ones.</Note> : null}
@@ -163,6 +180,7 @@ export function Videos({ res }: { res: ReturnType<typeof useResource<AllVideos>>
         {y.figures_note ? <p className="hint">Watched on average is missing: {y.figures_note}</p> : null}
       </Group>
       {edit ? <Edit key={edit.id} v={edit} onClose={() => setEdit(null)} run={run} busy={busy} /> : null}
+      {reject ? <Reject key={reject.id} v={reject} onClose={() => setReject(null)} run={run} busy={busy} /> : null}
       {approve ? <Approve v={approve === "all" ? null : approve} all={d} onClose={() => setApprove(null)} run={run} busy={busy} /> : null}
     </>
   );

@@ -33,6 +33,7 @@ FIGURES = "https://youtubeanalytics.googleapis.com/v2/reports"
 UPLOAD_RIGHT = "https://www.googleapis.com/auth/youtube.upload"
 READ_RIGHT = "https://www.googleapis.com/auth/youtube.readonly"
 FIGURES_RIGHT = "https://www.googleapis.com/auth/yt-analytics.readonly"
+MANAGE_RIGHT = "https://www.googleapis.com/auth/youtube.force-ssl"  # to take a published video back
 PIECE = 8 * 1024 * 1024  # Google wants a multiple of 256 KB
 
 _CLIENT_ID = re.compile(r"[\w-]{5,200}\.apps\.googleusercontent\.com")
@@ -84,7 +85,7 @@ def challenge_of(verifier: str) -> str:
 
 def sign_in_address(client: Client, redirect: str, state: str, verifier: str) -> str:
     return SIGN_IN + "?" + urlencode({
-        "client_id": client.id, "redirect_uri": redirect, "response_type": "code", "scope": " ".join((UPLOAD_RIGHT, READ_RIGHT, FIGURES_RIGHT)),
+        "client_id": client.id, "redirect_uri": redirect, "response_type": "code", "scope": " ".join((UPLOAD_RIGHT, READ_RIGHT, FIGURES_RIGHT, MANAGE_RIGHT)),
         "access_type": "offline", "prompt": "consent select_account", "state": state, "code_challenge": challenge_of(verifier), "code_challenge_method": "S256",
     })
 
@@ -214,6 +215,31 @@ class YouTube:
         if not items:
             raise Trouble("signin", "This Google account has no YouTube channel. Create one on YouTube, then connect again.")
         return str(items[0]["id"]), str((items[0].get("snippet") or {}).get("title") or "Your channel")[:200]
+
+    async def subscribers(self) -> int | None:
+        """How many people follow the channel. From 1,000 on YouTube rounds it down, and the owner can hide it."""
+        items = (await self._get(f"{API}/channels", part="statistics", mine="true")).get("items") or []
+        figures = (items[0].get("statistics") or {}) if items else {}
+        value = str(figures.get("subscriberCount") or "")
+        return int(value) if value.isdigit() and not figures.get("hiddenSubscriberCount") else None
+
+    async def show(self, video_id: str, public: bool) -> bool:
+        """Make a published video public or private. False when it no longer exists."""
+        found = (await self.look([video_id])).get(video_id)
+        if found is None:
+            return False
+        # YouTube resets every setting that is left out, so the others are sent back as they are.
+        state = found.get("status") or {}
+        about = {key: state[key] for key in ("embeddable", "license", "publicStatsViewable", "selfDeclaredMadeForKids", "containsSyntheticMedia") if key in state}
+        answer = await self._signed("PUT", f"{API}/videos", params={"part": "status"}, json={"id": video_id, "status": {**about, "privacyStatus": "public" if public else "private"}})
+        if answer.status_code == 404:
+            return False
+        if answer.status_code != 200:
+            raise _trouble(answer)
+        got = str((_json(answer).get("status") or {}).get("privacyStatus") or "")
+        if got != ("public" if public else "private"):
+            raise Trouble("video", "YouTube did not change it. Open YouTube Studio and look for a message about this video.")
+        return True
 
     async def begin(self, title: str, description: str, tags: list[str], size: int) -> str:
         """Announce a video. Google answers with an address of its own for the pieces; no video exists before the last one."""

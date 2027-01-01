@@ -525,7 +525,7 @@ class NewSession:
                 self.expires_at,
             ),
         )
-        books.execute("UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?", (self.created_at, self.created_at, user_id))
+        books.execute("UPDATE users SET last_login_at = ?, last_seen_at = ?, updated_at = ? WHERE id = ?", (self.created_at, self.created_at, self.created_at, user_id))
 
     def hand_over(self, request: Request, response: Response) -> dict[str, Any]:
         """Set the cookies. What it returns belongs into the answer."""
@@ -616,7 +616,11 @@ async def get_optional_auth(request: Request) -> AuthContext | None:
         return None
     members.remember(token_hash)
     if str(row["s_last_seen_at"]) < (now - timedelta(seconds=60)).isoformat():
-        v7_db.write_soon(lambda books: books.execute("UPDATE sessions SET last_seen_at = ? WHERE id = ?", (now.isoformat(), row["s_id"])))
+        def seen(books: OneConnection) -> None:
+            books.execute("UPDATE sessions SET last_seen_at = ? WHERE id = ?", (now.isoformat(), row["s_id"]))
+            books.execute("UPDATE users SET last_seen_at = ? WHERE id = ?", (now.isoformat(), row["id"]))
+
+        v7_db.write_soon(seen)
     return AuthContext(
         user={key: value for key, value in row.items() if not key.startswith("s_")},
         session={key[2:]: value for key, value in row.items() if key.startswith("s_")},
